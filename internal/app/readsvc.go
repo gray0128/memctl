@@ -181,6 +181,13 @@ type TranscriptHitDTO struct {
 	Score     float64 `json:"score"`
 }
 
+// Supported sort modes for EntryQuery.Sort. Empty selects the default order
+// (BM25 relevance when Q is non-empty, or filePath + lineNumber when Q is empty).
+const (
+	EntrySortDefault   = ""
+	EntrySortAddedDesc = "added_desc"
+)
+
 // EntryQuery filters the paged entry list.
 type EntryQuery struct {
 	Q                  string
@@ -190,6 +197,7 @@ type EntryQuery struct {
 	Project            string
 	From               string
 	To                 string
+	Sort               string
 	IncludeTranscripts bool
 	Limit              int
 	Offset             int
@@ -337,6 +345,13 @@ func (a *App) ListEntries(ctx context.Context, query EntryQuery) (EntryPage, err
 	}
 	if query.Offset < 0 {
 		return EntryPage{}, memerr.New(memerr.InvalidArgument, "offset must not be negative")
+	}
+	query.Sort = strings.TrimSpace(query.Sort)
+	switch query.Sort {
+	case EntrySortDefault, EntrySortAddedDesc:
+	default:
+		return EntryPage{}, memerr.New(memerr.InvalidArgument,
+			"unsupported sort %q; expected %q", query.Sort, EntrySortAddedDesc)
 	}
 
 	now := a.clock()
@@ -811,6 +826,9 @@ func filterAndRankEntries(scan *vaultScan, query EntryQuery, now time.Time) []Me
 			}
 			return dtoCandidates[i].LineNumber < dtoCandidates[j].LineNumber
 		})
+		if query.Sort == EntrySortAddedDesc {
+			sortEntriesAddedDesc(dtoCandidates)
+		}
 		return dtoCandidates
 	}
 
@@ -819,7 +837,26 @@ func filterAndRankEntries(scan *vaultScan, query EntryQuery, now time.Time) []Me
 	for _, s := range scored {
 		out = append(out, toEntryDTO(s.Entry))
 	}
+	if query.Sort == EntrySortAddedDesc {
+		sortEntriesAddedDesc(out)
+	}
 	return out
+}
+
+func sortEntriesAddedDesc(entries []MemoryEntryDTO) {
+	sort.SliceStable(entries, func(i, j int) bool {
+		di, dj := entries[i].AddedDate, entries[j].AddedDate
+		if di == dj {
+			return false
+		}
+		if di == "" {
+			return false
+		}
+		if dj == "" {
+			return true
+		}
+		return di > dj
+	})
 }
 
 func collectProjectIndexTargets(memoryRaw, project string, linkIdx *vault.LinkIndex) map[string]bool {

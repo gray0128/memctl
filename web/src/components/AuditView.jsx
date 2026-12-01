@@ -3,6 +3,7 @@ import {
   PAGE_SIZE,
   SOURCE_MISSING,
   displayTimestamp,
+  filePreview,
   groupByDay,
   hasSource,
   pageNumbers,
@@ -240,6 +241,7 @@ function RevertPanel({ api, commit, onChanged }) {
 // dot center; the first card of a day starts the line at the dot and the last
 // one ends it there instead of leaving an overhanging stub.
 function CommitCard({ api, commit, open, onToggle, first, last, onChanged }) {
+  const files = filePreview(commit.files)
   return (
     <li className="group relative pb-2.5 pl-7 last:pb-0">
       {/* Timeline connector: pinned to the dot center column. */}
@@ -287,9 +289,30 @@ function CommitCard({ api, commit, open, onToggle, first, last, onChanged }) {
               </time>
               <SourceChips commit={commit} />
               <span>
-                涉及文件 <strong className="font-mono text-slate-700 dark:text-slate-300">{commit.files ? commit.files.length : 0}</strong>
+                涉及文件 <strong className="font-mono text-slate-700 dark:text-slate-300">{files.all.length}</strong>
               </span>
             </div>
+            {files.visible.length > 0 && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                {files.visible.map((filePath) => (
+                  <span
+                    key={filePath}
+                    title={filePath}
+                    className="inline-flex max-w-[18rem] items-center rounded-md border border-slate-200/70 bg-slate-50/90 px-1.5 py-0.5 font-mono text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-300"
+                  >
+                    <span className="truncate">{filePath}</span>
+                  </span>
+                ))}
+                {files.overflow > 0 && (
+                  <span
+                    title={files.all.slice(files.visible.length).join('\n')}
+                    className="inline-flex items-center rounded-md border border-slate-200/70 bg-slate-100/80 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-500 dark:border-slate-800 dark:bg-slate-800/80 dark:text-slate-400"
+                  >
+                    +{files.overflow}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-2">

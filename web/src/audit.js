@@ -31,6 +31,23 @@ export function shortHash(hash) {
   return hash ? hash.slice(0, 10) : ''
 }
 
+// MAX_FILE_CHIPS bounds how many changed file paths render directly on a
+// collapsed commit card; remaining paths fold into a `+N` overflow badge.
+export const MAX_FILE_CHIPS = 3
+
+// filePreview splits a commit's changed file list into inline chips plus an
+// overflow count, skipping blank entries without mutating the source array.
+export function filePreview(files, limit = MAX_FILE_CHIPS) {
+  const all = (files || []).map((item) => String(item || '').trim()).filter(Boolean)
+  const cap = Math.max(0, limit)
+  const visible = all.slice(0, cap)
+  return {
+    visible,
+    overflow: Math.max(0, all.length - visible.length),
+    all,
+  }
+}
+
 // displayTimestamp renders a commit timestamp in local time. The raw ISO value
 // stays available as the hover title, so the exact instant and offset are not
 // lost. See docs/04-ui-and-cli-specification.md section 4.

@@ -98,6 +98,22 @@ func TestB3GraphAndEntriesCoverViews(t *testing.T) {
 	if byFile.Total != 2 {
 		t.Fatalf("file filter should match alpha.md entries, got %d", byFile.Total)
 	}
+
+	fixture.write(t, "zeta.md", "# Zeta\n\n- newer fact [source: agent://laptop/claude/s2; added: 2026-02-01]\n")
+	var byRecent struct {
+		Items []struct {
+			FactText  string `json:"factText"`
+			AddedDate string `json:"addedDate"`
+		} `json:"items"`
+	}
+	fixture.decode(t, fixture.get(t, "/api/v1/entries?sort=added_desc&limit=2"), &byRecent)
+	if len(byRecent.Items) != 2 || byRecent.Items[0].FactText != "newer fact" || byRecent.Items[1].FactText != "first fact" {
+		t.Fatalf("sort=added_desc returned %+v", byRecent.Items)
+	}
+
+	badSort := fixture.get(t, "/api/v1/entries?sort=unknown")
+	mustStatus(t, badSort.status, http.StatusBadRequest)
+	mustCode(t, errorCode(t, badSort), "INVALID_ARGUMENT")
 }
 
 // TestB3AuditDiffCoversViews checks the read-only diff preview route: a text

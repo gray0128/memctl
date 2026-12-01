@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  MAX_FILE_CHIPS,
   PAGE_SIZE,
   SOURCE_MISSING,
   dayKey,
   displayTimestamp,
+  filePreview,
   groupByDay,
   hasSource,
   pageNumbers,
@@ -86,5 +88,26 @@ describe('cursor pager', () => {
     expect(pageNumbers([{ nextCursor: 'a' }], 1)).toEqual([1])
     expect(pageNumbers([{ nextCursor: 'a' }, { nextCursor: 'b' }], 2)).toEqual([1, 2])
     expect(pageNumbers([{ nextCursor: 'a' }, { nextCursor: 'b' }], 3)).toEqual([1, 2, 3])
+  })
+})
+
+describe('filePreview', () => {
+  it('returns empty preview for missing or blank file lists', () => {
+    expect(filePreview(null)).toEqual({ visible: [], overflow: 0, all: [] })
+    expect(filePreview(['', '   '])).toEqual({ visible: [], overflow: 0, all: [] })
+  })
+
+  it('keeps up to MAX_FILE_CHIPS paths visible and counts the overflow', () => {
+    expect(MAX_FILE_CHIPS).toBe(3)
+    expect(filePreview(['MEMORY.md', 'notes/a.md'])).toEqual({
+      visible: ['MEMORY.md', 'notes/a.md'],
+      overflow: 0,
+      all: ['MEMORY.md', 'notes/a.md'],
+    })
+    expect(filePreview(['a.md', 'b.md', 'c.md', 'd.md', 'e.md'])).toEqual({
+      visible: ['a.md', 'b.md', 'c.md'],
+      overflow: 2,
+      all: ['a.md', 'b.md', 'c.md', 'd.md', 'e.md'],
+    })
   })
 })

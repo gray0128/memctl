@@ -110,6 +110,7 @@ function SourceList({ sources }) {
 export function EntryBrowser({ api, refreshKey, snapshot }) {
   const [draft, setDraft] = useState(EMPTY_FILTERS)
   const [applied, setApplied] = useState(EMPTY_FILTERS)
+  const [sort, setSort] = useState('')
   const [offset, setOffset] = useState(0)
   const [page, setPage] = useState(null)
   const [error, setError] = useState(null)
@@ -136,6 +137,7 @@ export function EntryBrowser({ api, refreshKey, snapshot }) {
     if (applied.file) params.file = applied.file
     if (applied.from) params.from = applied.from
     if (applied.to) params.to = applied.to
+    if (sort) params.sort = sort
 
     api
       .entries(params)
@@ -154,7 +156,13 @@ export function EntryBrowser({ api, refreshKey, snapshot }) {
     return () => {
       cancelled = true
     }
-  }, [api, applied, offset, refreshKey, drafting])
+  }, [api, applied, sort, offset, refreshKey, drafting])
+
+  function handleSortChange(nextSort) {
+    if (nextSort === sort) return
+    setOffset(0)
+    setSort(nextSort)
+  }
 
   function handleDraftChange(key, value) {
     setDraft((current) => ({ ...current, [key]: value }))
@@ -478,7 +486,7 @@ export function EntryBrowser({ api, refreshKey, snapshot }) {
       </form>
 
       {/* Query Status Bar */}
-      <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
         <span className="flex items-center gap-2">
           <span>共找到 <strong className="text-slate-800 dark:text-slate-200 font-mono">{total}</strong> 条记忆事实</span>
           {hiddenExpired > 0 && (
@@ -498,9 +506,41 @@ export function EntryBrowser({ api, refreshKey, snapshot }) {
             </span>
           )}
         </span>
-        <span className="font-mono text-slate-400">
-          {total === 0 ? '0' : `${offset + 1}–${end}`}
-        </span>
+        <div className="flex items-center gap-3">
+          <div
+            role="group"
+            aria-label="条目排序"
+            className="inline-flex items-center rounded-lg border border-slate-200/80 bg-white p-0.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900"
+          >
+            <button
+              type="button"
+              aria-pressed={sort === ''}
+              onClick={() => handleSortChange('')}
+              className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                sort === ''
+                  ? 'bg-indigo-50 text-indigo-700 font-semibold dark:bg-indigo-950/60 dark:text-indigo-300'
+                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              默认排序
+            </button>
+            <button
+              type="button"
+              aria-pressed={sort === 'added_desc'}
+              onClick={() => handleSortChange('added_desc')}
+              className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                sort === 'added_desc'
+                  ? 'bg-indigo-50 text-indigo-700 font-semibold dark:bg-indigo-950/60 dark:text-indigo-300'
+                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              按日期倒序
+            </button>
+          </div>
+          <span className="font-mono text-slate-400">
+            {total === 0 ? '0' : `${offset + 1}–${end}`}
+          </span>
+        </div>
       </div>
 
       {error && (

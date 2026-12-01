@@ -10,6 +10,7 @@ import (
 	"github.com/gray0128/memctl/internal/git"
 	"github.com/gray0128/memctl/internal/lock"
 	"github.com/gray0128/memctl/internal/memerr"
+	"github.com/gray0128/memctl/internal/vault"
 )
 
 // TestSnapshotServesStaleInProtectedState verifies the documented stale branch:
@@ -120,5 +121,55 @@ func TestAuditResolvesRootAndWorkflowSource(t *testing.T) {
 	}
 	if root.Agent != git.LocalAgent || root.Device != "laptop" {
 		t.Fatalf("root commit source = %+v, want agent %q on laptop", root, git.LocalAgent)
+	}
+}
+
+func TestListEntriesSortAddedDesc(t *testing.T) {
+	service, repo := newTestService(t)
+	ctx := context.Background()
+
+	applyPut(t, service, repo, "alpha.md", "# Alpha\n\n- old note [added: 2026-11-28]\n- undated note\n", vault.AbsentRevision)
+	applyPut(t, service, repo, "zeta.md", "# Zeta\n\n- latest note [added: 2026-12-01]\n- middle note [added: 2026-11-30]\n", vault.AbsentRevision)
+
+	page, err := service.ListEntries(ctx, EntryQuery{Sort: EntrySortAddedDesc})
+	if err != nil {
+		t.Fatalf("ListEntries(added_desc): %v", err)
+	}
+	var got []string
+	for _, item := range page.Items {
+		if item.FilePath == "MEMORY.md" {
+			continue
+		}
+		got = append(got, item.FactText)
+	}
+	want := []string{"latest note", "middle note", "old note", "undated note"}
+	if len(got) != len(want) {
+		t.Fatalf("sorted items = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("sorted items = %v, want %v", got, want)
+		}
+	}
+
+	paged, err := service.ListEntries(ctx, EntryQuery{Sort: EntrySortAddedDesc, Limit: 2, Offset: 0})
+	if err != nil {
+		t.Fatalf("ListEntries(paged): %v", err)
+	}
+	if len(paged.Items) != 2 || paged.Items[0].FactText != "latest note" || paged.Items[1].FactText != "middle note" {
+		t.Fatalf("paged top 2 = %+v", paged.Items)
+	}
+
+	searched, err := service.ListEntries(ctx, EntryQuery{Q: "note", Sort: EntrySortAddedDesc})
+	if err != nil {
+		t.Fatalf("ListEntries(q + added_desc): %v", err)
+	}
+	if len(searched.Items) < 3 || searched.Items[0].AddedDate != "2026-12-01" || searched.Items[1].AddedDate != "2026-11-30" {
+		t.Fatalf("searched added_desc order = %+v", searched.Items)
+	}
+
+	_, err = service.ListEntries(ctx, EntryQuery{Sort: "bogus"})
+	if contractErr, ok := memerr.As(err); !ok || contractErr.Code != memerr.InvalidArgument {
+		t.Fatalf("expected INVALID_ARGUMENT for unsupported sort, got %v", err)
 	}
 }

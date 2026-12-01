@@ -84,6 +84,7 @@ func (s *Server) handleEntries(w http.ResponseWriter, r *http.Request) {
 		IncludeTranscripts: includeTranscripts,
 		From:               query.Get("from"),
 		To:                 query.Get("to"),
+		Sort:               query.Get("sort"),
 		Limit:              limit,
 		Offset:             offset,
 	})
