@@ -1,0 +1,120 @@
+baseURL: "https://gray0128.github.io/memctl/"
+title: "memctl"
+defaultContentLanguage: "zh"
+hasCJKLanguage: true
+enableGitInfo: true
+enableRobotsTXT: true
+
+languages:
+  zh:
+    label: "简体中文"
+    locale: "zh-CN"
+    weight: 1
+
+module:
+  imports:
+    - path: github.com/pgsty/oink
+
+markup:
+  goldmark:
+    renderer:
+      unsafe: true
+    parser:
+      wrapStandAloneImageWithinParagraph: false
+      attribute:
+        block: true
+    renderHooks:
+      link:
+        useEmbedded: always
+    extensions:
+      passthrough:
+        enable: true
+        delimiters:
+          block:
+            - ['\[', '\]']
+            - ['$$', '$$']
+          inline:
+            - ['\(', '\)']
+
+outputs:
+  home: [HTML, RSS, markdown, LLMS, NAVJSON]
+  section: [HTML, markdown, print]
+  page: [HTML, markdown]
+
+menus:
+  main:
+    - identifier: getting-started
+      name: "快速开始"
+      pageRef: /docs/getting-started
+      weight: 10
+      params:
+        icon: "fa-solid fa-rocket"
+        description: "下载安装、5 分钟上手与记忆格式"
+    - identifier: guides
+      name: "核心指南"
+      pageRef: /docs/guides
+      weight: 20
+      params:
+        icon: "fa-solid fa-compass"
+        description: "受管写入、生命周期、检索、整理与 Web UI"
+    - identifier: integrations
+      name: "宿主接入"
+      pageRef: /docs/integrations
+      weight: 30
+      params:
+        icon: "fa-solid fa-plug"
+        description: "12 个 AI 宿主的 Hook 插件与 MCP 记忆工具"
+    - identifier: architecture
+      name: "架构与安全"
+      pageRef: /docs/architecture
+      weight: 40
+      params:
+        icon: "fa-solid fa-shield-halved"
+        description: "系统原理、路径边界、错误码与贡献指南"
+    - identifier: reference
+      name: "参考手册"
+      pageRef: /docs/reference
+      weight: 50
+      params:
+        icon: "fa-solid fa-book"
+        description: "CLI 命令、环境变量、故障排查与平台矩阵"
+    - identifier: releases
+      name: "Releases"
+      url: "https://github.com/gray0128/memctl/releases"
+      weight: 60
+      params:
+        icon: "fa-solid fa-tag"
+
+params:
+  description: "跨宿主、跨会话的 Agent 长期记忆中枢——单文件 Go 二进制，基于独立 Git 仓库与 Markdown。"
+  version: "v0.18.0"
+  logo: "icons/logo.svg"
+  github_repo: "https://github.com/gray0128/memctl"
+  github_subdir: "site"
+  github_branch: "main"
+  github_project_repo: "https://github.com/gray0128/memctl"
+  copyright:
+    authors: "memctl Contributors"
+    from_year: 2026
+  offline_search: true
+  offline_search_index: "content"
+  offline_search_max_results: 12
+  markmap: true
+  plantuml:
+    enable: true
+  ui:
+    preset: "paper"
+    preset_menu: [paper, slate, github, ink, news, terminal]
+    dark_mode:
+      enable: true
+      show_menu: true
+    backlinks: true
+    image_zoom: true
+    section_index: "cards"
+    section_index_columns: 2
+    sidebar_icon_policy: "all"
+    docs_sidebar_root: "section"
+    quick_links: [getting-started, guides, integrations, reference]
+    footer_style: "fat"
+    page_context_menu:
+      assistant_links: true

@@ -2,7 +2,7 @@
 
 `memctl` 是管理 Agent 记忆仓库的单文件 Go 二进制。记忆以 Markdown 保存在独立的 Git 仓库，`memctl` 负责受管读写、本地提交与远端同步、Hook 上下文注入、内嵌 Web UI，以及需要人工确认的 Dreaming 整理（在记忆仓库的 GitHub Actions 中运行）。
 
-当前版本 `v0.18.0`。逐版改动见 [开发状态](./docs/STATUS.md)，发布产物见 [Releases](https://github.com/gray0128/memctl/releases)。
+当前版本 `v0.18.0`。在线社区文档见 [memctl 文档站](https://gray0128.github.io/memctl/)，逐版改动见 [开发状态](./docs/STATUS.md)，发布产物见 [Releases](https://github.com/gray0128/memctl/releases)。
 
 运行时依赖系统 Git；Node.js 仅用于前端构建；Dreaming 整理在记忆仓库远端的 GitHub Actions 中调用模型提供商，本地不读取模型凭据。`version`、`help`、`install`、`dsh`、`pi`、`tag` 与 `update` 不访问记忆仓库。各平台与宿主组合的验证状态见 [平台与限制](#平台与限制)。
 
@@ -150,6 +150,7 @@ npx skills add gray0128/memctl -g -s memctl -a codex pi opencode claude-code -y
 
 | 目的 | 入口 |
 | --- | --- |
+| 浏览在线社区文档与接入指南 | [memctl 文档站](https://gray0128.github.io/memctl/) |
 | 了解设计、格式基线和功能边界 | [方案索引](./docs/README.md) |
 | 修改文档、实现功能或修复问题 | [开发循环规范](./docs/06-development-loop.md) |
 | 查看当前事实、任务状态与最近一轮记录 | [开发状态](./docs/STATUS.md) |

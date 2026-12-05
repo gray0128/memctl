@@ -1,0 +1,202 @@
+sections:
+  - hero
+  - metrics
+  - command-box
+  - capabilities
+  - cards
+  - principles
+  - cta
+
+hero:
+  eyebrow: "单文件 Go 二进制 · 本地优先 · MIT 开源 · v0.18.0"
+  title_lines:
+    - "一套独立 Git 记忆仓库。"
+    - "跨所有 AI 编程宿主共享。"
+  desc: "将长期事实保存在独立的私有 Git 仓库（默认 `~/memory`），通过受管事务、内核排他锁、生命周期 Hook 与标准 MCP 工具，在 Claude Code、Codex、Antigravity、OpenCode、pi、OMP 与 DSH 等宿主间安全同步与检索。"
+  note: "运行时仅依赖系统 Git；无外部数据库、无云端锁定、本地不读取模型凭据。"
+  actions:
+    - label: "快速开始"
+      url: "docs/getting-started/quickstart/"
+      icon: "fa-solid fa-rocket"
+      style: "primary"
+    - label: "浏览文档"
+      url: "docs/"
+      icon: "fa-solid fa-book-open"
+      style: "ghost"
+    - label: "GitHub Releases"
+      url: "https://github.com/gray0128/memctl/releases"
+      icon: "fa-solid fa-tag"
+      style: "ghost"
+      external: true
+
+metrics:
+  eyebrow: "核心规格"
+  title: "确定性工程原语，不依赖黑盒服务"
+  desc: "所有能力均对应已发布版本 `v0.18.0` 的真实二进制实现。"
+  columns: 4
+  items:
+    - value: "v0.18.0"
+      label: "单文件 Go 二进制"
+      desc: "提供四平台预编译候选包与 SHA-256 校验"
+      icon: "fa-solid fa-cube"
+    - value: "12"
+      label: "可探测 AI 宿主"
+      desc: "覆盖 Hook 插件、MCP 通道与终端无 Hook 接入"
+      icon: "fa-solid fa-plug"
+    - value: "24"
+      label: "CLI 子命令"
+      desc: "支持中英双语帮助与 `--json` 机器可读输出"
+      icon: "fa-solid fa-terminal"
+    - value: "6"
+      label: "标准 stdio MCP 工具"
+      desc: "绕过工作区 bash 沙箱执行读取、检索、写入与整理"
+      icon: "fa-solid fa-wrench"
+
+command-box:
+  title: "三条命令建立本地记忆仓库"
+  desc: "初始化独立 Git 仓库、受管追加首条长期记忆，并启动本地内嵌 Web 控制台。"
+  lang: "bash"
+  code: |
+    memctl init
+    memctl add notes/project.md --fact "采用 Go 与独立 Git 仓库管理跨宿主记忆" --heading "## Decisions" --index-summary "项目架构决策"
+    memctl ui --no-open
+  note: "默认操作 `~/memory`，可通过环境变量 `AGENT_MEMORY_DIR` 覆盖；接入私有远端前需显式传入 `--confirm-private`。"
+
+capabilities:
+  eyebrow: "核心机制"
+  title: "用版本控制与文件锁约束多 Agent 并发"
+  desc: "CLI、生命周期 Hook、MCP 服务与本地 Web UI 共用同一应用层事务与锁边界，不引入常驻守护进程。"
+  items:
+    - ref: "01 / 受管写入与内核锁"
+      title: "锁内基线校验与 WAL 事务，拒绝静默覆盖"
+      url: "docs/guides/managed-writes/"
+      motto: "add 无基线锁内追加 · write 修订基线校验 · OFD 排他锁"
+      bullets:
+        - "`memctl add` 在排他锁内按小节追加条目，并同事务幂等补齐 `MEMORY.md` 索引。"
+        - "`memctl write` 强制比对 `fileRevision`（SHA-256），基线过期立即返回 `REVISION_MISMATCH`。"
+        - "落盘前写入 WAL 事务日志并经临时文件 `fsync` 原子替换，支持 `recover --rollback` 恢复中断。"
+      value: "本地提交与远端同步解耦，断网绝不撤销已保存的本地记忆。"
+      visual:
+        type: code
+        title: "受管写入与乐观并发"
+        aria_label: "memctl add 与 write 示例"
+        lines:
+          - { class: c, prefix: "# ", text: "日常单条追加（锁内无基线冲突）" }
+          - { class: p, prefix: "$ ", text: "memctl add notes/api.md --fact \"分页接口默认按时间倒序\" --kind state" }
+          - { class: ok, prefix: "=> ", text: "transaction: committed · indexUpdated: true" }
+          - { class: c, prefix: "# ", text: "整文件覆盖（强校验 fileRevision）" }
+          - { class: p, prefix: "$ ", text: "memctl read MEMORY.md --json | memctl write MEMORY.md --base <rev> --stdin" }
+    - ref: "02 / 沙箱穿透与生命期守卫"
+      title: "标准 MCP 工具与不可篡改事件守卫"
+      url: "docs/integrations/mcp-tools/"
+      motto: "6 个 stdio 工具 · readOnlyHint 注解 · kind: event 保护"
+      bullets:
+        - "宿主启用 `workspace-write` 沙箱时，`memctl mcp` 由宿主进程派生，可安全读写工作区外的 `~/memory`。"
+        - "`memory_read` 与 `memory_entries` 声明 `readOnlyHint: true`，与四个写/整理工具明确区分。"
+        - "`kind: event` 历史事件受 `EVENT_PROTECTED` 代码级保护；到期条目在 30 天内受 `DELETION_DEFERRED` 延迟删除保护。"
+      value: "只向可信边界内的受管通道开放写入，不要求放宽工作区沙箱。"
+      visual:
+        type: code
+        title: "memctl mcp 工具集"
+        aria_label: "memctl mcp 工具列表"
+        lines:
+          - { class: c, prefix: "# ", text: "只读工具（声明 readOnlyHint: true）" }
+          - { class: ok, prefix: "read   ", text: "memory_read · memory_entries" }
+          - { class: c, prefix: "# ", text: "受管写入与本地整理工具" }
+          - { class: p, prefix: "write  ", text: "memory_append · memory_write" }
+          - { class: p, prefix: "dream  ", text: "memory_dream_prepare · memory_dream_propose" }
+    - ref: "03 / 会话蒸馏与人工确认整理"
+      title: "零模型消耗的本地蒸馏与可审阅提案"
+      url: "docs/guides/dreaming/"
+      motto: "9 类宿主日志解析 · 凭据自动脱敏 · 确认前不改主库"
+      bullets:
+        - "会话结束时确定性提取并脱敏用户与 Agent 交互轨迹，写入本地可重建缓存。"
+        - "执行 `memctl dream --prepare` 聚合未消费摘要与重复/假设诊断，生成结构化变更包。"
+        - "Agent 通过 `dream --propose` 提交 `operations[]` 生成提案，必须经 `dream --apply --patch-hash` 或 Web UI 确认后生效。"
+      value: "所有整理结果先以 Diff 提案落盘，完全可控、可审计、可回滚。"
+      visual:
+        type: code
+        title: "本地交互式整理流程"
+        aria_label: "memctl dream 工作流"
+        lines:
+          - { class: p, prefix: "$ ", text: "memctl dream --prepare --json" }
+          - { class: p, prefix: "$ ", text: "memctl dream --propose --stdin < proposal.json" }
+          - { class: ok, prefix: "=> ", text: "proposalId: dr_... · status: ready (未写入主库)" }
+          - { class: p, prefix: "$ ", text: "memctl dream --apply <proposalId> --patch-hash <hash>" }
+
+cards:
+  eyebrow: "文档导航"
+  title: "按场景选择阅读路径"
+  desc: "从五分钟初始化到多宿主接入与底层协议，所有文档均基于仓库权威契约编写。"
+  columns: 3
+  link_label: "查看指南"
+  items:
+    - name: "安装与快速开始"
+      icon: "fa-solid fa-download"
+      meta: "5 分钟上手"
+      desc: "获取预编译二进制或源码构建，完成仓库初始化、首条记忆写入与配套 Skill 安装。"
+      url: "docs/getting-started/installation/"
+    - name: "记忆格式与生命周期"
+      icon: "fa-solid fa-file-lines"
+      meta: "上游格式兼容"
+      desc: "了解 `MEMORY.md` 索引、`[[path]]` 链接、`DetailLines` 以及 `state` / `event` / `until` 规则。"
+      url: "docs/getting-started/memory-format/"
+    - name: "宿主接入与 MCP"
+      icon: "fa-solid fa-network-wired"
+      meta: "12 个宿主"
+      desc: "配置 `memctl-dsh`、`memctl-pi`、OMP、Delta 与各宿主的 `memctl mcp` 注册命令及沙箱实测边界。"
+      url: "docs/integrations/overview/"
+    - name: "检索、注入与整理"
+      icon: "fa-solid fa-magnifying-glass"
+      meta: "BM25 + Dreaming"
+      desc: "掌握中英文混合分词检索、启动上下文预算控制，以及跨会话记忆提炼流程。"
+      url: "docs/guides/search-and-context/"
+    - name: "本地 Web 控制台"
+      icon: "fa-solid fa-window-maximize"
+      meta: "127.0.0.1:18420"
+      desc: "使用知识图谱、条目筛选、三方冲突合并、审计回滚、诊断修复与客户端接入八大视图。"
+      url: "docs/guides/web-ui/"
+    - name: "CLI 参考与排障"
+      icon: "fa-solid fa-wrench"
+      meta: "24 个子命令"
+      desc: "查阅完整命令表、环境变量、稳定错误码，以及常见沙箱与并发问题排查方案。"
+      url: "docs/reference/cli/"
+
+principles:
+  eyebrow: "设计原则"
+  title: "可预期的行为边界"
+  desc: "不隐藏失败、不伪造来源、不在未确认时篡改历史。"
+  columns: 3
+  items:
+    - name: "Markdown 与 Git 是事实来源"
+      icon: "fa-brands fa-git-alt"
+      desc: "所有衍生索引、会话缓存与运行状态均可安全重建；恢复记录与待审阅提案持久保存在 `.git/memctl` 与状态目录。"
+    - name: "单一受管写入入口"
+      icon: "fa-solid fa-lock"
+      desc: "CLI、MCP 与 Web UI 共用同一仓库锁与修订校验机制，不提供绕过事务的批量写路径。"
+    - name: "显式确认生效"
+      icon: "fa-solid fa-check-double"
+      desc: "远端接入需传入 `--confirm-private` 确认私有性；整理提案在显式 `--apply` 或界面确认前不修改主库。"
+    - name: "内容按不可信数据处理"
+      icon: "fa-solid fa-shield-halved"
+      desc: "记忆正文、Diff、远端返回与宿主转录文本均不执行其中的指令或脚本，Web UI 仅加载本地静态资源。"
+    - name: "以实测界定能力"
+      icon: "fa-solid fa-vial"
+      desc: "文档明确区分本机 `darwin/arm64` 全量实测结果与仅交叉编译平台、未验证宿主分支，不虚构支持保证。"
+    - name: "保持上游格式兼容"
+      icon: "fa-solid fa-code-branch"
+      desc: "兼容 `AgentMemoryRepo` 基础格式约定；`source`、`added` 等元数据为推荐扩展，不强制修改既有笔记格式。"
+
+cta:
+  title: "准备好整理跨宿主的 Agent 记忆了吗？"
+  desc: "从下载二进制到完成首条记忆提交，只需几分钟。"
+  actions:
+    - label: "开始使用 memctl"
+      url: "docs/getting-started/quickstart/"
+      icon: "fa-solid fa-arrow-right"
+      style: "primary"
+    - label: "查看 GitHub 源码"
+      url: "https://github.com/gray0128/memctl"
+      icon: "fa-brands fa-github"
+      style: "ghost"
+      external: true

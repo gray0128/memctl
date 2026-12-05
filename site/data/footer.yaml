@@ -1,0 +1,33 @@
+brand:
+  name: "memctl"
+  tagline: "独立 Git 仓库驱动的跨宿主 Agent 长期记忆中枢"
+  slogan: "单文件 Go 二进制 · 本地优先 · MIT 开源"
+
+columns:
+  - title: "快速入门"
+    links:
+      - { label: "文档首页", url: "docs/" }
+      - { label: "下载与安装", url: "docs/getting-started/installation/" }
+      - { label: "五分钟快速开始", url: "docs/getting-started/quickstart/" }
+      - { label: "记忆格式与规范", url: "docs/getting-started/memory-format/" }
+  - title: "核心能力"
+    links:
+      - { label: "受管写入与同步", url: "docs/guides/managed-writes/" }
+      - { label: "记忆生命周期", url: "docs/guides/memory-lifecycle/" }
+      - { label: "上下文注入与检索", url: "docs/guides/search-and-context/" }
+      - { label: "跨会话整理", url: "docs/guides/dreaming/" }
+      - { label: "本地 Web UI", url: "docs/guides/web-ui/" }
+  - title: "宿主与参考"
+    links:
+      - { label: "宿主接入总览", url: "docs/integrations/overview/" }
+      - { label: "MCP 记忆工具", url: "docs/integrations/mcp-tools/" }
+      - { label: "CLI 命令参考", url: "docs/reference/cli/" }
+      - { label: "常见问题排查", url: "docs/reference/troubleshooting/" }
+      - { label: "平台与发布矩阵", url: "docs/reference/platform-and-release/" }
+  - title: "开源社区"
+    links:
+      - { label: "GitHub 仓库", url: "https://github.com/gray0128/memctl", external: true }
+      - { label: "Releases 下载", url: "https://github.com/gray0128/memctl/releases", external: true }
+      - { label: "问题反馈 (Issues)", url: "https://github.com/gray0128/memctl/issues", external: true }
+      - { label: "上游格式规范", url: "https://github.com/AgentMemoryRepo/agentmemoryrepo", external: true }
+      - { label: "MIT 许可证", url: "https://github.com/gray0128/memctl/blob/main/LICENSE", external: true }

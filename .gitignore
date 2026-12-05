@@ -21,3 +21,8 @@
 
 # Local diagram/explainer output; regenerate on demand.
 /.archify/
+
+# Documentation site build artifacts (Hugo / OINK).
+/site/public/
+/site/resources/
+/site/.hugo_build.lock
