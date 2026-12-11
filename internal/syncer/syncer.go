@@ -246,20 +246,95 @@ func replay(ctx context.Context, req Request, upstream string) error {
 		return nil
 	}
 
-	unmerged, err := git.UnmergedPaths(ctx, repo)
-	if err != nil {
-		return err
-	}
-	if len(unmerged) == 0 {
-		_ = abortRebase(ctx, repo)
-		_ = store.DeleteOperation()
-		return rebaseErr
+	autoResolvedSteps := 0
+	var conflict *state.Conflict
+	for {
+		unmerged, err := git.UnmergedPaths(ctx, repo)
+		if err != nil {
+			return err
+		}
+		if len(unmerged) == 0 {
+			_ = abortRebase(ctx, repo)
+			_ = store.DeleteOperation()
+			return rebaseErr
+		}
+
+		conflict, err = CaptureStopped(ctx, repo, req.RepoID, operationID, upstream, PhaseCaptured)
+		if err != nil {
+			return err
+		}
+
+		if autoResolvedSteps < maxAutoMergeSteps {
+			if resolved, ok := tryAutoMergeConflict(ctx, repo, conflict); ok {
+				if err := applyAutoMergeResolved(ctx, repo, resolved); err != nil {
+					_ = abortRebase(ctx, repo)
+					_ = store.DeleteOperation()
+					return err
+				}
+				hasChanges, err := git.HasStagedChanges(ctx, repo)
+				if err != nil {
+					_ = abortRebase(ctx, repo)
+					_ = store.DeleteOperation()
+					return err
+				}
+				if hasChanges {
+					rebaseErr = git.RebaseContinue(ctx, repo)
+				} else {
+					rebaseErr = git.RebaseSkip(ctx, repo)
+				}
+				autoResolvedSteps++
+				if rebaseErr == nil {
+					if err := store.DeleteOperation(); err != nil {
+						return err
+					}
+					return nil
+				}
+				continue
+			}
+		}
+
+		// When earlier stages were auto-resolved, abort and replay from the
+		// beginning so the persisted snapshot matches the exact first stop
+		// that `memctl resolve` will reproduce.
+		if autoResolvedSteps > 0 {
+			if err := abortRebase(ctx, repo); err != nil {
+				return memerr.Wrap(memerr.RecoveryRequired, err,
+					"the rebase stopped on a conflict but could not be aborted; inspect the repository manually")
+			}
+			if restored, err := git.Head(ctx, repo); err != nil || restored != head {
+				return memerr.New(memerr.RecoveryRequired,
+					"the rebase was aborted but HEAD is not the original commit; inspect the repository manually")
+			}
+			if dirty, err := git.StatusPorcelain(ctx, repo); err != nil {
+				return err
+			} else if dirty != "" {
+				return memerr.New(memerr.RecoveryRequired,
+					"the aborted rebase left worktree changes; inspect the repository manually")
+			}
+			replayedErr := git.Rebase(ctx, repo, upstream)
+			if replayedErr == nil {
+				if err := store.DeleteOperation(); err != nil {
+					return err
+				}
+				return nil
+			}
+			reUnmerged, err := git.UnmergedPaths(ctx, repo)
+			if err != nil {
+				return err
+			}
+			if len(reUnmerged) == 0 {
+				_ = abortRebase(ctx, repo)
+				_ = store.DeleteOperation()
+				return replayedErr
+			}
+			conflict, err = CaptureStopped(ctx, repo, req.RepoID, operationID, upstream, PhaseCaptured)
+			if err != nil {
+				return err
+			}
+		}
+		break
 	}
 
-	conflict, err := CaptureStopped(ctx, repo, req.RepoID, operationID, upstream, PhaseCaptured)
-	if err != nil {
-		return err
-	}
 	conflict.OriginalHead = head
 	conflict.ExpectedHead = head
 	if err := abortRebase(ctx, repo); err != nil {

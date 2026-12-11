@@ -517,23 +517,20 @@ func (p ParsedFile) WithAppendedLine(line string) (string, int) {
 	return content, strings.Count(content, "\n")
 }
 
-// WithAppendedLineInSection inserts line at the end of the Markdown section
-// matching heading (before the next heading of the same or higher level) and
-// returns the updated file content and the 1-based line number of the inserted
-// line. When heading is blank, it appends at the end of the file like
-// WithAppendedLine. When no matching heading exists in the file, a new heading
-// section is appended at the end of the file.
-func (p ParsedFile) WithAppendedLineInSection(heading, line string) (string, int) {
-	targetTitle, hashes, explicitLevel := ParseHeadingSpec(heading, 2)
-	if targetTitle == "" {
-		return p.WithAppendedLine(line)
-	}
+// headingSpan locates one ATX heading line outside fenced code blocks.
+type headingSpan struct {
+	idx   int
+	level int
+	title string
+}
 
-	type headingSpan struct {
-		idx   int
-		level int
-		title string
-	}
+// IsHeadingLine reports whether line is a valid ATX heading (outside fences).
+func IsHeadingLine(line string) bool {
+	_, _, ok := headingLevelAndText(line)
+	return ok
+}
+
+func (p ParsedFile) collectHeadings() []headingSpan {
 	var headings []headingSpan
 	inFence := false
 	fenceChar := byte(0)
@@ -555,8 +552,16 @@ func (p ParsedFile) WithAppendedLineInSection(heading, line string) (string, int
 			headings = append(headings, headingSpan{idx: i, level: level, title: title})
 		}
 	}
+	return headings
+}
 
-	match := -1
+func (p ParsedFile) findSectionHeading(heading string) (headings []headingSpan, match int, targetTitle, hashes string) {
+	targetTitle, hashes, explicitLevel := ParseHeadingSpec(heading, 2)
+	if targetTitle == "" {
+		return nil, -1, "", ""
+	}
+	headings = p.collectHeadings()
+	match = -1
 	if explicitLevel > 0 {
 		for i, h := range headings {
 			if h.level == explicitLevel && h.title == targetTitle {
@@ -588,6 +593,44 @@ func (p ParsedFile) WithAppendedLineInSection(heading, line string) (string, int
 				break
 			}
 		}
+	}
+	return headings, match, targetTitle, hashes
+}
+
+// HasHeading reports whether the file contains a Markdown heading matching
+// heading outside fenced code blocks.
+func (p ParsedFile) HasHeading(heading string) bool {
+	_, match, _, _ := p.findSectionHeading(heading)
+	return match >= 0
+}
+
+// EnclosingHeadingBefore returns the normalized ATX heading (e.g. "## Index")
+// of the nearest heading at line index < beforeCount, ignoring fenced blocks.
+func (p ParsedFile) EnclosingHeadingBefore(beforeCount int) string {
+	var last *headingSpan
+	for _, h := range p.collectHeadings() {
+		if h.idx >= beforeCount {
+			break
+		}
+		hCopy := h
+		last = &hCopy
+	}
+	if last == nil {
+		return ""
+	}
+	return strings.Repeat("#", last.level) + " " + last.title
+}
+
+// WithAppendedLineInSection inserts line at the end of the Markdown section
+// matching heading (before the next heading of the same or higher level) and
+// returns the updated file content and the 1-based line number of the inserted
+// line. When heading is blank, it appends at the end of the file like
+// WithAppendedLine. When no matching heading exists in the file, a new heading
+// section is appended at the end of the file.
+func (p ParsedFile) WithAppendedLineInSection(heading, line string) (string, int) {
+	headings, match, targetTitle, hashes := p.findSectionHeading(heading)
+	if targetTitle == "" {
+		return p.WithAppendedLine(line)
 	}
 
 	writeRange := func(b *strings.Builder, start, end int) {

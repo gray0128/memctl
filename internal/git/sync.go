@@ -300,9 +300,32 @@ func RebaseAbort(ctx context.Context, dir string) error {
 	return err
 }
 
+// RebaseSkip skips the current commit during an active rebase without opening
+// an editor.
+func RebaseSkip(ctx context.Context, dir string) error {
+	_, err := runWithEnv(ctx, dir, []string{"GIT_EDITOR=true", "GIT_SEQUENCE_EDITOR=true"},
+		"-c", "rebase.autostash=false", "rebase", "--skip")
+	return err
+}
+
 // RebaseHead returns the commit currently being replayed by a stopped rebase.
 func RebaseHead(ctx context.Context, dir string) (string, error) {
 	return Run(ctx, dir, "rev-parse", "REBASE_HEAD")
+}
+
+// CommitMessage returns the raw commit message body for rev.
+func CommitMessage(ctx context.Context, dir, rev string) (string, error) {
+	return Run(ctx, dir, "show", "-s", "--format=%B", rev)
+}
+
+// HasStagedChanges reports whether the Git index currently has staged changes
+// relative to HEAD.
+func HasStagedChanges(ctx context.Context, dir string) (bool, error) {
+	out, err := Run(ctx, dir, "diff", "--cached", "--name-only")
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(out) != "", nil
 }
 
 // Push sends the refspec to the remote. setUpstream adds -u so the first push
