@@ -265,3 +265,50 @@ func TestExtractIndexSummariesAndComputeRelatedFiles(t *testing.T) {
 		t.Fatalf("ComputeRelatedFiles(notes/auth.md) = %+v, want %+v", related, want)
 	}
 }
+
+func TestRankEntriesUsesEffectiveRecencyDate(t *testing.T) {
+	now := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
+
+	// Entry A was added earlier than Entry B, but verified more recently, so its
+	// EffectiveRecencyDate (2026-06-14) beats Entry B's AddedDate (2026-06-01).
+	// Entry C has an older VerifiedDate than its AddedDate, so its AddedDate
+	// (2026-05-15) stays effective and ranks behind Entry B.
+	entries := []MemoryEntry{
+		{
+			FilePath:     "notes/c.md",
+			LineNumber:   2,
+			Heading:      "Decisions",
+			FactText:     "enforce anchor drift check",
+			AddedDate:    "2026-05-15",
+			VerifiedDate: "2026-01-05",
+		},
+		{
+			FilePath:   "notes/b.md",
+			LineNumber: 2,
+			Heading:    "Decisions",
+			FactText:   "enforce anchor drift check",
+			AddedDate:  "2026-06-01",
+		},
+		{
+			FilePath:     "notes/a.md",
+			LineNumber:   2,
+			Heading:      "Decisions",
+			FactText:     "enforce anchor drift check",
+			AddedDate:    "2026-01-10",
+			VerifiedDate: "2026-06-14",
+		},
+	}
+
+	scored := RankEntries(entries, "anchor drift", now)
+	if len(scored) != 3 {
+		t.Fatalf("RankEntries('anchor drift') count = %d, want 3", len(scored))
+	}
+	wantFiles := []string{"notes/a.md", "notes/b.md", "notes/c.md"}
+	for i, wantFile := range wantFiles {
+		if scored[i].Entry.FilePath != wantFile {
+			t.Fatalf("rank[%d] = %s (score=%f, eff=%s), want %s; all=%+v",
+				i, scored[i].Entry.FilePath, scored[i].Score,
+				scored[i].Entry.EffectiveRecencyDate(), wantFile, scored)
+		}
+	}
+}

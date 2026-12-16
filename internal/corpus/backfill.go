@@ -1,6 +1,7 @@
 package corpus
 
 import (
+	"context"
 	"errors"
 	"io"
 	"io/fs"
@@ -9,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 // This file implements the backfill scan of docs/12-session-corpus-dreaming.md
@@ -38,8 +41,13 @@ var errBudget = errors.New("backfill budget exhausted")
 // BackfillRequest is one sweep of the local session stores.
 type BackfillRequest struct {
 	// Cwd is the project whose sessions are collected. Only sessions whose
-	// working directory has the same cwdKey enter the pool.
+	// working directory has the same cwdKey enter the pool, unless Project
+	// targets another project.
 	Cwd string
+	// Project optionally targets a project (`sha256:` cwdKey or cwdBase)
+	// across all flat and sniffed session stores when it names a project
+	// different from Cwd.
+	Project string
 	// Device is the source-tag device segment.
 	Device string
 	// Home is the session-store root. An empty value resolves the current
@@ -56,6 +64,9 @@ type BackfillRequest struct {
 	// Budget overrides BackfillBudget. Zero keeps the documented constant;
 	// tests use it to exercise the deadline without waiting five seconds.
 	Budget time.Duration
+	// GitRun optionally runs Git commands to resolve subdirectories and
+	// linked worktrees to their canonical project root.
+	GitRun func(context.Context, string, ...string) (string, error)
 }
 
 // BackfillResult reports what one sweep did, for diagnostics and tests.
@@ -71,13 +82,16 @@ type BackfillResult struct {
 	TimedOut bool
 }
 
-// Backfill distils the recent sessions of req.Cwd that are not in the pool yet.
-// It never returns an error: a missing store, an unreadable log and an
-// exhausted budget all keep the already collected digests. A session already in
-// the pool is skipped, so a consumed digest is never overwritten.
+// Backfill distils the recent sessions of req.Cwd (or req.Project when it
+// targets another project) that are missing from the pool or newer than their
+// cached digest. It never returns an error: a missing store, an unreadable log
+// and an exhausted budget all keep the already collected digests. When a cached
+// session is re-distilled because its log grew, mergeExistingDigest preserves
+// its consumption and wrote-memory metadata.
 func Backfill(cache *Cache, req BackfillRequest) BackfillResult {
 	result := BackfillResult{}
-	if cache == nil || req.Cwd == "" || !Enabled(os.Getenv) {
+	project := strings.TrimSpace(req.Project)
+	if cache == nil || (req.Cwd == "" && project == "") || !Enabled(os.Getenv) {
 		return result
 	}
 	now := req.Now
@@ -91,9 +105,30 @@ func Backfill(cache *Cache, req BackfillRequest) BackfillResult {
 	deadline := now().Add(budget)
 	expired := func() bool { return !now().Before(deadline) }
 
-	cwdKey := CwdKey(req.Cwd)
-	sweep := &sweep{result: &result, expired: expired, now: now}
-	candidates := discoverCandidates(req, cwdKey, sweep)
+	sweep := &sweep{
+		result:  &result,
+		expired: expired,
+		now:     now,
+		gitRun:  req.GitRun,
+		roots:   make(map[string]string),
+	}
+	projectRoot := ""
+	if req.Cwd != "" {
+		projectRoot = sweep.resolveRoot(req.Cwd)
+	}
+	cwdKey := CwdKey(projectRoot)
+	isCrossProject := project != "" && (req.Cwd == "" || (project != cwdKey && project != CwdBase(projectRoot)))
+	if isCrossProject {
+		sweep.targetProject = project
+	} else {
+		sweep.targetKey = cwdKey
+	}
+
+	candidates := discoverCandidates(req, projectRoot, isCrossProject, sweep)
+	if len(candidates) == 0 && expired() {
+		result.TimedOut = true
+		return result
+	}
 	sort.SliceStable(candidates, func(i, j int) bool {
 		if candidates[i].mtime.Equal(candidates[j].mtime) {
 			return candidates[i].path < candidates[j].path
@@ -101,11 +136,17 @@ func Backfill(cache *Cache, req BackfillRequest) BackfillResult {
 		return candidates[i].mtime.After(candidates[j].mtime)
 	})
 
+	collectorCwd := projectRoot
+	if isCrossProject {
+		collectorCwd = ""
+	}
 	collector := Collector{
 		Device:            req.Device,
-		Cwd:               req.Cwd,
+		Cwd:               collectorCwd,
 		SuspiciousMatcher: req.SuspiciousMatcher,
 		Now:               now,
+		GitRun:            req.GitRun,
+		resolveRoot:       sweep.resolveRoot,
 	}
 	for _, candidate := range candidates {
 		if result.Files >= MaxBackfillFilesPerRun || expired() {
@@ -117,10 +158,12 @@ func Backfill(cache *Cache, req BackfillRequest) BackfillResult {
 		if now().Sub(candidate.mtime) > CorpusStateTTL {
 			break
 		}
-		// A candidate whose session id is known needs no read when its digest
-		// is already cached.
-		if candidate.sid != "" && cached(cache, candidate.agent, candidate.sid) {
-			continue
+		// A candidate whose session id is known needs no read when its cached
+		// digest is already at least as new as the file.
+		if candidate.sid != "" {
+			if existing, ok := cache.Load(candidate.agent, candidate.sid); ok && shouldSkipCached(existing, candidate.mtime) {
+				continue
+			}
 		}
 		result.Files++
 		digest, ok := distillFile(collector, candidate.agent, candidate.sid, candidate.path, deadline, now)
@@ -133,25 +176,57 @@ func Backfill(cache *Cache, req BackfillRequest) BackfillResult {
 		}
 		// A store name is a lossy escape, so the log's own working directory
 		// is what actually decides the project.
-		if digest.CwdKey != cwdKey {
+		if !sweep.matchesDigest(digest) {
 			result.SkippedProject++
 			continue
 		}
 		if req.WroteMemory != nil && req.WroteMemory(digest.SessionID) {
 			digest.WroteMemoryInSess = true
 		}
-		if err := cache.Save(digest); err != nil {
-			continue
+		existing, hasExisting := cache.Load(digest.Agent, digest.SessionID)
+		changed := !hasExisting
+		needsSave := !hasExisting
+		if hasExisting {
+			digest = mergeExistingDigest(existing, digest)
+			changed = digestChanged(existing, digest)
+			needsSave = changed || digest.SourceMtime != existing.SourceMtime
 		}
-		result.Collected++
+		if needsSave {
+			if err := cache.Save(digest); err != nil {
+				continue
+			}
+		}
+		if changed {
+			result.Collected++
+		}
 	}
 	return result
 }
 
-// cached reports whether a session is already in the pool.
-func cached(cache *Cache, agent, sid string) bool {
-	_, ok := cache.Load(agent, sid)
-	return ok
+// shouldSkipCached reports whether a cached digest already covers mtime. It
+// prefers the exact SourceMtime recorded at distillation time and falls back to
+// second-precision UpdatedAt for digests written before SourceMtime existed.
+func shouldSkipCached(existing Digest, mtime time.Time) bool {
+	if existing.SourceMtime != "" {
+		if ref, err := time.Parse(time.RFC3339Nano, existing.SourceMtime); err == nil {
+			return !mtime.After(ref)
+		}
+	}
+	if existing.UpdatedAt != "" {
+		if ref, err := time.Parse(time.RFC3339, existing.UpdatedAt); err == nil {
+			return !mtime.Truncate(time.Second).After(ref)
+		}
+	}
+	return false
+}
+
+// digestChanged reports whether a re-distilled digest carries any content
+// change compared to existing (ignoring bookkeeping timestamps).
+func digestChanged(existing, next Digest) bool {
+	return !turnsEqual(existing.Turns, next.Turns) ||
+		existing.Truncated != next.Truncated ||
+		existing.WroteMemoryInSess != next.WroteMemoryInSess ||
+		existing.CwdKey != next.CwdKey
 }
 
 // distillFile reads one session log under the sweep budget. A false result
@@ -170,6 +245,9 @@ func distillFile(c Collector, agent, sid, path string, deadline time.Time, now f
 		return Digest{}, false
 	}
 	digest.Truncated = digest.Truncated || stream.Truncated()
+	if !stream.mtime.IsZero() {
+		digest.SourceMtime = stream.mtime.UTC().Format(time.RFC3339Nano)
+	}
 	return digest, true
 }
 
@@ -183,11 +261,11 @@ type candidate struct {
 	mtime time.Time
 }
 
-// discoverCandidates lists the session logs of the current project across the
+// discoverCandidates lists the session logs of the target project across the
 // supported hosts. It applies the project pre-filter of section 2.2.2 and
 // honours the deadline, so a large store cannot spend the whole budget before
 // the first log is distilled.
-func discoverCandidates(req BackfillRequest, cwdKey string, sweep *sweep) []candidate {
+func discoverCandidates(req BackfillRequest, projectRoot string, isCrossProject bool, sweep *sweep) []candidate {
 	home := req.Home
 	if home == "" {
 		resolved, err := os.UserHomeDir()
@@ -198,46 +276,218 @@ func discoverCandidates(req BackfillRequest, cwdKey string, sweep *sweep) []cand
 	}
 	var out []candidate
 
-	// Hosts whose store directory is the escaped working directory: only the
-	// directories of the current project are visited. CodeBuddy and WorkBuddy
-	// use their own escaping, which preserves underscores and spaces.
-	out = append(out, discoverFlat(home, filepath.FromSlash(".claude/projects"), claudeDir(req.Cwd), "claude-code", claudeSessionID, sweep)...)
-	out = append(out, discoverFlat(home, filepath.FromSlash(".codebuddy/projects"), codeBuddyDir(req.Cwd), "codebuddy", claudeSessionID, sweep)...)
-	out = append(out, discoverFlat(home, filepath.FromSlash(".workbuddy/projects"), codeBuddyDir(req.Cwd), "workbuddy", claudeSessionID, sweep)...)
-	out = append(out, discoverFlat(home, piSessionStore("pi"), piDir(req.Cwd), "pi", piSessionID, sweep)...)
-	// OMP shares pi's session directory naming and transcript format, so the
-	// same projection finds its store. See docs/17-omp-integration.md.
-	out = append(out, discoverFlat(home, piSessionStore("omp"), piDir(req.Cwd), "omp", piSessionID, sweep)...)
-	out = append(out, discoverDSH(home, req.Cwd, sweep)...)
+	if isCrossProject {
+		out = append(out, discoverAllFlat(home, filepath.FromSlash(".claude/projects"), "claude-code", claudeSessionID, sweep)...)
+		out = append(out, discoverAllFlat(home, filepath.FromSlash(".codebuddy/projects"), "codebuddy", claudeSessionID, sweep)...)
+		out = append(out, discoverAllFlat(home, filepath.FromSlash(".workbuddy/projects"), "workbuddy", claudeSessionID, sweep)...)
+		out = append(out, discoverAllFlat(home, piSessionStore("pi"), "pi", piSessionID, sweep)...)
+		out = append(out, discoverAllFlat(home, piSessionStore("omp"), "omp", piSessionID, sweep)...)
+		out = append(out, discoverAllDSH(home, sweep)...)
+	} else {
+		roots := projectSearchRoots(req.GitRun, projectRoot, req.Cwd)
+		// Hosts whose store directory is the escaped working directory: visit
+		// the project root, its subdirectories and any linked git worktrees.
+		// CodeBuddy and WorkBuddy use their own escaping, which preserves
+		// underscores and spaces.
+		out = append(out, discoverFlat(home, filepath.FromSlash(".claude/projects"), buildFlatTargets(roots, claudeDir, false), "claude-code", claudeSessionID, sweep)...)
+		out = append(out, discoverFlat(home, filepath.FromSlash(".codebuddy/projects"), buildFlatTargets(roots, codeBuddyDir, false), "codebuddy", claudeSessionID, sweep)...)
+		out = append(out, discoverFlat(home, filepath.FromSlash(".workbuddy/projects"), buildFlatTargets(roots, codeBuddyDir, false), "workbuddy", claudeSessionID, sweep)...)
+		out = append(out, discoverFlat(home, piSessionStore("pi"), buildFlatTargets(roots, piDir, true), "pi", piSessionID, sweep)...)
+		// OMP shares pi's session directory naming and transcript format, so the
+		// same projection finds its store. See docs/17-omp-integration.md.
+		out = append(out, discoverFlat(home, piSessionStore("omp"), buildFlatTargets(roots, piDir, true), "omp", piSessionID, sweep)...)
+		out = append(out, discoverDSH(home, buildFlatTargets(roots, escapeDSH, true), sweep)...)
+	}
 	// Hosts whose store is not organised by project: the log decides, and a
 	// log of another project is closed after its metadata records.
-	out = append(out, sniffCodexStore(home, cwdKey, sweep)...)
-	out = append(out, sniffAntigravityStore(home, cwdKey, sweep)...)
+	out = append(out, sniffCodexStore(home, sweep)...)
+	out = append(out, sniffAntigravityStore(home, sweep)...)
 	return out
 }
 
-// sweep carries the per-run deadline into discovery. Pre-filtering a log whose
-// project is only in its own records costs one bounded metadata read, so it is
-// bounded by the wall-clock budget rather than by MaxBackfillFilesPerRun: the
-// documented file cap counts the logs that are parsed into digests, and a store
-// partitioned by date would otherwise spend the whole cap deciding projects.
+// sweep carries the per-run deadline, target project filter and memoized
+// project-root lookups into discovery.
 type sweep struct {
-	result  *BackfillResult
-	expired func() bool
-	now     func() time.Time
+	result        *BackfillResult
+	expired       func() bool
+	now           func() time.Time
+	gitRun        func(context.Context, string, ...string) (string, error)
+	roots         map[string]string
+	targetKey     string
+	targetProject string
 }
 
 // cutoff is the oldest modification time a log may have to enter the pool.
 func (s *sweep) cutoff() time.Time { return s.now().Add(-CorpusStateTTL) }
 
-// discoverFlat lists the session files of one host that keys its store by the
-// escaped working directory. A nested directory is not a session record, and a
-// file with another suffix is not a log.
-func discoverFlat(home, store, dir, agent string, sessionID func(string) string, sweep *sweep) []candidate {
-	if sweep.expired() {
+// resolveRoot normalises cwd to its project root, memoized per sweep by
+// evalSymlinksSafe(cwd).
+func (s *sweep) resolveRoot(cwd string) string {
+	if cwd == "" {
+		return ""
+	}
+	key := evalSymlinksSafe(cwd)
+	if s == nil {
+		return key
+	}
+	if s.roots != nil {
+		if resolved, ok := s.roots[key]; ok {
+			return resolved
+		}
+	}
+	resolved := key
+	if s.gitRun != nil {
+		resolved = ResolveProjectRoot(context.Background(), s.gitRun, cwd)
+	}
+	if s.roots == nil {
+		s.roots = make(map[string]string)
+	}
+	s.roots[key] = resolved
+	return resolved
+}
+
+// matchesTarget reports whether a resolved project root matches this sweep's
+// target project.
+func (s *sweep) matchesTarget(resolvedCwd string) bool {
+	if resolvedCwd == "" {
+		return false
+	}
+	if s.targetProject != "" {
+		if strings.HasPrefix(s.targetProject, "sha256:") {
+			return CwdKey(resolvedCwd) == s.targetProject
+		}
+		return CwdBase(resolvedCwd) == s.targetProject
+	}
+	return CwdKey(resolvedCwd) == s.targetKey
+}
+
+// matchesDigest reports whether a distilled digest matches this sweep's target
+// project.
+func (s *sweep) matchesDigest(d Digest) bool {
+	if s.targetProject != "" {
+		if strings.HasPrefix(s.targetProject, "sha256:") {
+			return d.CwdKey == s.targetProject
+		}
+		return d.CwdBase == s.targetProject
+	}
+	return d.CwdKey == s.targetKey
+}
+
+type flatTarget struct {
+	dir       string
+	subPrefix string
+}
+
+func buildFlatTargets(roots []string, escape func(string) string, trimDoubleDash bool) []flatTarget {
+	targets := make([]flatTarget, 0, len(roots))
+	seen := make(map[string]bool, len(roots))
+	for _, root := range roots {
+		dir := escape(root)
+		if dir == "" || dir == "--" || dir == "----" || seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		subPrefix := dir + "-"
+		if trimDoubleDash {
+			subPrefix = strings.TrimSuffix(dir, "--") + "-"
+		}
+		targets = append(targets, flatTarget{dir: dir, subPrefix: subPrefix})
+	}
+	return targets
+}
+
+func matchesFlatDir(name string, targets []flatTarget) bool {
+	for _, target := range targets {
+		if name == target.dir || strings.HasPrefix(name, target.subPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// projectSearchRoots collects the canonical project root, the caller's raw cwd
+// (if distinct, e.g. symlinked), and any linked git worktree roots.
+func projectSearchRoots(run func(context.Context, string, ...string) (string, error), projectRoot, rawCwd string) []string {
+	var roots []string
+	seen := make(map[string]bool)
+	add := func(dir string) {
+		if dir == "" {
+			return
+		}
+		clean := filepath.Clean(dir)
+		if seen[clean] {
+			return
+		}
+		seen[clean] = true
+		roots = append(roots, clean)
+	}
+	add(projectRoot)
+	add(rawCwd)
+	for _, wt := range worktreeRoots(context.Background(), run, projectRoot, rawCwd) {
+		add(wt)
+		add(evalSymlinksSafe(wt))
+	}
+	return roots
+}
+
+// worktreeRoots discovers linked worktree directories via `git worktree list --porcelain`.
+func worktreeRoots(ctx context.Context, run func(context.Context, string, ...string) (string, error), projectRoot, rawCwd string) []string {
+	if run == nil {
 		return nil
 	}
-	root := filepath.Join(home, store, dir)
+	dir := projectRoot
+	if dir == "" {
+		dir = rawCwd
+	}
+	if dir == "" {
+		return nil
+	}
+	out, err := run(ctx, dir, "worktree", "list", "--porcelain")
+	if err != nil && rawCwd != "" && rawCwd != dir {
+		out, err = run(ctx, rawCwd, "worktree", "list", "--porcelain")
+	}
+	if err != nil {
+		return nil
+	}
+	var roots []string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if !strings.HasPrefix(line, "worktree ") {
+			continue
+		}
+		if wt := strings.TrimSpace(strings.TrimPrefix(line, "worktree ")); wt != "" {
+			roots = append(roots, wt)
+		}
+	}
+	return roots
+}
+
+// discoverFlat lists the session files of one host that keys its store by the
+// escaped working directory, including escaped subdirectory and worktree
+// directories.
+func discoverFlat(home, store string, targets []flatTarget, agent string, sessionID func(string) string, sweep *sweep) []candidate {
+	if sweep.expired() || len(targets) == 0 {
+		return nil
+	}
+	storeRoot := filepath.Join(home, store)
+	dirs, err := os.ReadDir(storeRoot)
+	if err != nil {
+		return nil
+	}
+	var out []candidate
+	for _, dirEntry := range dirs {
+		if sweep.expired() {
+			return out
+		}
+		if !dirEntry.IsDir() || !matchesFlatDir(dirEntry.Name(), targets) {
+			continue
+		}
+		out = append(out, readFlatDir(filepath.Join(storeRoot, dirEntry.Name()), agent, sessionID)...)
+	}
+	return out
+}
+
+func readFlatDir(root, agent string, sessionID func(string) string) []candidate {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return nil
@@ -261,14 +511,86 @@ func discoverFlat(home, store, dir, agent string, sessionID func(string) string,
 	return out
 }
 
-// discoverDSH lists the DSH session records of the current project. Each session
-// has its own directory with one or more versioned zstd records and the highest
-// version is the one the host writes. The directory name is the session id.
-func discoverDSH(home, cwd string, sweep *sweep) []candidate {
+// discoverAllFlat sweeps every project directory under a flat store for
+// cross-project `--project` backfill, pre-filtering logs by cutoff and sniffed
+// project root.
+func discoverAllFlat(home, store, agent string, sessionID func(string) string, sweep *sweep) []candidate {
 	if sweep.expired() {
 		return nil
 	}
-	root := filepath.Join(home, ".dsh", "sessions", escapeDSH(cwd))
+	storeRoot := filepath.Join(home, store)
+	dirs, err := os.ReadDir(storeRoot)
+	if err != nil {
+		return nil
+	}
+	cutoff := sweep.cutoff()
+	var out []candidate
+	for _, dirEntry := range dirs {
+		if sweep.expired() {
+			return out
+		}
+		if !dirEntry.IsDir() {
+			continue
+		}
+		root := filepath.Join(storeRoot, dirEntry.Name())
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if sweep.expired() {
+				return out
+			}
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+				continue
+			}
+			info, err := entry.Info()
+			if err != nil || !info.Mode().IsRegular() || info.ModTime().Before(cutoff) {
+				continue
+			}
+			path := filepath.Join(root, entry.Name())
+			cwd := sniffFlatCwd(agent, path)
+			if cwd == "" || !sweep.matchesTarget(sweep.resolveRoot(cwd)) {
+				sweep.result.SkippedProject++
+				continue
+			}
+			out = append(out, candidate{
+				agent: agent,
+				path:  path,
+				sid:   sessionID(entry.Name()),
+				mtime: info.ModTime(),
+			})
+		}
+	}
+	return out
+}
+
+// discoverDSH lists the DSH session records of the matching escaped project,
+// subdirectory, and worktree directories. Each session has its own directory
+// with one or more versioned zstd records and the highest version is kept.
+func discoverDSH(home string, targets []flatTarget, sweep *sweep) []candidate {
+	if sweep.expired() || len(targets) == 0 {
+		return nil
+	}
+	storeRoot := filepath.Join(home, ".dsh", "sessions")
+	dirs, err := os.ReadDir(storeRoot)
+	if err != nil {
+		return nil
+	}
+	var out []candidate
+	for _, dirEntry := range dirs {
+		if sweep.expired() {
+			return out
+		}
+		if !dirEntry.IsDir() || !matchesFlatDir(dirEntry.Name(), targets) {
+			continue
+		}
+		out = append(out, readDSHProjectDir(filepath.Join(storeRoot, dirEntry.Name()))...)
+	}
+	return out
+}
+
+func readDSHProjectDir(root string) []candidate {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return nil
@@ -312,6 +634,86 @@ func discoverDSH(home, cwd string, sweep *sweep) []candidate {
 	return out
 }
 
+// discoverAllDSH sweeps every DSH project directory for cross-project
+// `--project` backfill.
+func discoverAllDSH(home string, sweep *sweep) []candidate {
+	if sweep.expired() {
+		return nil
+	}
+	storeRoot := filepath.Join(home, ".dsh", "sessions")
+	dirs, err := os.ReadDir(storeRoot)
+	if err != nil {
+		return nil
+	}
+	cutoff := sweep.cutoff()
+	var out []candidate
+	for _, dirEntry := range dirs {
+		if sweep.expired() {
+			return out
+		}
+		if !dirEntry.IsDir() {
+			continue
+		}
+		for _, cand := range readDSHProjectDir(filepath.Join(storeRoot, dirEntry.Name())) {
+			if sweep.expired() {
+				return out
+			}
+			if cand.mtime.Before(cutoff) {
+				continue
+			}
+			cwd := sniffFlatCwd("dsh", cand.path)
+			if cwd == "" || !sweep.matchesTarget(sweep.resolveRoot(cwd)) {
+				sweep.result.SkippedProject++
+				continue
+			}
+			out = append(out, cand)
+		}
+	}
+	return out
+}
+
+const flatSniffLines = 50
+
+// sniffFlatCwd reads the working directory from the leading metadata of a
+// flat-store session log so cross-project backfill can pre-filter before
+// hitting MaxBackfillFilesPerRun.
+func sniffFlatCwd(agent, path string) string {
+	stream, err := openSessionStream(path)
+	if err != nil {
+		return ""
+	}
+	defer stream.Close()
+	reader := stream.reader
+	if agent == "dsh" {
+		decoder, err := zstd.NewReader(reader, zstd.WithDecoderConcurrency(1))
+		if err != nil {
+			return ""
+		}
+		defer decoder.Close()
+		reader = decoder
+	}
+	scanner := newLineScanner(reader)
+	for line := 0; line < flatSniffLines && scanner.scan(); line++ {
+		value, ok := decodeLine(scanner.text())
+		if !ok {
+			continue
+		}
+		switch agent {
+		case "pi", "omp", "dsh":
+			if stringField(value, "type") == "session" {
+				if cwd := stringField(value, "cwd"); cwd != "" {
+					return cwd
+				}
+			}
+		default:
+			if cwd := stringField(value, "cwd"); cwd != "" {
+				return cwd
+			}
+		}
+	}
+	return ""
+}
+
 // dshVersion returns the N of session.vN.jsonl.zstd; an unsuffixed record is
 // version 0 and any other name is not a record.
 func dshVersion(name string) int {
@@ -332,11 +734,11 @@ func dshVersion(name string) int {
 	return value
 }
 
-// sniffCodexStore lists the recent Codex rollouts of the current project. The
+// sniffCodexStore lists the recent Codex rollouts of the target project. The
 // store is partitioned by date, so each rollout is opened only up to its
 // session_meta line; a rollout of another project is counted as skipped and
 // closed before its dialogue is read.
-func sniffCodexStore(home, cwdKey string, sweep *sweep) []candidate {
+func sniffCodexStore(home string, sweep *sweep) []candidate {
 	if sweep.expired() {
 		return nil
 	}
@@ -346,7 +748,7 @@ func sniffCodexStore(home, cwdKey string, sweep *sweep) []candidate {
 			return
 		}
 		cwd, sid := sniffCodexFile(path)
-		if cwd == "" || CwdKey(cwd) != cwdKey {
+		if cwd == "" || !sweep.matchesTarget(sweep.resolveRoot(cwd)) {
 			sweep.result.SkippedProject++
 			return
 		}
@@ -355,10 +757,10 @@ func sniffCodexStore(home, cwdKey string, sweep *sweep) []candidate {
 	return out
 }
 
-// sniffAntigravityStore lists the recent Antigravity transcripts of the current
+// sniffAntigravityStore lists the recent Antigravity transcripts of the target
 // project. The brain directory is the session id and the working directory only
 // appears in the conversation's tool arguments, so the log decides.
-func sniffAntigravityStore(home, cwdKey string, sweep *sweep) []candidate {
+func sniffAntigravityStore(home string, sweep *sweep) []candidate {
 	if sweep.expired() {
 		return nil
 	}
@@ -383,7 +785,7 @@ func sniffAntigravityStore(home, cwdKey string, sweep *sweep) []candidate {
 				return out
 			}
 			cwd, _ := sniffAntigravityFile(path)
-			if cwd == "" || CwdKey(cwd) != cwdKey {
+			if cwd == "" || !sweep.matchesTarget(sweep.resolveRoot(cwd)) {
 				sweep.result.SkippedProject++
 				continue
 			}

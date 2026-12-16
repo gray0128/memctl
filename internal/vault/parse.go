@@ -7,6 +7,7 @@ package vault
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -41,8 +42,10 @@ type SourceRef struct {
 // section 4.4.2. Both are open metadata: an absent or unknown value keeps the
 // entry exactly as it was, and only the legal values below are recognized.
 const (
-	KindKey   = "kind"
-	StatusKey = "status"
+	KindKey     = "kind"
+	StatusKey   = "status"
+	AnchorsKey  = "anchors"
+	VerifiedKey = "verified"
 
 	KindState      = "state"
 	KindEvent      = "event"
@@ -100,9 +103,20 @@ type MemoryEntry struct {
 	UntilDate string
 	// Kind and Status are the recognized `kind` and `status` metadata values,
 	// or empty when the key is absent or carries an unknown value.
-	Kind        string
-	Status      string
-	InlineLinks []WikiLink
+	Kind         string
+	Status       string
+	Anchors      []string
+	VerifiedDate string
+	InlineLinks  []WikiLink
+}
+
+// EffectiveRecencyDate returns VerifiedDate when it is newer than AddedDate,
+// and otherwise returns AddedDate.
+func (e MemoryEntry) EffectiveRecencyDate() string {
+	if e.VerifiedDate > e.AddedDate {
+		return e.VerifiedDate
+	}
+	return e.AddedDate
 }
 
 // LastLine returns the physical line number of the last line of the entry's
@@ -446,6 +460,17 @@ func parseEntry(relPath, fileRevision string, lineNumber int, rawLine, body, hea
 		case StatusKey:
 			if ValidStatus(field.Value) {
 				entry.Status = field.Value
+			}
+		case VerifiedKey:
+			if isDate(field.Value) {
+				entry.VerifiedDate = field.Value
+			}
+		case AnchorsKey:
+			for _, part := range strings.Split(field.Value, ",") {
+				token := strings.TrimSpace(part)
+				if token != "" {
+					entry.Anchors = append(entry.Anchors, token)
+				}
 			}
 		}
 	}
@@ -930,4 +955,190 @@ func skipCodeSpan(text string, start int) int {
 		search = run
 	}
 	return open
+}
+
+var recognizedAnchorExts = map[string]bool{
+	".go": true, ".mod": true, ".sum": true, ".work": true,
+	".md": true, ".markdown": true, ".txt": true, ".rst": true, ".adoc": true,
+	".ts": true, ".tsx": true, ".mts": true, ".cts": true,
+	".js": true, ".jsx": true, ".mjs": true, ".cjs": true,
+	".py": true, ".pyi": true, ".rs": true, ".rb": true,
+	".java": true, ".kt": true, ".kts": true, ".scala": true,
+	".c": true, ".h": true, ".cc": true, ".cpp": true, ".cxx": true, ".hpp": true, ".hh": true,
+	".cs": true, ".swift": true, ".m": true, ".mm": true,
+	".sh": true, ".bash": true, ".zsh": true, ".fish": true, ".ps1": true,
+	".yml": true, ".yaml": true, ".json": true, ".jsonc": true, ".toml": true,
+	".ini": true, ".cfg": true, ".conf": true, ".env": true, ".xml": true, ".plist": true,
+	".html": true, ".htm": true, ".css": true, ".scss": true, ".sass": true, ".less": true, ".svg": true,
+	".sql": true, ".proto": true, ".graphql": true, ".gql": true, ".tf": true, ".hcl": true,
+	".vue": true, ".svelte": true, ".astro": true,
+	".lock": true, ".csv": true, ".tsv": true, ".tmpl": true, ".gotmpl": true,
+}
+
+var recognizedAnchorNames = map[string]bool{
+	"Makefile":       true,
+	"Dockerfile":     true,
+	"Jenkinsfile":    true,
+	"Vagrantfile":    true,
+	"Procfile":       true,
+	"LICENSE":        true,
+	"NOTICE":         true,
+	"CHANGELOG":      true,
+	".gitignore":     true,
+	".gitattributes": true,
+	".editorconfig":  true,
+	".dockerignore":  true,
+}
+
+// ExtractCodeAnchors returns deduplicated repo-relative anchors from
+// entry.Anchors followed by repo-relative path/symbol spans inside backticks
+// of entry.FactText and entry.DetailLines, preserving first-seen order.
+func ExtractCodeAnchors(entry MemoryEntry) []string {
+	var out []string
+	seen := make(map[string]struct{})
+	add := func(raw string) {
+		norm, ok := normalizeCodeAnchor(raw)
+		if !ok {
+			return
+		}
+		if _, exists := seen[norm]; exists {
+			return
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+
+	for _, anchor := range entry.Anchors {
+		add(anchor)
+	}
+	for _, span := range collectCodeSpans(entry.FactText) {
+		add(span)
+	}
+
+	inFence := false
+	fenceChar := byte(0)
+	fenceLen := 0
+	for _, line := range entry.DetailLines {
+		if inFence {
+			if closesFence(line, fenceChar, fenceLen) {
+				inFence = false
+				fenceChar, fenceLen = 0, 0
+			}
+			continue
+		}
+		if char, length, ok := opensFence(line); ok {
+			inFence = true
+			fenceChar, fenceLen = char, length
+			continue
+		}
+		for _, span := range collectCodeSpans(line) {
+			add(span)
+		}
+	}
+	return out
+}
+
+func collectCodeSpans(text string) []string {
+	if !strings.ContainsRune(text, '`') {
+		return nil
+	}
+	var spans []string
+	for i := 0; i < len(text); {
+		if text[i] != '`' {
+			i++
+			continue
+		}
+		open := i
+		for open < len(text) && text[open] == '`' {
+			open++
+		}
+		length := open - i
+		next := skipCodeSpan(text, i)
+		if next > open {
+			spans = append(spans, text[open:next-length])
+		}
+		i = next
+	}
+	return spans
+}
+
+func normalizeCodeAnchor(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.ContainsAny(s, " \t\r\n") {
+		return "", false
+	}
+	lower := strings.ToLower(s)
+	if strings.Contains(s, "://") || strings.HasPrefix(lower, "mailto:") || strings.HasPrefix(lower, "data:") {
+		return "", false
+	}
+	if strings.HasPrefix(s, "-") || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "~") {
+		return "", false
+	}
+	if strings.ContainsRune(s, '\\') || isDriveQualified(s) {
+		return "", false
+	}
+	for strings.HasPrefix(s, "./") {
+		s = s[2:]
+	}
+	if s == "" || s == "." {
+		return "", false
+	}
+
+	pathPart, symPart, hasHash := strings.Cut(s, "#")
+	if !hasHash {
+		pathPart = strings.TrimSuffix(pathPart, "/")
+	}
+	if pathPart == "" || strings.ContainsAny(pathPart, ":?*<>|\"'`[](){};,=") {
+		return "", false
+	}
+	if hasHash && (symPart == "" || strings.ContainsAny(symPart, "# \t\r\n/\\")) {
+		return "", false
+	}
+
+	segments := strings.Split(pathPart, "/")
+	hasNonDigitSegment := false
+	for _, seg := range segments {
+		if seg == "" || seg == "." || seg == ".." || strings.EqualFold(seg, ".git") {
+			return "", false
+		}
+		if strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
+			return "", false
+		}
+		if !isAllDigits(seg) {
+			hasNonDigitSegment = true
+		}
+	}
+	if !hasNonDigitSegment {
+		return "", false
+	}
+	if len(segments) == 1 && !isRepoRootFileName(pathPart) {
+		return "", false
+	}
+	if hasHash {
+		return pathPart + "#" + symPart, true
+	}
+	return pathPart, true
+}
+
+func isRepoRootFileName(name string) bool {
+	if recognizedAnchorNames[name] {
+		return true
+	}
+	ext := strings.ToLower(path.Ext(name))
+	if ext == "" || ext == name {
+		return false
+	}
+	return recognizedAnchorExts[ext]
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }

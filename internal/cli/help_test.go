@@ -474,23 +474,110 @@ func TestHelpDoesNotTouchRepository(t *testing.T) {
 }
 
 // TestDreamHelpMarksRemoteTrackFrozenCoversT143 checks that the dream page
-// marks the GitHub Actions path as maintenance-frozen, recommends the local
-// prepare/propose path and documents the structured operations channel, in
-// both languages.
+// documents only the local prepare/propose/apply workflow and the structured
+// operations channel (including targetEntryIds and detailLines) with no retired
+// remote flags, in both languages.
 func TestDreamHelpMarksRemoteTrackFrozenCoversT143(t *testing.T) {
-	for lang, wants := range map[string][]string{
-		"en": {"maintenance-frozen", "recommended", "operations", "append_entry", "replace_entry", "delete_entry", "relatedExistingEntries", "toolOutcomes"},
-		"zh": {"维护冻结", "推荐使用本地", "operations", "append_entry", "replace_entry", "delete_entry", "relatedExistingEntries", "toolOutcomes"},
-	} {
+	wants := []string{"operations", "append_entry", "replace_entry", "delete_entry", "relatedExistingEntries", "toolOutcomes", "targetEntryIds", "detailLines", "--include-all-files", "reviewedSessionIndices"}
+	forbidden := []string{"--runner", "--init-workflow", "--worker"}
+	for _, lang := range []string{"en", "zh"} {
 		t.Setenv("MEMCTL_LANG", lang)
 		var stdout, stderr bytes.Buffer
 		if code := Run([]string{"help", "dream"}, strings.NewReader(""), &stdout, &stderr, "v-test"); code != ExitOK {
 			t.Fatalf("%s help dream exit code = %d (stderr=%q)", lang, code, stderr.String())
 		}
+		page := stdout.String()
 		for _, want := range wants {
-			if !strings.Contains(stdout.String(), want) {
+			if !strings.Contains(page, want) {
 				t.Fatalf("%s dream help lacks %q", lang, want)
 			}
+		}
+		for _, absent := range forbidden {
+			if strings.Contains(page, absent) {
+				t.Fatalf("%s dream help still documents retired flag %q", lang, absent)
+			}
+		}
+	}
+}
+
+func TestDoctorTelemetryHelpAndCommand(t *testing.T) {
+	for _, lang := range []string{"en", "zh"} {
+		t.Setenv("MEMCTL_LANG", lang)
+		var stdout, stderr bytes.Buffer
+		if code := Run([]string{"help", "doctor"}, strings.NewReader(""), &stdout, &stderr, "v-test"); code != ExitOK {
+			t.Fatalf("%s help doctor exit code = %d (stderr=%q)", lang, code, stderr.String())
+		}
+		page := stdout.String()
+		for _, want := range []string{"--telemetry", "--days"} {
+			if !strings.Contains(page, want) {
+				t.Fatalf("%s doctor help lacks %q:\n%s", lang, want, page)
+			}
+		}
+	}
+
+	// Root help documents AGENT_MEMORY_TELEMETRY.
+	t.Setenv("MEMCTL_LANG", "en")
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"help"}, strings.NewReader(""), &stdout, &stderr, "v-test"); code != ExitOK {
+		t.Fatalf("help exit code = %d (stderr=%q)", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "AGENT_MEMORY_TELEMETRY") {
+		t.Fatal("root help lacks AGENT_MEMORY_TELEMETRY")
+	}
+
+	// End-to-end CLI flow: entries --q -> doctor --telemetry --json & text.
+	repo := entriesRepo(t)
+	t.Setenv("AGENT_MEMORY_SID", "cli-test-sid")
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"entries", "--q", "vim"}, strings.NewReader(""), &stdout, &stderr, "v-test"); code != ExitOK {
+		t.Fatalf("entries hit: code=%d stderr=%q", code, stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"entries", "--q", "missingword"}, strings.NewReader(""), &stdout, &stderr, "v-test"); code != ExitOK {
+		t.Fatalf("entries miss: code=%d stderr=%q", code, stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"doctor", "--telemetry", "--days", "7", "--json"}, strings.NewReader(""), &stdout, &stderr, "v-test"); code != ExitOK {
+		t.Fatalf("doctor --telemetry --json: code=%d stderr=%q", code, stderr.String())
+	}
+	var summary struct {
+		Days            int            `json:"days"`
+		TotalSearches   int            `json:"totalSearches"`
+		ZeroHitSearches int            `json:"zeroHitSearches"`
+		ChannelCounts   map[string]int `json:"channelCounts"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &summary); err != nil {
+		t.Fatalf("decode doctor --telemetry --json: %v\n%s", err, stdout.String())
+	}
+	if summary.Days != 7 || summary.TotalSearches != 2 || summary.ZeroHitSearches != 1 || summary.ChannelCounts["cli"] != 2 {
+		t.Fatalf("unexpected telemetry summary: %+v", summary)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"doctor", "--telemetry"}, strings.NewReader(""), &stdout, &stderr, "v-test"); code != ExitOK {
+		t.Fatalf("doctor --telemetry text: code=%d stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "searches: 2") || !strings.Contains(stdout.String(), "missingword: 1") {
+		t.Fatalf("unexpected doctor --telemetry text output:\n%s", stdout.String())
+	}
+
+	// Invalid flag combinations fail with ExitUsageError.
+	for _, bad := range [][]string{
+		{"doctor", "--days", "7"},
+		{"doctor", "--telemetry", "--days", "0"},
+		{"doctor", "--telemetry", "--fix"},
+		{"doctor", "--telemetry", "--workspace", repo},
+	} {
+		stdout.Reset()
+		stderr.Reset()
+		if code := Run(bad, strings.NewReader(""), &stdout, &stderr, "v-test"); code != ExitUsageError {
+			t.Fatalf("%v exit code = %d, want %d (stderr=%q)", bad, code, ExitUsageError, stderr.String())
 		}
 	}
 }

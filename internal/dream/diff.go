@@ -163,6 +163,17 @@ func linkWarnings(work map[string]workFile, changes []Change) []string {
 	return warnings
 }
 
+// proposalPatchHash returns the binding patch hash of a proposal. Proposals
+// with file changes bind the ordered change list; review-only proposals with
+// no file changes bind the reviewed corpus digests so distinct batches produce
+// distinct hashes.
+func proposalPatchHash(changes []Change, digests []CorpusDigest) string {
+	if len(changes) > 0 {
+		return patchHash(changes)
+	}
+	return reviewPatchHash(digests)
+}
+
 // patchHash binds the ordered change list and every planned revision. Applying
 // a proposal must quote exactly this hash, so a modified proposal cannot be
 // applied under its original hash. See docs/03-workflows-and-dataflows.md
@@ -175,6 +186,17 @@ func patchHash(changes []Change) string {
 		writeHashField(hash, []byte(change.Path))
 		writeHashField(hash, []byte(change.BaseRevision))
 		writeHashField(hash, []byte(change.PlannedRevision))
+	}
+	return "sha256:" + hex.EncodeToString(hash.Sum(nil))
+}
+
+// reviewPatchHash binds the reviewed corpus digests of a review-only proposal.
+func reviewPatchHash(digests []CorpusDigest) string {
+	hash := sha256.New()
+	writeHashField(hash, []byte("memctl-dream-review-v1"))
+	for _, digest := range digests {
+		writeHashField(hash, []byte(digest.File))
+		writeHashField(hash, []byte(digest.Revision))
 	}
 	return "sha256:" + hex.EncodeToString(hash.Sum(nil))
 }

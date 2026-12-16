@@ -68,71 +68,89 @@ func (s *Service) ProposeLocal(ctx context.Context, input DreamProposeInput) (Pr
 		return ProposeResult{}, err
 	}
 
-	// Two input channels build the same target tree. operations[] is
-	// assembled entirely by memctl; files[] plus newMemories[] is checked
-	// against the lines memctl assembles. Every guard below applies to both.
+	// Two input channels build the same target tree, plus a review-only path
+	// when the agent explicitly confirms sessions held no durable new memories.
+	// operations[] is assembled entirely by memctl; files[] plus newMemories[]
+	// is checked against the lines memctl assembles. Every guard below applies
+	// to both editing channels.
+	reviewOnly := isReviewOnlyProposal(input)
 	var accepted, cited []acceptedCandidate
-	var warnings []string
+	var warnings, changeWarnings []string
+	var changes []Change
+	var diff string
 	var targets map[string]workFile
-	if len(input.Operations) > 0 {
-		targets, accepted, cited, warnings, err = s.assembleOperations(input.Operations, snapshot, base)
-		if err != nil {
-			return ProposeResult{}, err
-		}
+	if reviewOnly {
+		changes = []Change{}
 	} else {
-		accepted, warnings, err = s.acceptCandidates(input, snapshot, base)
+		if len(input.Operations) > 0 {
+			targets, accepted, cited, warnings, err = s.assembleOperations(input.Operations, snapshot, base)
+			if err != nil {
+				return ProposeResult{}, err
+			}
+		} else {
+			accepted, warnings, err = s.acceptCandidates(input, snapshot, base)
+			if err != nil {
+				return ProposeResult{}, err
+			}
+			targets, err = assembleTargets(base, input.Files)
+			if err != nil {
+				return ProposeResult{}, err
+			}
+			cited = accepted
+		}
+		if err := s.verifyAssembled(base, accepted, targets); err != nil {
+			return ProposeResult{}, err
+		}
+		// The remaining lifecycle guards of docs/12 section 2.3 step 3 reuse the
+		// code the Actions worker applies: a target under a directory that does not
+		// exist is refused while it is still a proposal, an expired entry still
+		// inside its 30-day hidden period is never deleted, and a newly introduced
+		// dangling link, ambiguous link or orphan file is refused instead of
+		// becoming a warning.
+		if err := verifyParentDirs(base, targets); err != nil {
+			return ProposeResult{}, err
+		}
+		if err := verifyDeleteWindow(base, targets, s.timeNow()); err != nil {
+			return ProposeResult{}, err
+		}
+		if err := verifyEventsKept(base, targets); err != nil {
+			return ProposeResult{}, err
+		}
+		if err := verifyTargetLinks(base, targets); err != nil {
+			return ProposeResult{}, err
+		}
+		changes, diff, changeWarnings, err = buildChanges(base, targets)
 		if err != nil {
 			return ProposeResult{}, err
 		}
-		targets, err = assembleTargets(base, input.Files)
-		if err != nil {
-			return ProposeResult{}, err
+		if len(changes) == 0 {
+			return ProposeResult{}, memerr.New(memerr.InvalidArgument,
+				"the proposal changes no file; submit the assembled entries in files[] or as operations[]")
 		}
-		cited = accepted
+		warnings = append(warnings, changeWarnings...)
+		// The entry file is injected into every session, so a proposal that leaves
+		// it above the documented hint threshold carries that hint as a warning. It
+		// never blocks generation. See docs/12-session-corpus-dreaming.md section
+		// 2.3 step 3.
+		if entry, ok := targets[vault.EntryPointName]; ok && len(vault.ParseFile(vault.EntryPointName, "", entry.content).Lines) > EntryBloatLines {
+			warnings = append(warnings, fmt.Sprintf(
+				"%s has more than %d lines; group topics into linked files", vault.EntryPointName, EntryBloatLines))
+		}
 	}
-	if err := s.verifyAssembled(base, accepted, targets); err != nil {
-		return ProposeResult{}, err
-	}
-	// The remaining lifecycle guards of docs/12 section 2.3 step 3 reuse the
-	// code the Actions worker applies: a target under a directory that does not
-	// exist is refused while it is still a proposal, an expired entry still
-	// inside its 30-day hidden period is never deleted, and a newly introduced
-	// dangling link, ambiguous link or orphan file is refused instead of
-	// becoming a warning.
-	if err := verifyParentDirs(base, targets); err != nil {
-		return ProposeResult{}, err
-	}
-	if err := verifyDeleteWindow(base, targets, s.timeNow()); err != nil {
-		return ProposeResult{}, err
-	}
-	if err := verifyEventsKept(base, targets); err != nil {
-		return ProposeResult{}, err
-	}
-	if err := verifyTargetLinks(base, targets); err != nil {
-		return ProposeResult{}, err
-	}
-	changes, diff, changeWarnings, err := buildChanges(base, targets)
-	if err != nil {
-		return ProposeResult{}, err
-	}
-	if len(changes) == 0 {
-		return ProposeResult{}, memerr.New(memerr.InvalidArgument,
-			"the proposal changes no file; submit the assembled entries in files[] or as operations[]")
-	}
-	warnings = append(warnings, changeWarnings...)
 	warnings = append(warnings, input.Warnings...)
-	// The entry file is injected into every session, so a proposal that leaves
-	// it above the documented hint threshold carries that hint as a warning. It
-	// never blocks generation. See docs/12-session-corpus-dreaming.md section
-	// 2.3 step 3.
-	if entry, ok := targets[vault.EntryPointName]; ok && len(vault.ParseFile(vault.EntryPointName, "", entry.content).Lines) > EntryBloatLines {
-		warnings = append(warnings, fmt.Sprintf(
-			"%s has more than %d lines; group topics into linked files", vault.EntryPointName, EntryBloatLines))
+	consumable := s.consumableDigests(snapshot, cited, input.ReviewedSessionIndices)
+	if reviewOnly && len(consumable) == 0 {
+		return ProposeResult{}, memerr.New(memerr.InvalidArgument,
+			"reviewedSessionIndices did not match any prepared session digest")
 	}
 
 	id, err := newID("dp")
 	if err != nil {
 		return ProposeResult{}, err
+	}
+	var planned map[string]plannedFile
+	if len(changes) > 0 {
+		planned = plannedFiles(base, targets, changes)
 	}
 	value := record{
 		Proposal: Proposal{
@@ -142,7 +160,7 @@ func (s *Service) ProposeLocal(ctx context.Context, input DreamProposeInput) (Pr
 			BaseHead:             head,
 			Runner:               RunnerLocal,
 			Status:               StatusReady,
-			PatchHash:            patchHash(changes),
+			PatchHash:            proposalPatchHash(changes, consumable),
 			Diff:                 diff,
 			Changes:              changes,
 			SessionsScanned:      len(snapshot.Sessions),
@@ -150,8 +168,8 @@ func (s *Service) ProposeLocal(ctx context.Context, input DreamProposeInput) (Pr
 			Warnings:             warnings,
 			CreatedAt:            s.now(),
 		},
-		Planned:       plannedFiles(base, targets, changes),
-		CorpusDigests: s.consumableDigests(snapshot, cited),
+		Planned:       planned,
+		CorpusDigests: consumable,
 	}
 	if err := s.store.Save(value); err != nil {
 		return ProposeResult{}, err
@@ -169,6 +187,10 @@ func (s *Service) ProposeLocal(ctx context.Context, input DreamProposeInput) (Pr
 	}, nil
 }
 
+func isReviewOnlyProposal(input DreamProposeInput) bool {
+	return len(input.Operations) == 0 && len(input.Files) == 0 && len(input.NewMemories) == 0 && len(input.ReviewedSessionIndices) > 0
+}
+
 // validateProposeShape enforces the documented per-input limits before any
 // repository access.
 func validateProposeShape(input DreamProposeInput) error {
@@ -180,8 +202,11 @@ func validateProposeShape(input DreamProposeInput) error {
 			"the proposal extracts %d candidates; at most %d are accepted per proposal",
 			len(input.NewMemories), MaxExtractedCandidates)
 	}
+	if isReviewOnlyProposal(input) {
+		return nil
+	}
 	if len(input.Files) == 0 {
-		return memerr.New(memerr.InvalidArgument, "files[] or operations[] is required: one of them is the source of proposal content")
+		return memerr.New(memerr.InvalidArgument, "files[], operations[] or reviewedSessionIndices is required: one of them is the source of proposal content")
 	}
 	for _, file := range input.Files {
 		if _, err := vault.ValidateRelPath(file.Path); err != nil {
@@ -222,6 +247,13 @@ func validateSessionIndices(input DreamProposeInput, count int) error {
 					"operations[%d].sessionIndices contains %d, but the prepare bundle has %d session(s) indexed 0..%d",
 					index, value, count, count-1)
 			}
+		}
+	}
+	for index, value := range input.ReviewedSessionIndices {
+		if value < 0 || value >= count {
+			return memerr.New(memerr.InvalidArgument,
+				"reviewedSessionIndices[%d] contains %d, but the prepare bundle has %d session(s) indexed 0..%d",
+				index, value, count, count-1)
 		}
 	}
 	return nil
@@ -301,6 +333,13 @@ func (s *Service) acceptCandidates(input DreamProposeInput, snapshot prepareSnap
 				return nil, nil, memerr.New(memerr.InvalidArgument,
 					"newMemories[%d].until %s is earlier than the cited sessions' date %s", index, candidate.Until, latest)
 			}
+		}
+
+		if err := vault.CheckRelativeTime(redacted, candidate.Until); err != nil {
+			if contractErr, ok := memerr.As(err); ok {
+				return nil, nil, memerr.New(contractErr.Code, "newMemories[%d]: %s", index, contractErr.Message)
+			}
+			return nil, nil, err
 		}
 
 		key := normalizeFact(redacted)
@@ -725,16 +764,21 @@ func containsLine(text, line string) bool {
 }
 
 // consumableDigests returns the digests whose material the accepted candidates
-// actually cited, together with the content hash recorded at prepare time. Only
-// cited sessions are consumed by apply: a bundle carries up to twelve digests so
-// the agent can choose, and marking an unread session as mined would drop it
-// from the next bundle for good.
-func (s *Service) consumableDigests(snapshot prepareSnapshot, accepted []acceptedCandidate) []CorpusDigest {
+// actually cited or that the agent explicitly marked in reviewedSessionIndices,
+// together with the content hash recorded at prepare time. Only cited or
+// explicitly reviewed sessions are consumed by apply: an unreviewed session in
+// the bundle stays unconsumed for the next batch.
+func (s *Service) consumableDigests(snapshot prepareSnapshot, accepted []acceptedCandidate, reviewedIndices []int) []CorpusDigest {
 	cache := s.corpusCache()
 	cited := map[string]bool{}
 	for _, candidate := range accepted {
 		for _, id := range candidate.sessionIDs {
 			cited[id] = true
+		}
+	}
+	for _, idx := range reviewedIndices {
+		if session, ok := sessionByIndex(snapshot.Sessions, idx); ok && session.SessionID != "" {
+			cited[session.SessionID] = true
 		}
 	}
 	digests := make([]CorpusDigest, 0, len(snapshot.Digests))

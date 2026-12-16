@@ -14,6 +14,8 @@ import (
 	"github.com/gray0128/memctl/internal/assets"
 	"github.com/gray0128/memctl/internal/config"
 	"github.com/gray0128/memctl/internal/corpus"
+	"github.com/gray0128/memctl/internal/doctor"
+	"github.com/gray0128/memctl/internal/dream"
 	"github.com/gray0128/memctl/internal/git"
 	"github.com/gray0128/memctl/internal/hookio"
 	"github.com/gray0128/memctl/internal/memerr"
@@ -227,21 +229,12 @@ func (a *App) saveSessionRecord(cache *state.Cache, record state.SessionRecord, 
 	_ = cache.SaveSession(record)
 }
 
-// buildSessionBody assembles the text delivered to the host: banner, source
-// tag, embedded instructions, optional user instructions, the budgeted entry
-// file and any preloaded current-project memory dashboard.
+// buildSessionBody assembles the text delivered to the host in static-first,
+// volatile-last order for KV-cache prefix stability: embedded instructions,
+// optional user instructions, the budgeted entry file, any preloaded
+// current-project memory dashboard, and the volatile status/dream tail.
 func (a *App) buildSessionBody(ctx context.Context, opts SessionOptions, out *SessionOutcome) {
 	var b strings.Builder
-	fmt.Fprintf(&b, "[agent-memory] repo=%s sync=%s device=%s\n", out.RepoPath, out.SyncState, out.Device)
-	if out.StableSID {
-		fmt.Fprintf(&b, "[agent-memory] source tag: %s\n", out.SourceTag)
-	} else {
-		b.WriteString("[agent-memory] source tag: unavailable (no stable session id; pass --sid or set AGENT_MEMORY_SID)\n")
-	}
-	if out.SyncState == SessionSyncFailed || out.SyncState == SessionSyncBusy {
-		fmt.Fprintf(&b, "[agent-memory] sync detail: remote=%s reason=%s; local content stays available and the next hook retries\n",
-			valueOrUnknown(out.RemoteState), valueOrUnknown(out.ReasonCode))
-	}
 
 	b.WriteString("----- INSTRUCTIONS -----\n")
 	b.WriteString(strings.TrimRight(assets.Instructions, "\n"))
@@ -253,55 +246,140 @@ func (a *App) buildSessionBody(ctx context.Context, opts SessionOptions, out *Se
 		b.WriteString("\n")
 	}
 
-	if out.SyncState == SessionSyncNoRepo {
-		fmt.Fprintf(&b, "[agent-memory] %s is not a memory repository; run `memctl init` first.\n", out.RepoPath)
-		out.Body = b.String()
-		return
-	}
-
-	forceTruncated := false
-	file, err := a.ReadFile(ctx, vault.EntryPointName)
-	if err != nil {
-		if code, ok := memerr.As(err); ok && code.Code == memerr.Busy {
-			file, err = a.readEntryWithoutLock()
+	var readErr error
+	staleAnchorCount := 0
+	if out.SyncState != SessionSyncNoRepo {
+		forceTruncated := false
+		var file vault.FileRead
+		file, readErr = a.ReadFile(ctx, vault.EntryPointName)
+		if readErr != nil {
+			if code, ok := memerr.As(readErr); ok && code.Code == memerr.Busy {
+				file, readErr = a.readEntryWithoutLock()
+			}
 		}
-	}
-	if err != nil {
-		if code, ok := memerr.As(err); ok && code.Code == memerr.LimitExceeded {
-			prefix, prefixErr := a.readOversizedEntryPrefix()
-			if prefixErr == nil {
-				file = prefix
-				err = nil
-				forceTruncated = true
+		if readErr != nil {
+			if code, ok := memerr.As(readErr); ok && code.Code == memerr.LimitExceeded {
+				prefix, prefixErr := a.readOversizedEntryPrefix()
+				if prefixErr == nil {
+					file = prefix
+					readErr = nil
+					forceTruncated = true
+				}
+			}
+		}
+		if readErr == nil {
+			cwdBase, workspaceRoot := a.resolveSessionCwd(ctx, opts.Cwd)
+			managedPaths, _ := a.listManagedPaths(ctx)
+			linkIdx := vault.NewLinkIndex(managedPaths)
+
+			renderedMemory, usedBytes, linkedProjectPaths := renderInjectedMemory(file.RawContent, cwdBase, linkIdx, forceTruncated)
+
+			fmt.Fprintf(&b, "----- %s -----\n", filepath.Join(out.RepoPath, vault.EntryPointName))
+			if renderedMemory != "" {
+				b.WriteString(strings.TrimRight(renderedMemory, "\n"))
+				b.WriteString("\n")
+			}
+
+			if cwdBase != "" && usedBytes < MaxInjectedBytes {
+				projectSection, staleCount := a.buildProjectMemorySectionWithAnchors(ctx, cwdBase, workspaceRoot, managedPaths, linkedProjectPaths, MaxInjectedBytes-usedBytes)
+				staleAnchorCount = staleCount
+				if projectSection != "" {
+					b.WriteString(projectSection)
+				}
 			}
 		}
 	}
-	if err != nil {
-		fmt.Fprintf(&b, "[agent-memory] cannot read %s: %v\n", vault.EntryPointName, err)
-		out.Body = b.String()
-		return
+
+	if out.SyncState == SessionSyncNoRepo {
+		fmt.Fprintf(&b, "[agent-memory] %s is not a memory repository; run `memctl init` first.\n", out.RepoPath)
+	} else if readErr != nil {
+		fmt.Fprintf(&b, "[agent-memory] cannot read %s: %v\n", vault.EntryPointName, readErr)
 	}
-
-	cwdBase := a.resolveSessionCwdBase(ctx, opts.Cwd)
-	managedPaths, _ := a.listManagedPaths(ctx)
-	linkIdx := vault.NewLinkIndex(managedPaths)
-
-	renderedMemory, usedBytes, linkedProjectPaths := renderInjectedMemory(file.RawContent, cwdBase, linkIdx, forceTruncated)
-
-	fmt.Fprintf(&b, "----- %s -----\n", filepath.Join(out.RepoPath, vault.EntryPointName))
-	if renderedMemory != "" {
-		b.WriteString(strings.TrimRight(renderedMemory, "\n"))
-		b.WriteString("\n")
+	fmt.Fprintf(&b, "[agent-memory] repo=%s sync=%s device=%s\n", out.RepoPath, out.SyncState, out.Device)
+	if out.StableSID {
+		fmt.Fprintf(&b, "[agent-memory] source tag: %s\n", out.SourceTag)
+	} else {
+		b.WriteString("[agent-memory] source tag: unavailable (no stable session id; pass --sid or set AGENT_MEMORY_SID)\n")
 	}
-
-	if cwdBase != "" && usedBytes < MaxInjectedBytes {
-		projectSection := a.buildProjectMemorySection(ctx, cwdBase, managedPaths, linkedProjectPaths, MaxInjectedBytes-usedBytes)
-		if projectSection != "" {
-			b.WriteString(projectSection)
+	if out.SyncState == SessionSyncFailed || out.SyncState == SessionSyncBusy {
+		fmt.Fprintf(&b, "[agent-memory] sync detail: remote=%s reason=%s; local content stays available and the next hook retries\n",
+			valueOrUnknown(out.RemoteState), valueOrUnknown(out.ReasonCode))
+	}
+	if out.SyncState != SessionSyncNoRepo && readErr == nil {
+		if hint := a.dreamHintWithStaleAnchors(out.RepoID, staleAnchorCount); hint != "" {
+			b.WriteString(hint)
 		}
 	}
 
 	out.Body = b.String()
+}
+
+const (
+	dreamHintMinSessions = 5
+	dreamHintCooldown    = 24 * time.Hour
+)
+
+// dreamHint returns an optional single-line Dreaming hint from read-only local
+// state in $STATE/repos/<repoId>/ when the repository is readable.
+func (a *App) dreamHint(repoID string) string {
+	return a.dreamHintWithStaleAnchors(repoID, 0)
+}
+
+func (a *App) dreamHintWithStaleAnchors(repoID string, staleAnchorCount int) string {
+	proposals := dream.OpenStore(a.cfg.StateDir, repoID).List(dream.DefaultListLimit)
+	readyCount := 0
+	var lastApplied time.Time
+	hasApplied := false
+	for _, p := range proposals {
+		if p.Status == dream.StatusReady {
+			readyCount++
+			continue
+		}
+		if p.Status == dream.StatusApplied {
+			ts := p.AppliedAt
+			if ts == "" {
+				ts = p.CreatedAt
+			}
+			if parsed, err := time.Parse(time.RFC3339, ts); err == nil {
+				if !hasApplied || parsed.After(lastApplied) {
+					lastApplied = parsed
+					hasApplied = true
+				}
+			}
+		}
+	}
+	if readyCount > 0 {
+		return fmt.Sprintf("[agent-memory] dream: %d ready proposal(s) pending review; run 'memctl dream --list' or open 'memctl ui'\n", readyCount)
+	}
+	if staleAnchorCount > 0 {
+		return fmt.Sprintf("[agent-memory] dream: %d stale code anchor(s) detected (STALE_CODE_ANCHOR); run 'memctl dream --prepare'\n", staleAnchorCount)
+	}
+	if !corpus.Enabled(os.Getenv) {
+		return ""
+	}
+	now := a.clock()
+	digests := corpus.OpenCache(a.cfg.StateDir, repoID).List()
+	unconsumed := 0
+	for _, d := range digests {
+		if len(d.Turns) == 0 {
+			continue
+		}
+		if d.ConsumedBy != "" && (d.ConsumedTurns <= 0 || len(d.Turns) <= d.ConsumedTurns) {
+			continue
+		}
+		updated, err := time.Parse(time.RFC3339, d.UpdatedAt)
+		if err != nil || now.Sub(updated) > corpus.CorpusStateTTL {
+			continue
+		}
+		unconsumed++
+	}
+	if unconsumed < dreamHintMinSessions {
+		return ""
+	}
+	if hasApplied && now.Sub(lastApplied) < dreamHintCooldown {
+		return ""
+	}
+	return fmt.Sprintf("[agent-memory] dream: %d unconsumed session(s) ready (>= 5 sessions, >= 24h since last apply); run 'memctl dream --prepare'\n", unconsumed)
 }
 
 func valueOrUnknown(value string) string {
@@ -316,35 +394,40 @@ func valueOrUnknown(value string) string {
 // directory is a host configuration directory, the memory repository itself,
 // the user's home directory, or cannot be determined.
 func (a *App) resolveSessionCwdBase(ctx context.Context, rawCwd string) string {
+	base, _ := a.resolveSessionCwd(ctx, rawCwd)
+	return base
+}
+
+func (a *App) resolveSessionCwd(ctx context.Context, rawCwd string) (string, string) {
 	cwd := strings.TrimSpace(rawCwd)
 	if cwd != "" {
 		if corpus.IsHostConfigDir(cwd) {
-			return ""
+			return "", ""
 		}
 	} else {
 		dir, err := os.Getwd()
 		if err != nil || corpus.IsHostConfigDir(dir) {
-			return ""
+			return "", ""
 		}
 		cwd = dir
 	}
 	projectRoot := corpus.ResolveProjectRoot(ctx, git.Run, cwd)
 	if projectRoot == "" || corpus.IsHostConfigDir(projectRoot) {
-		return ""
+		return "", ""
 	}
 	if config.Canonical(projectRoot) == config.Canonical(a.cfg.RepoPath) {
-		return ""
+		return "", ""
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		if config.Canonical(projectRoot) == config.Canonical(home) {
-			return ""
+			return "", ""
 		}
 	}
 	base := corpus.CwdBase(projectRoot)
 	if base == "" || base == "." || base == "/" {
-		return ""
+		return "", ""
 	}
-	return base
+	return base, projectRoot
 }
 
 type memoryLine struct {
@@ -418,7 +501,7 @@ func renderInjectedMemory(rawContent, cwdBase string, linkIdx *vault.LinkIndex, 
 			folded = append(folded, memoryLine{text: line, tier: 1})
 		case "## index":
 			if strings.HasPrefix(cleanLine, "- ") || strings.HasPrefix(cleanLine, "* ") {
-				related, targets := matchIndexLine(line, cwdBase, linkIdx)
+				related, targets := vault.MatchIndexLine(line, cwdBase, linkIdx)
 				if related {
 					linkedProjectPaths = append(linkedProjectPaths, targets...)
 					folded = append(folded, memoryLine{text: line, tier: 1})
@@ -494,149 +577,26 @@ func renderInjectedMemory(rawContent, cwdBase string, linkIdx *vault.LinkIndex, 
 	return rendered, len(rendered), linkedProjectPaths
 }
 
-// matchIndexLine reports whether one bullet line under `## Index` belongs to
-// cwdBase (via `[project: <cwdBase>]` metadata or a `[[...]]` link target
-// matching `notes/<cwdBase>.md` / `notes/<cwdBase>-*.md`) and returns any
-// resolved target paths referenced by the line.
-func matchIndexLine(line, cwdBase string, linkIdx *vault.LinkIndex) (bool, []string) {
-	if cwdBase == "" {
-		return false, nil
-	}
-	hasProjectTag := lineHasProjectMeta(line, cwdBase)
-	rawTargets := extractWikiLinkTargets(line)
-	var resolvedTargets []string
-	matchedByLink := false
-
-	for _, rawTarget := range rawTargets {
-		resolved := resolveNoteTarget(rawTarget, linkIdx)
-		if resolved != "" {
-			resolvedTargets = append(resolvedTargets, resolved)
-		}
-		if isProjectNotePath(resolved, cwdBase) || isProjectNotePath(rawTarget, cwdBase) {
-			matchedByLink = true
-		}
-	}
-	if hasProjectTag || matchedByLink {
-		return true, resolvedTargets
-	}
-	return false, nil
-}
-
-func lineHasProjectMeta(line, cwdBase string) bool {
-	if cwdBase == "" {
-		return false
-	}
-	for i := 0; i < len(line); i++ {
-		if line[i] != '[' {
-			continue
-		}
-		if i+1 < len(line) && line[i+1] == '[' {
-			if end := strings.Index(line[i+2:], "]]"); end >= 0 {
-				i += 2 + end + 1
-				continue
-			}
-		}
-		end := strings.IndexByte(line[i+1:], ']')
-		if end < 0 {
-			break
-		}
-		block := line[i+1 : i+1+end]
-		for _, field := range strings.Split(block, ";") {
-			key, val, ok := strings.Cut(field, ":")
-			if !ok {
-				continue
-			}
-			if strings.EqualFold(strings.TrimSpace(key), "project") && strings.EqualFold(strings.TrimSpace(val), cwdBase) {
-				return true
-			}
-		}
-		i += end + 1
-	}
-	return false
-}
-
-func extractWikiLinkTargets(line string) []string {
-	var targets []string
-	rest := line
-	for {
-		start := strings.Index(rest, "[[")
-		if start < 0 {
-			break
-		}
-		rest = rest[start+2:]
-		end := strings.Index(rest, "]]")
-		if end < 0 {
-			break
-		}
-		if target := strings.TrimSpace(rest[:end]); target != "" {
-			targets = append(targets, target)
-		}
-		rest = rest[end+2:]
-	}
-	return targets
-}
-
-func resolveNoteTarget(rawTarget string, linkIdx *vault.LinkIndex) string {
-	target := strings.TrimSpace(rawTarget)
-	if target == "" {
-		return ""
-	}
-	if linkIdx != nil {
-		if res := linkIdx.Resolve(target); res.ResolvedPath != "" {
-			return res.ResolvedPath
-		}
-	}
-	clean := strings.TrimPrefix(filepath.ToSlash(target), "./")
-	if !strings.Contains(clean, "/") {
-		clean = "notes/" + clean
-	}
-	lower := strings.ToLower(clean)
-	if !strings.HasSuffix(lower, ".md") && !strings.HasSuffix(lower, ".markdown") {
-		clean += ".md"
-	}
-	if validated, err := vault.ValidateRelPath(clean); err == nil {
-		return validated
-	}
-	return ""
-}
-
-func isProjectNotePath(relPath, cwdBase string) bool {
-	if cwdBase == "" || relPath == "" {
-		return false
-	}
-	clean := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(relPath)), "./")
-	lowerPath := strings.ToLower(clean)
-	lowerBase := strings.ToLower(strings.TrimSpace(cwdBase))
-	if lowerBase == "" || !strings.HasPrefix(lowerPath, "notes/") {
-		return false
-	}
-	var stem string
-	switch {
-	case strings.HasSuffix(lowerPath, ".md"):
-		stem = strings.TrimSuffix(strings.TrimPrefix(lowerPath, "notes/"), ".md")
-	case strings.HasSuffix(lowerPath, ".markdown"):
-		stem = strings.TrimSuffix(strings.TrimPrefix(lowerPath, "notes/"), ".markdown")
-	default:
-		return false
-	}
-	return stem == lowerBase || strings.HasPrefix(stem, lowerBase+"-")
-}
-
 type projectMemoryItem struct {
-	relPath    string
-	lineNumber int
-	addedDate  string
-	rawLine    string
+	relPath     string
+	lineNumber  int
+	recencyDate string
+	rawLine     string
 }
 
 func (a *App) buildProjectMemorySection(ctx context.Context, cwdBase string, managedPaths, linkedProjectPaths []string, remainingBytes int) string {
+	section, _ := a.buildProjectMemorySectionWithAnchors(ctx, cwdBase, "", managedPaths, linkedProjectPaths, remainingBytes)
+	return section
+}
+
+func (a *App) buildProjectMemorySectionWithAnchors(ctx context.Context, cwdBase, workspaceRoot string, managedPaths, linkedProjectPaths []string, remainingBytes int) (string, int) {
 	if cwdBase == "" || remainingBytes <= 0 {
-		return ""
+		return "", 0
 	}
 	seen := map[string]bool{}
 	var targetFiles []string
 	for _, rel := range managedPaths {
-		if isProjectNotePath(rel, cwdBase) && !seen[rel] {
+		if vault.IsProjectNotePath(rel, cwdBase) && !seen[rel] {
 			seen[rel] = true
 			targetFiles = append(targetFiles, rel)
 		}
@@ -650,11 +610,12 @@ func (a *App) buildProjectMemorySection(ctx context.Context, cwdBase string, man
 	}
 	sort.Strings(targetFiles)
 	if len(targetFiles) == 0 {
-		return ""
+		return "", 0
 	}
 
 	now := a.clock()
 	var items []projectMemoryItem
+	var loadedEntries []vault.MemoryEntry
 	for _, relPath := range targetFiles {
 		file, err := a.ReadFile(ctx, relPath)
 		if err != nil {
@@ -662,24 +623,27 @@ func (a *App) buildProjectMemorySection(ctx context.Context, cwdBase string, man
 		}
 		parsed := vault.ParseFile(file.RelPath, file.FileRevision, []byte(file.RawContent))
 		for _, entry := range parsed.Entries {
-			if vault.EntryExpired(entry.UntilDate, now) || entry.FactText == vault.ExpiredFactPlaceholder {
+			if entry.IsEvent() || vault.EntryExpired(entry.UntilDate, now) || entry.FactText == vault.ExpiredFactPlaceholder {
 				continue
 			}
+			loadedEntries = append(loadedEntries, entry)
 			items = append(items, projectMemoryItem{
-				relPath:    relPath,
-				lineNumber: entry.LineNumber,
-				addedDate:  entry.AddedDate,
-				rawLine:    entry.RawLine,
+				relPath:     relPath,
+				lineNumber:  entry.LineNumber,
+				recencyDate: entry.EffectiveRecencyDate(),
+				rawLine:     entry.RawLine,
 			})
 		}
 	}
 	if len(items) == 0 {
-		return ""
+		return "", 0
 	}
 
+	staleAnchors := countStaleExplicitAnchors(workspaceRoot, loadedEntries)
+
 	sort.SliceStable(items, func(i, j int) bool {
-		if items[i].addedDate != items[j].addedDate {
-			return items[i].addedDate > items[j].addedDate
+		if items[i].recencyDate != items[j].recencyDate {
+			return items[i].recencyDate > items[j].recencyDate
 		}
 		if items[i].relPath != items[j].relPath {
 			return items[i].relPath < items[j].relPath
@@ -689,7 +653,7 @@ func (a *App) buildProjectMemorySection(ctx context.Context, cwdBase string, man
 
 	header := fmt.Sprintf("----- CURRENT PROJECT MEMORY (%s) -----\n", cwdBase)
 	if len(header) >= remainingBytes {
-		return ""
+		return "", staleAnchors
 	}
 
 	var b strings.Builder
@@ -705,9 +669,42 @@ func (a *App) buildProjectMemorySection(ctx context.Context, cwdBase string, man
 		count++
 	}
 	if count == 0 {
-		return ""
+		return "", staleAnchors
 	}
-	return b.String()
+	return b.String(), staleAnchors
+}
+
+func countStaleExplicitAnchors(workspaceRoot string, entries []vault.MemoryEntry) int {
+	ws := strings.TrimSpace(workspaceRoot)
+	if ws == "" || len(entries) == 0 {
+		return 0
+	}
+	root, err := os.OpenRoot(ws)
+	if err != nil {
+		return 0
+	}
+	defer root.Close()
+
+	statCache := make(map[string]bool)
+	staleCount := 0
+	for _, entry := range entries {
+		for _, rawAnchor := range entry.Anchors {
+			relPath, ok := doctor.ParseAnchorRelPath(rawAnchor)
+			if !ok {
+				continue
+			}
+			exists, cached := statCache[relPath]
+			if !cached {
+				_, statErr := root.Stat(relPath)
+				exists = statErr == nil
+				statCache[relPath] = exists
+			}
+			if !exists {
+				staleCount++
+			}
+		}
+	}
+	return staleCount
 }
 
 // readEntryWithoutLock reads the context entry file for injection when an

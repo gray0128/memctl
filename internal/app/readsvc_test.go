@@ -82,7 +82,7 @@ func TestConflictStateDoesNotWaitForLock(t *testing.T) {
 // TestAuditResolvesRootAndWorkflowSource covers the provenance gap behind the
 // audit view's "未记录来源": every commit memctl creates records its source, so
 // only history written by something else can lack one. The repository
-// initialization commit and the managed Dreaming workflow commit must both
+// initialization commit and an applied Dreaming proposal commit must both
 // resolve.
 func TestAuditResolvesRootAndWorkflowSource(t *testing.T) {
 	isolateGit(t)
@@ -97,8 +97,9 @@ func TestAuditResolvesRootAndWorkflowSource(t *testing.T) {
 	if _, err := service.Init(ctx, InitOptions{}); err != nil {
 		t.Fatalf("init: %v", err)
 	}
-	if _, err := service.InitDreamWorkflow(ctx, "v0.7.0"); err != nil {
-		t.Fatalf("init workflow: %v", err)
+	proposal := proposeNewTopic(t, service)
+	if _, err := service.ApplyDream(ctx, proposal.ProposalID, proposal.PatchHash); err != nil {
+		t.Fatalf("apply dream: %v", err)
 	}
 
 	page, err := service.Audit(ctx, AuditQuery{Limit: 2})
@@ -108,12 +109,12 @@ func TestAuditResolvesRootAndWorkflowSource(t *testing.T) {
 	if len(page.Commits) != 2 {
 		t.Fatalf("audit returned %d commits, want 2", len(page.Commits))
 	}
-	workflow := page.Commits[0]
-	if workflow.Subject != "memctl dream: install the Dreaming workflow" {
-		t.Fatalf("newest commit = %q", workflow.Subject)
+	applied := page.Commits[0]
+	if applied.Subject != "memctl dream apply" {
+		t.Fatalf("newest commit = %q", applied.Subject)
 	}
-	if workflow.Agent != git.LocalAgent || workflow.Device != "laptop" {
-		t.Fatalf("workflow commit source = %+v, want agent %q on laptop", workflow, git.LocalAgent)
+	if applied.Agent != git.LocalAgent || applied.Device != "laptop" {
+		t.Fatalf("dream apply commit source = %+v, want agent %q on laptop", applied, git.LocalAgent)
 	}
 	root := page.Commits[1]
 	if root.Subject != "Initialize memory repository" {

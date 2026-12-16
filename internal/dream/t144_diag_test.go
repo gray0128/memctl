@@ -41,6 +41,7 @@ func TestStaticFindingsReportT144ReviewHints(t *testing.T) {
 		"notes/a.md": []byte("# A\n\n" +
 			"- the release pipeline publishes binaries from signed tags only [source: s; added: 2026-11-01]\n" +
 			"- 根因疑似 MTU 过小 [source: s; added: 2026-11-01; status: hypothesis]\n" +
+			"- 超过 21 天未验证猜测 [source: s; added: 2026-10-01; status: hypothesis]\n" +
 			"- 过期猜测 [source: s; added: 2026-09-01; until: 2026-10-01; status: hypothesis]\n"),
 		"notes/b.md":    []byte("# B\n\n- the release pipeline publishes binaries from signed tags [source: s; added: 2026-11-05]\n"),
 		"notes/long.md": []byte(long.String()),
@@ -60,7 +61,11 @@ func TestStaticFindingsReportT144ReviewHints(t *testing.T) {
 	if len(hypotheses) != 1 || hypotheses[0].Path != "notes/a.md" || hypotheses[0].Line != 4 {
 		t.Fatalf("UNCONFIRMED_HYPOTHESIS = %+v", hypotheses)
 	}
-	for _, code := range []string{doctor.CodeTopicBloat, doctor.CodeNearDuplicate, doctor.CodeUnconfirmedHypothesis} {
+	staleHypotheses := findingsByCode(findings, doctor.CodeStaleHypothesis)
+	if len(staleHypotheses) != 1 || staleHypotheses[0].Path != "notes/a.md" || staleHypotheses[0].Line != 5 {
+		t.Fatalf("STALE_HYPOTHESIS = %+v", staleHypotheses)
+	}
+	for _, code := range []string{doctor.CodeTopicBloat, doctor.CodeNearDuplicate, doctor.CodeUnconfirmedHypothesis, doctor.CodeStaleHypothesis} {
 		if findingSeverity(code) != "warning" {
 			t.Fatalf("%s severity = %q, want warning", code, findingSeverity(code))
 		}
@@ -81,8 +86,15 @@ func TestRelatedExistingEntriesListHypothesesFirst(t *testing.T) {
 	if len(related) != 2 || !strings.Contains(related[0].FactText, "番茄") || !strings.Contains(related[1].FactText, "redis") {
 		t.Fatalf("related = %+v, want the unrelated hypothesis first and the expired one left out", related)
 	}
-	if got := relatedExistingEntries(base, nil, t144DiagNow); got != nil {
-		t.Fatalf("a bundle without sessions recalled %d entries", len(got))
+	if got := relatedExistingEntries(base, nil, t144DiagNow); len(got) != 1 || !strings.Contains(got[0].FactText, "番茄") {
+		t.Fatalf("a bundle without sessions should still recall unexpired hypotheses: %+v", got)
+	}
+	noHypotheses := &baseline{files: map[string]baselineFile{
+		"MEMORY.md":      {content: []byte("# Memory\n\n## Index\n- [[notes/cache]]\n"), revision: "r1"},
+		"notes/cache.md": {content: []byte("# Cache\n\n- redis eviction policy is allkeys-lru [source: test; added: 2026-10-01]\n"), revision: "r2"},
+	}}
+	if got := relatedExistingEntries(noHypotheses, nil, t144DiagNow); got != nil {
+		t.Fatalf("a bundle without sessions and without hypotheses recalled %d entries", len(got))
 	}
 
 	var many strings.Builder
@@ -111,7 +123,8 @@ func TestPrepareRecallsHypothesesAndAddsTask(t *testing.T) {
 	writeFile(t, filepath.Join(repo, "MEMORY.md"), "# Memory\n\n## Index\n- [[notes/net]] — 网络排障\n")
 	writeFile(t, filepath.Join(repo, "notes", "net.md"), "# Net\n\n"+
 		"- 代理端口是 7890 [source: test; added: 2026-10-01]\n"+
-		"- 丢包根因疑似 MTU 过小 [source: test; added: 2026-10-01; status: hypothesis]\n")
+		"- 丢包根因疑似 MTU 过小 [source: test; added: 2026-11-01; status: hypothesis]\n"+
+		"- 丢包根因疑似 BBR 拥塞 [source: test; added: 2026-10-01; status: hypothesis]\n")
 	env := gitEnv(t)
 	gitRun(t, env, repo, "add", "--", "MEMORY.md", "notes/net.md")
 	gitRun(t, env, repo, "commit", "-q", "-m", "add net notes")
@@ -140,19 +153,112 @@ func TestPrepareRecallsHypothesesAndAddsTask(t *testing.T) {
 		t.Fatalf("relatedExistingEntries = %+v, want the hypothesis first", bundle.RelatedExistingEntries)
 	}
 	joined := strings.Join(bundle.Rules.Tasks, "\n")
-	if !strings.Contains(joined, doctor.CodeUnconfirmedHypothesis) || !strings.Contains(joined, "1 unexpired") {
+	if !strings.Contains(joined, doctor.CodeUnconfirmedHypothesis) || !strings.Contains(joined, "2 unexpired") {
 		t.Fatalf("rules.tasks = %q", bundle.Rules.Tasks)
 	}
-	found := false
+	foundUnconfirmed := false
+	foundStale := false
 	for _, finding := range bundle.Findings {
 		if finding.Code == doctor.CodeUnconfirmedHypothesis && finding.Path == "notes/net.md" && finding.Line == 4 && finding.Severity == "warning" {
-			found = true
+			foundUnconfirmed = true
+		}
+		if finding.Code == doctor.CodeStaleHypothesis && finding.Path == "notes/net.md" && finding.Line == 5 && finding.Severity == "warning" {
+			foundStale = true
 		}
 	}
-	if !found {
-		t.Fatalf("findings = %+v", bundle.Findings)
+	if !foundUnconfirmed || !foundStale {
+		t.Fatalf("findings = %+v (want UNCONFIRMED_HYPOTHESIS@4 and STALE_HYPOTHESIS@5)", bundle.Findings)
 	}
 	if got := prepareRuleTasks(&baseline{files: map[string]baselineFile{}}, t144DiagNow); len(got) != len(prepareTasks) {
 		t.Fatalf("a baseline without hypotheses got %d tasks", len(got))
+	}
+}
+
+func TestRelatedExistingEntriesProjectIndexBonusAndFields(t *testing.T) {
+	base := &baseline{files: map[string]baselineFile{
+		"MEMORY.md": {
+			content:  []byte("# Memory\n\n## Index\n- [[notes/custom-guide]] — Atlas custom topic [project: atlas]\n- [[notes/other]] — Other topic\n"),
+			revision: "r1",
+		},
+		"notes/custom-guide.md": {
+			content:  []byte("# Guide\n\n## Rules\n- always set keepalive [source: test; added: 2026-11-01; kind: procedural; status: verified]\n  step one\n  step two\n"),
+			revision: "r2",
+		},
+		"notes/other.md": {
+			content:  []byte("# Other\n\n- unrelated note [source: test; added: 2026-11-01]\n"),
+			revision: "r3",
+		},
+	}}
+	sessions := []BundleSession{{
+		CwdBase: "atlas",
+		Turns:   []corpus.Turn{{User: "check atlas", Assistant: "ok"}},
+	}}
+	related := relatedExistingEntries(base, sessions, t144DiagNow)
+	if len(related) == 0 || related[0].FilePath != "notes/custom-guide.md" {
+		t.Fatalf("related = %+v, want notes/custom-guide.md recalled first via MEMORY.md [project: atlas]", related)
+	}
+	got := related[0]
+	if got.Kind != "procedural" || got.Status != "verified" || len(got.DetailLines) != 2 || got.DetailLines[0] != "  step one" {
+		t.Fatalf("related metadata/detailLines = %+v", got)
+	}
+}
+
+func TestRelatedExistingEntriesPerSessionTFPoolingAndTools(t *testing.T) {
+	var notes strings.Builder
+	notes.WriteString("# Notes\n\n")
+	// Add 15 unrelated filler entries while the verbose session repeats 25
+	// filler terms, so raw-count pooling would fill all 24 query slots and
+	// drop both brief-session entries.
+	for i := 0; i < 15; i++ {
+		fmt.Fprintf(&notes, "- fillerterm%02d calibration record [source: test; added: 2026-11-01]\n", i)
+	}
+	notes.WriteString("- grpc deadline must be 5s [source: test; added: 2026-11-01]\n")
+	notes.WriteString("- kubectx prod warning [source: test; added: 2026-11-01]\n")
+	base := &baseline{files: map[string]baselineFile{
+		"MEMORY.md":    {content: []byte("# Memory\n\n## Index\n- [[notes/ops]]\n"), revision: "r1"},
+		"notes/ops.md": {content: []byte(notes.String()), revision: "r2"},
+	}}
+
+	// Session 0: verbose 20-turn session repeating 25 distinct filler terms many times.
+	verboseTurns := make([]corpus.Turn, 0, 20)
+	for turnIdx := 0; turnIdx < 20; turnIdx++ {
+		var words []string
+		for i := 0; i < 25; i++ {
+			words = append(words, fmt.Sprintf("fillerterm%02d", i))
+		}
+		verboseTurns = append(verboseTurns, corpus.Turn{
+			User:      strings.Join(words, " "),
+			Assistant: strings.Join(words, " "),
+		})
+	}
+	// Session 1: brief 1-turn correction session + tool name only in turn.Tools.
+	briefSession := BundleSession{
+		CwdBase: "ops",
+		Turns: []corpus.Turn{{
+			User:      "grpc deadline",
+			Assistant: "set 5s",
+			Tools:     []string{"kubectx"},
+		}},
+	}
+	sessions := []BundleSession{
+		{CwdBase: "ops", Turns: verboseTurns},
+		briefSession,
+	}
+
+	related := relatedExistingEntries(base, sessions, t144DiagNow)
+	var sawGRPC, sawKubectx bool
+	for _, entry := range related {
+		if strings.Contains(entry.FactText, "grpc deadline") {
+			sawGRPC = true
+		}
+		if strings.Contains(entry.FactText, "kubectx") {
+			sawKubectx = true
+		}
+	}
+	if !sawGRPC {
+		t.Fatalf("1-turn correction entry was drowned by verbose 20-turn session: %+v", related)
+	}
+	if !sawKubectx {
+		t.Fatalf("turn.Tools token 'kubectx' did not recall matching entry: %+v", related)
 	}
 }

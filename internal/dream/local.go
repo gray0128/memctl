@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -75,14 +76,37 @@ var prepareTasks = []string{
 // `status: hypothesis` entries (docs/18 section 4.4.2). %d is their count.
 const hypothesisTask = "Confirm hypotheses (UNCONFIRMED_HYPOTHESIS): %d unexpired entries carry status: hypothesis and are listed first in relatedExistingEntries; check each against the sessions' evidence, rewrite a confirmed one with replace_entry and status: verified citing the proving sessionIndices (an omitted status keeps hypothesis), remove a disproved one with delete_entry, and leave it unchanged when the sessions say nothing about it."
 
+// staleAnchorTask is appended to Rules.Tasks when the baseline holds entries
+// with stale code anchors against the resolved workspace root.
+const staleAnchorTask = "Review stale code anchors (STALE_CODE_ANCHOR): %d entries reference missing paths, missing symbols, or code changed since their anchor commit/date (pinned in relatedExistingEntries with staleAnchors); inspect the current workspace and either update the entry with replace_entry (passing verified: true and updated anchors if still valid) or remove an obsolete fact."
+
 // prepareRuleTasks returns the documented task list, plus the hypothesis
 // review task when the baseline has unconfirmed hypotheses.
 func prepareRuleTasks(base *baseline, now time.Time) []string {
+	return prepareRuleTasksWithAnchors(base, now, nil)
+}
+
+func prepareRuleTasksWithAnchors(base *baseline, now time.Time, staleAnchors []doctor.StaleAnchorFinding) []string {
 	tasks := append([]string(nil), prepareTasks...)
 	if count := len(hypothesisEntries(base, now)); count > 0 {
 		tasks = append(tasks, fmt.Sprintf(hypothesisTask, count))
 	}
+	if count := distinctStaleAnchorEntries(staleAnchors); count > 0 {
+		tasks = append(tasks, fmt.Sprintf(staleAnchorTask, count))
+	}
 	return tasks
+}
+
+func distinctStaleAnchorEntries(findings []doctor.StaleAnchorFinding) int {
+	if len(findings) == 0 {
+		return 0
+	}
+	seen := make(map[string]bool, len(findings))
+	for _, f := range findings {
+		key := fmt.Sprintf("%s\x00%d", f.FilePath, f.LineNumber)
+		seen[key] = true
+	}
+	return len(seen)
 }
 
 // BundleFinding is one static diagnosis candidate of the fixed baseline. It is
@@ -95,11 +119,17 @@ type BundleFinding struct {
 	Severity string `json:"severity"`
 }
 
-// BundleFile is one managed memory file of the fixed baseline.
+// BundleFile is one managed memory file of the fixed baseline. When
+// Omitted is true, Content is omitted and Title, Headings, and LineCount
+// provide a directory summary instead.
 type BundleFile struct {
-	Path     string `json:"path"`
-	Revision string `json:"revision"`
-	Content  string `json:"content"`
+	Path      string   `json:"path"`
+	Revision  string   `json:"revision"`
+	Content   string   `json:"content,omitempty"`
+	Title     string   `json:"title,omitempty"`
+	Headings  []string `json:"headings,omitempty"`
+	LineCount int      `json:"lineCount,omitempty"`
+	Omitted   bool     `json:"omitted,omitempty"`
 }
 
 // BundleSession is one unconsumed SessionDigest of the bundle. SessionIndex is
@@ -141,12 +171,13 @@ type DreamPrepareBundle struct {
 // cwdBase or full cwdKey; empty keeps the current project first. Cwd is the
 // project whose sessions are collected and ranked first.
 type PrepareRequest struct {
-	Project  string
-	Cwd      string
-	Device   string
-	Agent    string
-	SID      string
-	MaxBytes int
+	Project         string
+	Cwd             string
+	Device          string
+	Agent           string
+	SID             string
+	MaxBytes        int
+	IncludeAllFiles bool
 }
 
 // NewCandidate is one new memory candidate of DreamProposeInput. It is a source
@@ -179,7 +210,11 @@ type DreamProposeInput struct {
 	// memctl assembles every target file itself. It cannot be combined with
 	// either of them. See operations.go.
 	Operations []DreamOperation `json:"operations,omitempty"`
-	Warnings   []string         `json:"warnings"`
+	// ReviewedSessionIndices cites bundle sessions that were reviewed and
+	// confirmed to contain no durable new memories, so apply marks them
+	// consumed alongside any cited operations or files.
+	ReviewedSessionIndices []int    `json:"reviewedSessionIndices,omitempty"`
+	Warnings               []string `json:"warnings"`
 }
 
 // ProposeResult is the accepted proposal of one local propose call. It carries
@@ -219,6 +254,7 @@ func (s *Service) PrepareLocal(ctx context.Context, req PrepareRequest) (DreamPr
 	cwd = corpus.ResolveProjectRoot(ctx, git.Run, cwd)
 	cwdKey := corpus.CwdKey(cwd)
 
+	project := strings.TrimSpace(req.Project)
 	// The documented start-up work: refresh the current session digest, sweep
 	// the local session stores, then drop expired cache entries.
 	if corpus.Enabled(os.Getenv) {
@@ -226,10 +262,12 @@ func (s *Service) PrepareLocal(ctx context.Context, req PrepareRequest) (DreamPr
 		cache := s.corpusCache()
 		corpus.Backfill(cache, corpus.BackfillRequest{
 			Cwd:               cwd,
+			Project:           project,
 			Device:            req.Device,
 			WroteMemory:       s.wroteMemory,
 			SuspiciousMatcher: s.suspiciousMatcher(),
 			Now:               s.timeNow,
+			GitRun:            git.Run,
 		})
 		cache.Prune(s.timeNow(), s.proposalExists)
 	}
@@ -238,25 +276,32 @@ func (s *Service) PrepareLocal(ctx context.Context, req PrepareRequest) (DreamPr
 	if err != nil {
 		return DreamPrepareBundle{}, err
 	}
+	projectFilter := ProjectRef{CwdBase: corpus.CwdBase(cwd), CwdKey: cwdKey}
+	if project != "" {
+		projectFilter = resolveProjectFilter(project, cwd, cwdKey, sessions, s.corpusCache())
+	}
+	nowTime := s.timeNow()
+	workspaceRoot := resolveWorkspaceRoot(cwd, s.Source.RepoPath)
+	findings, staleAnchors := bundleFindingsWithWorkspace(ctx, workspaceRoot, base, nowTime)
 	bundleID := computeBundleID(head, revision, sessions, digests)
 	bundle := DreamPrepareBundle{
 		BundleID:            bundleID,
-		Today:               s.timeNow().UTC().Format("2006-01-02"),
+		Today:               nowTime.UTC().Format("2006-01-02"),
 		BaseHead:            head,
 		BaseRevision:        revision,
-		ProjectFilter:       ProjectRef{CwdBase: corpus.CwdBase(cwd), CwdKey: cwdKey},
+		ProjectFilter:       projectFilter,
 		RemainingUnconsumed: remaining,
 		RedactionNotice:     corpus.RedactionNotice,
 		Rules: Rules{
 			EntryPointHintLines:        entryPointHintLines,
 			DeletionGraceDays:          deletionGraceDays,
 			ImplicitPreferenceSessions: implicitPreferenceMinSessions,
-			Tasks:                      prepareRuleTasks(base, s.timeNow()),
+			Tasks:                      prepareRuleTasksWithAnchors(base, nowTime, staleAnchors),
 		},
-		Findings:               bundleFindings(base, s.timeNow()),
-		Files:                  bundleFiles(base),
+		Findings:               findings,
+		Files:                  bundleFiles(base, projectFilter, sessions, req.IncludeAllFiles),
 		Sessions:               sessions,
-		RelatedExistingEntries: relatedExistingEntries(base, sessions, s.timeNow()),
+		RelatedExistingEntries: relatedExistingEntriesWithStale(base, sessions, nowTime, staleAnchors),
 	}
 	if bundle.Files == nil {
 		bundle.Files = []BundleFile{}
@@ -360,6 +405,7 @@ func collectCurrentSession(ctx context.Context, s *Service, req PrepareRequest, 
 		Device:            req.Device,
 		SuspiciousMatcher: matcher,
 		Now:               s.timeNow,
+		GitRun:            git.Run,
 	})
 }
 
@@ -558,7 +604,12 @@ func (s *Service) corpusCache() *corpus.Cache {
 // bundleFindings projects the doctor report onto the bundle finding shape. It
 // is the same static diagnosis the Actions worker starts from.
 func bundleFindings(base *baseline, now time.Time) []BundleFinding {
-	findings := staticFindings(&fileSet{files: baselineTree(base)}, now)
+	findings, _ := bundleFindingsWithWorkspace(context.Background(), "", base, now)
+	return findings
+}
+
+func bundleFindingsWithWorkspace(ctx context.Context, workspaceRoot string, base *baseline, now time.Time) ([]BundleFinding, []doctor.StaleAnchorFinding) {
+	findings, staleAnchors := staticFindingsWithWorkspace(ctx, workspaceRoot, &fileSet{files: baselineTree(base)}, now)
 	out := make([]BundleFinding, 0, len(findings))
 	for _, finding := range findings {
 		out = append(out, BundleFinding{
@@ -569,7 +620,32 @@ func bundleFindings(base *baseline, now time.Time) []BundleFinding {
 			Severity: findingSeverity(finding.Code),
 		})
 	}
-	return out
+	return out, staleAnchors
+}
+
+func resolveWorkspaceRoot(cwd, repoPath string) string {
+	ws := strings.TrimSpace(cwd)
+	if ws == "" || corpus.IsHostConfigDir(ws) {
+		return ""
+	}
+	if canonicalPath(ws) == canonicalPath(repoPath) {
+		return ""
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" && canonicalPath(ws) == canonicalPath(home) {
+		return ""
+	}
+	info, err := os.Stat(ws)
+	if err != nil || !info.IsDir() {
+		return ""
+	}
+	return ws
+}
+
+func canonicalPath(p string) string {
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(p)
 }
 
 // findingSeverity mirrors the documented diagnostic levels for the codes the
@@ -577,7 +653,8 @@ func bundleFindings(base *baseline, now time.Time) []BundleFinding {
 func findingSeverity(code string) string {
 	switch code {
 	case "ENTRY_BLOAT", "ORPHAN_FILE", "AMBIGUOUS_LINK", "DUPLICATE_ENTRY",
-		doctor.CodeUnconfirmedHypothesis, doctor.CodeTopicBloat, doctor.CodeNearDuplicate:
+		doctor.CodeUnconfirmedHypothesis, doctor.CodeTopicBloat, doctor.CodeNearDuplicate,
+		doctor.CodeStaleCodeAnchor, doctor.CodeStaleHypothesis, doctor.CodeContradictionCandidate:
 		return "warning"
 	case "INVALID_LINK", "MISSING_LINK":
 		return "error"
@@ -595,23 +672,190 @@ func baselineTree(base *baseline) map[string][]byte {
 	return files
 }
 
-// bundleFiles materializes the fixed baseline in path order.
-func bundleFiles(base *baseline) []BundleFile {
+// resolveProjectFilter builds the bundle's ProjectFilter when --project is
+// specified explicitly, reflecting the resolved target project rather than the
+// caller's working directory.
+func resolveProjectFilter(project, cwd, cwdKey string, sessions []BundleSession, cache *corpus.Cache) ProjectRef {
+	if len(sessions) > 0 {
+		return ProjectRef{
+			CwdBase: sessions[0].CwdBase,
+			CwdKey:  sessions[0].CwdKey,
+		}
+	}
+	if strings.HasPrefix(project, "sha256:") {
+		if cache != nil {
+			for _, digest := range cache.List() {
+				if digest.CwdKey == project && digest.CwdBase != "" {
+					return ProjectRef{CwdBase: digest.CwdBase, CwdKey: project}
+				}
+			}
+		}
+		if project == cwdKey {
+			return ProjectRef{CwdBase: corpus.CwdBase(cwd), CwdKey: project}
+		}
+		return ProjectRef{CwdKey: project}
+	}
+	if cache != nil {
+		keys := map[string]bool{}
+		for _, digest := range cache.List() {
+			if digest.CwdBase == project && digest.CwdKey != "" {
+				keys[digest.CwdKey] = true
+			}
+		}
+		if len(keys) == 1 {
+			for key := range keys {
+				return ProjectRef{CwdBase: project, CwdKey: key}
+			}
+		}
+	}
+	if project == corpus.CwdBase(cwd) {
+		return ProjectRef{CwdBase: project, CwdKey: cwdKey}
+	}
+	return ProjectRef{CwdBase: project}
+}
+
+// bundleFiles materializes the fixed baseline in path order. Unless includeAll
+// is set, only MEMORY.md and topic files associated with the target/current
+// project or any project present in sessions carry full Content; all other
+// files return a lightweight summary with Omitted set to true.
+func bundleFiles(base *baseline, projectFilter ProjectRef, sessions []BundleSession, includeAll bool) []BundleFile {
 	paths := make([]string, 0, len(base.files))
 	for rel := range base.files {
 		paths = append(paths, rel)
 	}
 	sort.Strings(paths)
+
+	var included map[string]bool
+	if !includeAll {
+		included = map[string]bool{vault.EntryPointName: true}
+		projects := collectBundleProjects(projectFilter, sessions)
+		if len(projects) > 0 {
+			linkIdx := vault.NewLinkIndex(paths)
+			memoryRaw := string(base.files[vault.EntryPointName].content)
+			for _, project := range projects {
+				for rel := range vault.ProjectIndexFiles(memoryRaw, project, linkIdx) {
+					included[rel] = true
+				}
+				for _, rel := range paths {
+					if vault.IsProjectNotePath(rel, project) {
+						included[rel] = true
+					}
+				}
+			}
+		}
+	}
+
 	files := make([]BundleFile, 0, len(paths))
 	for _, rel := range paths {
 		file := base.files[rel]
+		if includeAll || included[rel] {
+			files = append(files, BundleFile{
+				Path:     rel,
+				Revision: file.revision,
+				Content:  string(file.content),
+			})
+			continue
+		}
+		title, headings, lineCount := summarizeBaselineFile(rel, file)
 		files = append(files, BundleFile{
-			Path:     rel,
-			Revision: file.revision,
-			Content:  string(file.content),
+			Path:      rel,
+			Revision:  file.revision,
+			Title:     title,
+			Headings:  headings,
+			LineCount: lineCount,
+			Omitted:   true,
 		})
 	}
 	return files
+}
+
+func collectBundleProjects(projectFilter ProjectRef, sessions []BundleSession) []string {
+	seen := map[string]bool{}
+	var projects []string
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		projects = append(projects, name)
+	}
+	add(projectFilter.CwdBase)
+	for _, session := range sessions {
+		add(session.CwdBase)
+	}
+	return projects
+}
+
+func summarizeBaselineFile(rel string, file baselineFile) (string, []string, int) {
+	parsed := vault.ParseFile(rel, file.revision, file.content)
+	lineCount := len(parsed.Lines)
+	if !markdownPath(rel) {
+		return "", nil, lineCount
+	}
+	title := ""
+	var headings []string
+	inFence := false
+	fenceChar := byte(0)
+	fenceLen := 0
+	for _, line := range parsed.Lines {
+		trimmedLeft := strings.TrimLeft(line.Text, " ")
+		indent := len(line.Text) - len(trimmedLeft)
+		if inFence {
+			if indent <= 3 && isFenceClose(trimmedLeft, fenceChar, fenceLen) {
+				inFence = false
+				fenceChar, fenceLen = 0, 0
+			}
+			continue
+		}
+		if char, length, ok := parseFenceOpen(trimmedLeft, indent); ok {
+			inFence = true
+			fenceChar, fenceLen = char, length
+			continue
+		}
+		if indent > 3 {
+			continue
+		}
+		heading, _, level := vault.ParseHeadingSpec(trimmedLeft, 2)
+		if level == 0 || heading == "" {
+			continue
+		}
+		if level == 1 && title == "" {
+			title = heading
+			continue
+		}
+		headings = append(headings, heading)
+	}
+	return title, headings, lineCount
+}
+
+func parseFenceOpen(trimmedLeft string, indent int) (byte, int, bool) {
+	if indent > 3 || len(trimmedLeft) < 3 {
+		return 0, 0, false
+	}
+	char := trimmedLeft[0]
+	if char != '`' && char != '~' {
+		return 0, 0, false
+	}
+	count := 0
+	for count < len(trimmedLeft) && trimmedLeft[count] == char {
+		count++
+	}
+	if count < 3 {
+		return 0, 0, false
+	}
+	return char, count, true
+}
+
+func isFenceClose(trimmedLeft string, char byte, length int) bool {
+	count := 0
+	for count < len(trimmedLeft) && trimmedLeft[count] == char {
+		count++
+	}
+	if count < length {
+		return false
+	}
+	return strings.TrimRight(trimmedLeft[count:], " \t") == ""
 }
 
 // deltaRunner returns the injected Delta stream opener, or the host CLI when the

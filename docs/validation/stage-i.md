@@ -167,3 +167,13 @@
 - 验证日期与环境：2026-11-11，`darwin/arm64`，Go `1.27.2`，Node `v26.11.1`，`memctl v0.17.0`，OMP `18.18.8`。
 - 已通过的验收 ID：`I-1a`、`I-1b`、`I-2a`、`I-2b`、`I-3a`、`I-3b`、`I-4`、`F01`、`F02`、`F04`、`W01`、`W02`、`H03`、`H06`、`D06`–`D08`、`X10`–`X12`、`M01`–`M03`、`M05`–`M07`、`M13`–`M15`、`R01`、`R04`–`R06`。
 - 未验证项与已知边界：本轮完成了 `v0.17.0` 在 macOS `darwin/arm64` 上的 CLI、MCP stdio、Antigravity Hook/存量会话补扫与 OMP 非交互式 `-p` 探针复验；OMP 交互式会话每轮 `agent_settled` 同步、WorkBuddy 桌面 GUI 会话与远端 GitHub Actions Dreaming 带文件改动提案 `apply` 仍保持未验证状态（见 [开发状态](../STATUS.md#当前事实)）。
+
+## T147：精简 `docs/STATUS.md` 热台账并建立最大字符数门禁
+
+- 状态：已完成。
+- 目标与范围：治理 `docs/STATUS.md` 膨胀至 `67,600` UTF-8 字符问题；补齐 `T118`（[阶段 G](./stage-g.md#t118mcp-写入的会话溯源m14)）与 `T146` 归档确保 `T001`–`T146` 均在 `docs/validation/` 可检索；将 `docs/STATUS.md` 精简至 `6,500`–`8,500` UTF-8 字符区间内，建立 `internal/app/status_budget_test.go`、`scripts/next-round.sh`（`MAX_STATUS_CHARS=12000`）与 `docs/06` / `AGENTS.md` 三层门禁；同步将根目录 `待办.md` 改名为 `TODO.md` 三栏结构。
+- 对应契约：[06](../06-development-loop.md#1-最小记录结构)、[05](../05-validation-and-delivery.md#1-交付顺序)、[AGENTS.md](../../AGENTS.md#跨会话与轮次接续)。
+- 验证日期与环境：2026-11-11，`darwin/arm64`，Go `1.27.2`，Node `v26.11.1`。
+- 执行的命令与结果：精简前 `TestStatusMarkdownCharBudget` 报 `got 67600 UTF-8 chars, max allowed is 12000`，精简后通过；`gofmt -l cmd internal tests` 为空；`go vet ./...` 与 `go test -count=1 ./internal/app -run 'TestStatusMarkdownCharBudget|TestCheckStatusCharBudgetBoundary|TestNextRoundScriptEnforcesStatusBudget|TestGoSourcesAreGofmtFormatted'` 通过；`scripts/next-round.sh --check-only --dry-run` 对当前 `docs/STATUS.md` 与 `12,000` 字符文件退出码 `0`、对 `12,001` 字符退出码 `1`；全库 Markdown 链接锚点、黑话/路径扫描及 `git diff --check` 均通过（`0` 错误）。
+- 已通过的验收项：`TestStatusMarkdownCharBudget`、`TestCheckStatusCharBudgetBoundary`、`TestNextRoundScriptEnforcesStatusBudget`、`TestGoSourcesAreGofmtFormatted` 及全库链接锚点检查。
+- 未验证项与已知边界：本轮未改 `memctl` 二进制或插件代码。

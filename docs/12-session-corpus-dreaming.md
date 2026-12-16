@@ -10,17 +10,17 @@ references: [memctl-mcp]
 
 # 12. 跨会话新记忆提炼：本地当前 Agent 交互式整理方案
 
-> 状态：`H-1` 方案与契约已修订（2026-10-20，`T098`、`T099`）；`H-2a` 本地会话蒸馏器已实现并验收（2026-10-20，`T100`）；`H-2b` 存量多会话补扫与 `antigravity` 接入已实现并验收（2026-10-20，`T101`）；`H-3` 本地 `prepare`/`propose`、项目筛选与两个 MCP 工具已实现并验收（2026-10-20，`T102`）；`H-4` 的配套 Skill、中英与 JSON 帮助、UI「整理」视图的本地提案列表与宿主会话内端到端验收已完成（2026-10-20，`T103`）；`H-2c` 的 CodeBuddy 与 WorkBuddy 会话格式接入已完成（2026-10-21，`T115`）；阶段 I 的 `I-1b`（2026-11-11，`T139`）已补齐 `antigravity-cli/brain` 会话扫描与定位、通用 Git 顶层/worktree/软链接项目根归一化、可疑指令过滤器显式注入、已消费会话增量回合水位 `consumedTurns`、`files[]` 新增行差集守卫、`prepare-<bundleId>.json` 快照隔离与凭据脱敏规则扩展；阶段 I 的 `I-3b`（2026-11-11，`T143`）已将远端 GitHub Actions 轨道标记为维护冻结并确立本地方案为首选轨道，升级 `SessionDigest` 头尾保留截断（前 `384 B` + 后 `619 B`）、有界工具输出摘要 `toolOutcomes`（每回合最多 `4` 条，单条 `<= 256 B`）与超 `8 MiB` 明文日志首行保留（`MaxFirstLineBytes = 64 KiB`），在 `prepare` 中新增 `relatedExistingEntries`（最多 `20` 条）与 `rules.tasks` 双向纠错指引，并在 `propose` 中支持结构化 `operations[]`（`append_entry`、`replace_entry`、`delete_entry`）无损组装；阶段 I 的 `I-4`（2026-11-11，`T144`）已在 `prepare` 中补齐 `UNCONFIRMED_HYPOTHESIS`、`TOPIC_BLOAT`、`NEAR_DUPLICATE` 静态诊断与未到期 `status: hypothesis` 条目置顶召回及复核指引，并在 `propose` / `apply` 中接入可选 `kind`/`status`、块级 `DetailLines` 处理与 `kind: event` 代码级防删改守卫（`EVENT_PROTECTED`）。本文档定义在本地当前 Agent 会话内由用户显式发起的跨会话新记忆提炼与交互式整理架构：本地确定性会话蒸馏与脱敏缓存、`dream --prepare`/`--propose`（及对应 MCP 工具）两阶段本地协议、Go 代码级来源绑定守卫与验收矩阵。已实现的 GitHub Actions 远端整理（[11. GitHub Actions Dreaming](./11-github-actions-dreaming.md)）处于维护冻结状态，保留既有兼容，不参与会话日志传输与提炼。基础模型、写入事务、MCP 通道与生命周期规则分别引用 [02](./02-domain-models-and-contracts.md)、[03](./03-workflows-and-dataflows.md)、[09](./09-mcp-memory-tools.md) 与 [10](./10-memory-lifecycle.md)。
+> 状态：`H-1` 至 `H-4`、阶段 I 的 `I-1b`（`T139`）、`I-3b`（`T143`）、`I-4`（`T144`）已完成并归档；2026-12 本轮已在本地工作树完成 Wave 1–4 演进实现（尚未提交，待维护者审阅）：彻底收敛为本地单轨交互式与本机无头异步调度（移除 CLI/API/UI 远端 `--runner`/`--worker`/`--init-workflow`/`dream:preview`），新增 `STALE_CODE_ANCHOR`、`STALE_HYPOTHESIS`（21 天）与 `CONTRADICTION_CANDIDATE` 抗腐化诊断、写入期相对时间守卫 `CheckRelativeTime`、`--include-all-files` 按项目裁剪 `prepare` 包、`reviewedSessionIndices` 审阅确认无新记忆提案、`targetEntryIds` 跨文件整合、`detailLines`/`anchors`/`verified` 字段、以及 `scripts/dream-headless.sh` 本机异步调度脚本。本文档定义本地跨会话新记忆提炼与交互式整理架构：本地确定性会话蒸馏与脱敏缓存、`dream --prepare`/`--propose`（及对应 MCP 工具）两阶段本地协议、本机无头异步调度、Go 代码级来源绑定守卫与验收矩阵。已退役的 GitHub Actions 远端轨道说明见 [11. GitHub Actions Dreaming（已退役）](./11-github-actions-dreaming.md)，演进计划见 [20. Dreaming v2 抗腐化与评测计划](./20-dream-v2-antirot-and-eval-plan.md)。基础模型、写入事务、MCP 通道与生命周期规则分别引用 [02](./02-domain-models-and-contracts.md)、[03](./03-workflows-and-dataflows.md)、[09](./09-mcp-memory-tools.md) 与 [10](./10-memory-lifecycle.md)。
 
 ## 1. 结论
 
-- 职责切分与单轨主推：已实现的 [11. GitHub Actions Dreaming](./11-github-actions-dreaming.md)（`--runner <provider>` 与 `--worker`）自 `I-3b`（`T143`）起进入维护冻结状态，保留现有兼容，仅用于远端对已有记忆库做静态整理；跨原始会话日志提炼未记录新记忆以及对照会话轨迹与工具输出证伪修正错误旧条目，**统一以本地当前活跃 Agent 会话内的交互式整理（`--prepare` / `--propose`）作为首选主轨道**，完全放弃将本地会话语料上传至远端分支或 GitHub Actions 处理。
-- 零额外模型凭据、零子进程派生：由用户正在使用的当前 Agent 会话自身充当整理推理大脑，直接通过 CLI（`memctl dream --prepare` / `memctl dream --propose --stdin`）或 MCP 工具（`memory_dream_prepare` / `memory_dream_propose`）与本机 `memctl` 交互；既不要求本地配置 API Key，也不由 `memctl` 反向派生无头 Agent CLI 子进程。
-- 本地整理路径不依赖远端：`prepare`/`propose`/`apply` 不要求已确认的 GitHub 远端，也不要求仓库内存在 `.github/workflows/memctl-dream.yml`。这两项仍是远端整理路径（`--runner`）的前置条件，不受本文档影响。
-- 会话数据出本机的唯一出口是当前 Agent 的上下文：`SessionDigest` 不上传 Git 分支、不发往 GitHub Actions，但 `prepare` 会把摘要注入当前 Agent 会话，而该会话由宿主所称的云端模型处理。这是本方案明确接受并需要用户知晓的边界，见 §3.1。
-- 本地确定性会话蒸馏与存量多会话补扫（`internal/corpus`）：一方面，`sync` 与 `end` 在日常会话中执行 0 次模型调用的确定性提取（解析各宿主会话日志、头尾保留截断超长对话文本、提取失败或最后一步验证命令的有界输出摘要 `toolOutcomes`、正则脱敏凭据与过滤可疑提示词注入回合），将单会话上限 `16 KiB` 的结构化摘要 `SessionDigest` 缓存在 `$STATE/repos/<repoId>/cache/corpus/`；另一方面，`dream --prepare`（及 `memory_dream_prepare`）启动时调用补扫入口，对本机已知宿主的会话存储目录执行**存量历史会话补扫（Backfill Scan）**，把最近 14 天内尚未入池的当前项目会话补入缓存，再由 `H-3` 按**当前项目优先**策略一次打包最多 `12` 个未消费会话、累计不超过 `96 KiB`，同时调用纯 Go 分词 BM25 检索器召回最多 `20` 条关联已有条目 `relatedExistingEntries` 供对照轨迹核验。
-- 强制真实来源绑定（Provenance Guard）、结构化 `operations[]` 无损组装与单步确定性守卫：当前 Agent 在提交整理提案时，优先提交结构化动作列表 `operations[]`（支持 `append_entry`、`replace_entry`、`delete_entry` 及可选 `kind`/`status`，同时保留 `files[]` + `newMemories[]` 整文件通道供全文件重排），针对新提炼或替换的记忆只输出候选事实文本 `fact` 与引用的输入会话下标 `sessionIndices`，不得自行手写 `[source: ...]`；由本地 `memctl` 的 Go 代码校验下标合法性后确定性拼装 `- <fact> [source: <sourceTag>; added: <date>]`（及可选 `until`、`kind`、`status`）、在内存中无损编辑基线文件并同事务幂等补齐 `MEMORY.md` 的 `## Index` 链接，统一执行 30 天到期删除闸门（`DELETION_DEFERRED`）、`kind: event` 防删改守卫（`EVENT_PROTECTED`）、受保护路径拦截与双向链接校验。
-- 保持确认前不改主库：本地 `--propose` / `memory_dream_propose` 校验通过后，将结果直接持久化为本地 `status: "ready"`、`runner: "local-agent"` 的标准 `DreamProposal`（绑定 `baseHead` 与 `patchHash`）。用户可在当前会话指示 Agent 执行 `memctl dream --apply`（或在本机终端运行同一命令），也可在 `memctl ui` 的「整理」视图审阅 Diff 后点击确认；「整理」视图通过 `GET /api/v1/dream` 列出已持久化提案（含 `local-agent` 的扫描会话数与新提炼条目数），该列表不依赖远端就绪状态。MCP 通道不提供 `memory_dream_apply`，见 §3.2。仅当 `ApplyDream` 提交成功且 `consumedBy` 写回完成后，本次参与整理的 `SessionDigest` 才标记为已消费。
+- 职责切分与单轨主推：GitHub Actions 远端整理（`--runner`、`--worker`、`--init-workflow`）已退役并从当前 CLI、HTTP API 与 Web UI 移除，历史文档留档于 [11. GitHub Actions Dreaming（已退役）](./11-github-actions-dreaming.md)。跨原始会话日志提炼新记忆、对照轨迹证伪修正旧条目以及基于代码锚点执行抗腐化整理，**统一以本地 `dream --prepare` / `--propose` / `--apply` 协议（含当前 Agent 会话交互与 `scripts/dream-headless.sh` 本机无头异步调度）作为唯一活跃轨道**，不上传会话语料至远端分支或 GitHub Actions。
+- 零额外平台 Secret、直接复用本机 Agent 能力：在当前活跃会话中，Agent 直接通过 CLI（`memctl dream --prepare` / `memctl dream --propose --stdin`）或 MCP 工具（`memory_dream_prepare` / `memory_dream_propose`）与本机 `memctl` 交互；在后台无头异步模式中，由用户配置 `launchd` / `systemd --user` 定时调用 `scripts/dream-headless.sh`，仅在命中积压或陈旧锚点触发条件时唤醒本机 Agent CLI 生成待审阅提案，且脚本自身绝不调用 `--apply`。
+- 本地整理路径不依赖远端：`prepare`/`propose`/`apply` 只依赖本地可读仓库与干净工作树，不要求配置或验证任何 GitHub Actions runner、API Key Secret 或远端 workflow 文件。
+- 会话数据出本机的唯一出口是当前调用的 Agent 模型上下文：`SessionDigest` 仅保存在本机 `$STATE/repos/<repoId>/cache/corpus/`，不上传 Git 分支，但 `prepare` 会把摘要返回给当前 Agent 或本机无头调起的 Agent 上下文，而后者可能由云端模型处理。这是本方案明确接受并需要用户知晓的边界，见 §3.1。
+- 本地确定性会话蒸馏与存量多会话补扫（`internal/corpus`）：`sync`（含 `sync --corpus-only` 供宿主 `PreCompact` / `session_before_compact` 钩子调用）与 `end` 在日常会话中执行 0 次模型调用的确定性提取（解析各宿主会话日志、头尾保留截断超长对话文本、提取失败或最后一步验证命令的有界输出摘要 `toolOutcomes`、正则脱敏凭据与过滤可疑提示词注入回合），将单会话上限 `16 KiB` 的结构化摘要 `SessionDigest` 缓存在 `$STATE/repos/<repoId>/cache/corpus/`；`dream --prepare`（及 `memory_dream_prepare`）启动时调用 `Backfill` 对已知宿主会话目录执行**存量历史会话补扫**（支持按 `--project` 精确匹配、按 `mtime` 增量重刷同一 `sid` 的新增回合），再按**当前项目优先**策略一次打包最多 `12` 个未消费会话、累计不超过 `96 KiB`，同时对 `relatedExistingEntries` 置顶待复核 `status: hypothesis` 与 `STALE_CODE_ANCHOR` 条目，并调用纯 Go 分词 BM25 检索器召回关联已有条目（总上限 `20` 条）供对照核验。
+- 强制真实来源绑定（Provenance Guard）、结构化 `operations[]` 与抗腐化守卫：当前 Agent 在提交整理提案时，优先使用结构化动作列表 `operations[]`（支持 `append_entry`、`replace_entry`、`delete_entry`、可选 `detailLines` / `anchors` / `verified` / `kind` / `status` 及跨文件合并字段 `targetEntryIds`，同时保留 `files[]` + `newMemories[]` 整文件通道与仅标已审阅 `reviewedSessionIndices` 通道）；Go 代码严格校验 `sessionIndices` 下标合法性（仅跨文件合并静态整合的 `replace_entry` 允许省略 `sessionIndices` 并从基线条目继承来源）、执行写时相对时间守卫 `CheckRelativeTime` 与 `Redact`/可疑指令校验，确定性拼装 `- <fact> [source: <sourceTag>; added: <date>; ...]` 并幂等补齐 `MEMORY.md` 索引链接，统一执行 30 天到期删除闸门（`DELETION_DEFERRED`）、`kind: event` 防删改守卫（`EVENT_PROTECTED`）、受保护路径拦截与双向链接校验。
+- 保持确认前不改主库：本地 `--propose` / `memory_dream_propose` 校验通过后，将结果持久化为本地 `status: "ready"`、`runner: "local-agent"` 的标准 `DreamProposal`（绑定 `baseHead` 与 `patchHash`）。用户可在终端运行 `memctl dream --apply <proposalId> --patch-hash <patchHash>`，或在 `memctl ui` 的「整理」视图审阅 Diff 后点击确认；MCP 通道不提供 `memory_dream_apply`，见 §3.2。仅当 `ApplyDream` 提交（或针对纯审阅提案校验干净基线后转 `applied`）且 `consumedBy` 写回完成后，本次涉及的 `SessionDigest` 才标记为已消费。
 
 ## 2. 系统如何工作
 
@@ -70,9 +70,9 @@ flowchart TB
 | `pi` | `memctl-pi` 通过 `ctx.sessionManager.getSessionFile()` 取得会话文件路径并传 `--transcript <path>`；宿主未提供该方法时不传路径 | `$HOME/.pi/agent/sessions/**/*.jsonl`（首行 `type: "session"` 的 `id` 与 `cwd`） | JSONL：提取用户消息、助手文本回复与 `bash`/`edit` 工具调用签名 | 已核对 |
 | `omp` | `memctl-pi` 通过 `ctx.sessionManager.getSessionFile()` 取得 OMP 转录路径并传 `--transcript <path>`；宿主未提供该方法时不传路径 | `$HOME/.omp/agent/sessions/**/*.jsonl`（目录与文件名规则与 pi 相同；转录在 `type: "session"` 记录前可能有一行 `type: "title"`） | 与 `pi` 共用解析器：按记录类型查找 `session` 元数据，提取用户消息、助手文本与工具调用签名 | 已核对（OMP 18.17.0 真机转录与 `sync --transcript` 蒸馏） |
 | `dsh` | `memctl-dsh` 在会话根下定位 `session-<sid>/` 目录并取最高版本记录传给 `--transcript <path>`；会话根依次取 `DSH_SESSIONS_DIR`、`$DSH_HOME/sessions`、`~/.dsh/sessions`，都不可用时插件不传路径 | `$HOME/.dsh/sessions/<cwd 转义目录>/session-<sid>/session.v4.jsonl.zstd`（同目录可能有 `session.v3.jsonl.zstd` 与未分片的 `session.jsonl.zstd`，取版本号最高者） | JSONL（zstd 压缩）：首行 `type: "session"` 的 `id` 与 `cwd`；对话从 `user/message`（`data.content[].text`）、`assistant/message`（`data.message.content[]` 中 `type: "text"`）、`tool/call`（`data.name` 与 `data.arguments`）与 `tool/result`（`data.message.isError`）提取；`type: "reasoning"` 内容块丢弃 | 已核对，**zstd 压缩** |
-| `antigravity` | Hook stdin `"transcript_path"`，缺失时按 `sid` 定位（Hook payload 携带有效非配置目录 `cwd` 时经 `ResolveProjectRoot` 归一化后优先覆盖） | `$HOME/.gemini/antigravity/brain/<sid>/.system_generated/logs/transcript.jsonl` 与 `$HOME/.gemini/antigravity-cli/brain/<sid>/.system_generated/logs/transcript.jsonl`（目录名为 `sid`，`LocateSession` 与 `Backfill` 同时扫描两处） | JSONL：`type="USER_INPUT"` 且 `source="USER_EXPLICIT"` 的记录取 `<USER_REQUEST>` 正文（剥离同记录内的 `<ADDITIONAL_METADATA>`、`<USER_SETTINGS_CHANGE>`）；`type="PLANNER_RESPONSE"` 取 `content` 文本与 `tool_calls[].args` 的命令/路径签名，丢弃同层 `thinking`；其余记录类型（`CONVERSATION_HISTORY`、`CHECKPOINT`、`RUN_COMMAND` 等）是工具输出或系统块，不进入摘要。工作目录从 `run_command` 的 `args.Cwd` 或 `<user_information>` 的 `Command Working Directory:` 提取，并忽略 `~/.gemini/config` 等宿主配置目录 | 已核对（IDE 与 CLI transcript 事件类型与字段层级） |
-| `codebuddy` | Hook stdin 的 `"transcript_path"`（headless 会话已验证 `SessionStart`/`Stop` 采集） | `$HOME/.codebuddy/projects/*/*.jsonl`（项目目录名是 `cwd` 的路径转义，只把分隔符替换为 `-`；文件名即 `sid`） | JSONL：每行带 `sessionId`、`cwd` 与毫秒时间戳；`type="message"` 的 `input_text`/`output_text` 取对话，`function_call` 取工具名与 `arguments` 中的命令或路径；`reasoning`、`function_call_result.output` 与宿主回显（`providerData.skipRun`、`<local-command-*>`、`<command-name>`、`<command-args>`、`<task-notification>`）丢弃；`type="summary"` 标记上下文已压缩 | 已核对（本机 CodeBuddy 日志与真实 Hook 会话） |
-| `workbuddy` | Hook stdin 的 `"transcript_path"`（headless sidecar 已验证 `SessionStart`/`Stop` 采集） | `$HOME/.workbuddy/projects/*/*.jsonl`（目录转义与 `codebuddy` 相同） | 与 `codebuddy` 共用格式；新会话首行可能是 `type="session-meta"`，只提供 `sessionId`、不含 `cwd`，不作为对话内容 | 已核对（本机 WorkBuddy 日志与 sidecar 会话） |
+| `antigravity` | Hook stdin `"transcript_path"`，缺失时按 `sid` 定位（Hook payload 携带有效非配置目录 `cwd` 时经 `ResolveProjectRoot` 归一化后优先覆盖） | `$HOME/.gemini/antigravity/brain/<sid>/.system_generated/logs/transcript.jsonl` 与 `$HOME/.gemini/antigravity-cli/brain/<sid>/.system_generated/logs/transcript.jsonl`（目录名为 `sid`，`LocateSession` 与 `Backfill` 同时扫描两处） | JSONL：`type="USER_INPUT"` 且 `source="USER_EXPLICIT"` 的记录取 `<USER_REQUEST>` 正文（剥离同记录内的 `<ADDITIONAL_METADATA>`、`<USER_SETTINGS_CHANGE>`）；`type="PLANNER_RESPONSE"` 取 `content` 文本与 `tool_calls[].args` 的命令/路径签名并经 `recordOutcome` 抽取验证或失败工具摘要 `toolOutcomes`，丢弃同层 `thinking`；其余记录类型（`CONVERSATION_HISTORY`、`CHECKPOINT`、`RUN_COMMAND` 等）是工具输出或系统块，不进入摘要。工作目录从 `run_command` 的 `args.Cwd` 或 `<user_information>` 的 `Command Working Directory:` 提取，并忽略 `~/.gemini/config` 等宿主配置目录 | 已核对（IDE 与 CLI transcript 事件类型与字段层级） |
+| `codebuddy` | Hook stdin 的 `"transcript_path"`（headless 会话已验证 `SessionStart`/`Stop` 采集） | `$HOME/.codebuddy/projects/*/*.jsonl`（项目目录名是 `cwd` 的路径转义，只把分隔符替换为 `-`；文件名即 `sid`） | JSONL：每行带 `sessionId`、`cwd` 与毫秒时间戳；`type="message"` 的 `input_text`/`output_text` 取对话，`function_call` 取工具名与 `arguments` 中的命令或路径，`function_call_output` 通过 `recordOutcome` 提取失败输出或末尾验证命令摘要写入 `toolOutcomes`；`reasoning`、其余普通输出与宿主回显（`providerData.skipRun`、`<local-command-*>`、`<command-name>`、`<command-args>`、`<task-notification>`）丢弃；`type="summary"` 标记上下文已压缩 | 已核对（本机 CodeBuddy 日志与真实 Hook 会话） |
+| `workbuddy` | Hook stdin 的 `"transcript_path"`（headless sidecar 已验证 `SessionStart`/`Stop` 采集） | `$HOME/.workbuddy/projects/*/*.jsonl`（目录转义与 `codebuddy` 相同） | 与 `codebuddy` 共用解析与 `recordOutcome` 工具摘要逻辑；新会话首行可能是 `type="session-meta"`，只提供 `sessionId`、不含 `cwd`，不作为对话内容 | 已核对（本机 WorkBuddy 日志与 sidecar 会话） |
 | `opencode` | `--transcript <path>` 或按 `sid` 读取 | 无 `.jsonl` 会话日志；状态在 `$HOME/.local/share/opencode/opencode.db`（SQLite） | 不解析：读取 SQLite 会引入新依赖与写入风险，本阶段只接受显式 `--transcript` | 未支持，静默跳过 |
 | `commandcode`、`grok` | Hook stdin `"transcript_path"` 或 `--transcript <path>` | 不扫描：`$HOME/.commandcode/projects`、`$HOME/.grok/projects` 等目录存在，但字段结构未核对 | 不解析：`H-2b` 只实现「探测失败静默跳过」，不打开这些目录，也不猜测字段 | 未核对格式，静默跳过 |
 | `delta` | 无 Hook；`DELTA_CURRENT_THREAD_ID` 只能提供会话 ID，不提供日志路径 | 不扫描：`delta thread list`/`thread show` 不暴露工作目录，`thread search --edited-path` 的路径是仓库根相对、不含仓库标识，无法先按项目收窄 | 采集入口为 `delta thread watch <id> --json`（结构化 JSONL，`agent_message` 与 `agent_thought` 分属不同事件），项目归属由进程 cwd 经 `ResolveProjectRoot` 归一化到项目根；只采当前线程，且只在 `dream --prepare` 触发，详见 [15. Delta 会话蒸馏适配](./15-delta-corpus-adaptation.md#4-采集器契约) | 已核对（Delta 0.23.0 真机采集当前线程） |
@@ -95,7 +95,7 @@ flowchart TB
 3. **有界读取**：单文件解码产出上限 `MaxBackfillFileBytes = 8 MiB`；明文 JSONL 超过上限时，[`openSessionStream`](../internal/corpus/source.go) 先通过 `readFirstLine`（上限 `MaxFirstLineBytes = 64 KiB`）预先读取文件首行，只要首行在截尾窗口起点之前结束，就将首行拼接在尾部流之前（确保位于首行的 Codex `session_meta` 等会话级元数据与 `cwd` 在超 `8 MiB` 会话补扫时不丢失），zstd 流则从头部顺序解码并在达到上限时停止，两者都标记 `truncated: true`。累计解析文件数上限 `MaxBackfillFilesPerRun = 50`。这个配额统计的是**蒸馏成摘要**的日志数；`codex` 与 `antigravity` 判定项目时只做有界元数据嗅探，受时间预算约束而不占用该配额，否则按日期分区的 `codex` 存储会用 300 余条其他项目日志耗尽上限，一个会话也补不进来。
 4. **时间预算**：单次补扫的墙钟预算 `BackfillBudget = 5 s`。超预算时停止解析并保留已完成的摘要，不视为失败。
 
-补扫只处理文件 `mtime` 在 `CorpusStateTTL` 之内的日志；候选按 `mtime` 倒序，所以时间序上第一个过期项就结束整轮，不再扫描更早的归档。`SessionDigest.updatedAt` 仍是缓存单元的 TTL 依据，两者不混用：`mtime` 决定补扫要不要读这份日志，`updatedAt` 决定已入池的摘要是否过期。已入池的会话按 `(agent, sid)` 跳过：已消费摘要不会被覆盖，重复补扫也不产生新记录。
+补扫只处理文件 `mtime` 在 `CorpusStateTTL` 之内的日志；候选按 `mtime` 倒序，所以时间序上第一个过期项就结束整轮，不再扫描更早的归档。`SessionDigest.updatedAt` 仍是缓存单元的 TTL 依据，两者不混用：`mtime` 决定补扫要不要读这份日志，`updatedAt` 决定已入池的摘要是否过期。当已有缓存对应源文件出现更新的 `mtime` 时，补扫会重扫该文件并按既有增量/消费水位规则（保留 `consumedBy`/`consumedTurns`）合并刷新新回合；仅当文件未变化且已入池时按 `(agent, sid)` 跳过，已消费摘要不会被覆写，重复扫描也不产生冗余记录。此外，当宿主（Claude Code、Codex、CodeBuddy、WorkBuddy、Pi/OMP）触发上下文压缩钩子（`PreCompact` / `session_before_compact`）时，适配器会调用 `memctl sync --corpus-only` 将当前尚未被裁剪的历史回合提前写入本地语料缓存；若 `sync --corpus-only` 再次捕获同一会话，内部经 `mergeExistingDigest` 合并既有与新增回合，防止压缩后丢失早期纠错证据。
 
 按文件数截断与按墙钟预算截断是两种停止条件，结果不同：达到 `MaxBackfillFilesPerRun` 时返回结果的 `TimedOut` 为 `false`，达到 `BackfillBudget` 时为 `true`。两者都不返回错误，调用方据 `TimedOut` 区分「还有更多候选」与「本轮只做了一部分」。被预算切断的日志**不写入缓存**，否则一份不完整的摘要会被下一轮当作已入池而永久跳过。
 
@@ -144,7 +144,7 @@ flowchart TB
 | `MaxTurnsPerSession` | `20`；解析阶段保留回合的上限，超出时优先保留含用户纠正信号（如「不要」「改为」「记住」「不对」「以后」等及对应英文词）的回合与最近回合 |
 | `MaxTurnTextBytes` | 单回合 `user` 或 `assistant` 文本上限 `1024` 字节；超限时由 `truncateTurnText` 按 UTF-8 字符边界执行头尾保留截断：保留前 `384 B` + `" ... [truncated] ... "`（`21 B`）+ 尾部最多 `619 B`（总长 $\le 1024$ 字节），确保回合末尾的排障根因、验证结论与最终决策被保留 |
 | `MaxToolsPerTurn` | 单回合最多 `5` 条工具签名，每条上限 `160` 字节（超出按 UTF-8 字符边界截断并标记 `…`）；记录工具名、首行命令或根相对路径及退出码 |
-| `MaxToolOutcomesPerTurn` / `MaxToolOutcomeBytes` | `Turn.toolOutcomes`（可选）：单回合最多保留最新 `4` 条工具结果摘要，每条上限 `256` 字节，格式为 `<工具签名> -> failed\|ok: <关键行>`（最多提取 `3` 行含错误标记的末尾行或输出尾部）；当工具执行失败（`claude-code` 的 `tool_result.is_error`、`codex` 的 `function_call_output`/`custom_tool_call_output` 非零 `exit_code`、`pi`/`omp` 的 `toolResult.isError`、`dsh` 的 `tool/result isError`、`delta` 的 `tool_call status=failed\|error`）或属于回合内最后一条验证命令（`go test`/`go vet`/`go build`/`gofmt -l`/`make test`/`make check`/`make lint`/`npm test`/`pnpm test`/`yarn test`/`vitest`/`jest`/`pytest`/`cargo test`/`tsc`/`eslint`/`ruff`/`mypy` 等）时保留，经 `Clean` + `Redact` 脱敏并在截断前后双向执行可疑指令检查（命中则整条丢弃） |
+| `MaxToolOutcomesPerTurn` / `MaxToolOutcomeBytes` | `Turn.toolOutcomes`（可选）：单回合最多保留最新 `4` 条工具结果摘要，每条上限 `256` 字节，格式为 `<工具签名> -> failed\|ok: <关键行>`（最多提取 `3` 行含错误标记的末尾行或输出尾部）；当工具执行失败（`claude-code` 的 `tool_result.is_error`、`codex` 的 `function_call_output`/`custom_tool_call_output` 非零 `exit_code`、`pi`/`omp` 的 `toolResult.isError`、`dsh` 的 `tool/result isError`、`antigravity` 工具错误状态、`codebuddy`/`workbuddy` 的 `function_call_output` 错误标记、`delta` 的 `tool_call status=failed\|error`）或属于回合内最后一条验证命令（`go test`/`go vet`/`go build`/`gofmt -l`/`make test`/`make check`/`make lint`/`npm test`/`pnpm test`/`yarn test`/`vitest`/`jest`/`pytest`/`cargo test`/`tsc`/`eslint`/`ruff`/`mypy` 等）时保留，经 `Clean` + `Redact` 脱敏并在截断前后双向执行可疑指令检查（命中则整条丢弃） |
 | `MaxSessionDigestBytes` | 单个 `SessionDigest` 序列化后上限 `16 KiB`；超限时先从最早的非纠正回合开始裁剪，若仅剩纠正回合仍超限，则按时间从早到晚依次清空各回合的 `toolOutcomes`；`MaxTurnsPerSession` 是解析上限，`16 KiB` 是产出上限，两者同时生效 |
 | `MaxCorpusSessions` / `MaxCorpusBytes` | 单次 `prepare` 最多 `12` 个会话、累计 `96 KiB`；先到者截断。被截断的会话计入 `remainingUnconsumed` |
 | `CorpusStateTTL` | `14` 天，从 `updatedAt` 起算；每次采集与 `dream --prepare` 启动时自动清理过期文件 |
@@ -191,21 +191,22 @@ Skill 只描述流程与判定规则，不复述参数表：检索与阅读时�
 - 目标文件所在的父目录必须已存在。`memctl` 不在持锁期间创建目录结构（见 [架构与模块](./01-architecture-and-modules.md#32-文件边界)）。该约束由 `propose` 在生成提案前校验：`files[]` 中任一目标文件的父目录不在基线里时返回 `NOT_FOUND` 并列出缺失目录，提案不落盘；`apply` 仍在事务内重复校验同一约束。
 - MCP 不提供 `memory_dream_apply`。提案生成后由 Skill 展示摘要与 Diff，应用只能来自用户的 CLI 或 UI 操作。
 
-#### 步骤 1：准备整理上下文（`memctl dream --prepare [--project KEY] [--max-bytes N] --json` / MCP `memory_dream_prepare`）
+#### 步骤 1：准备整理上下文（`memctl dream --prepare [--project KEY] [--max-bytes N] [--include-all-files] --json` / MCP `memory_dream_prepare`）
 
-1. **刷新当前会话与存量多会话补扫**：若当前调用带有稳定 `agent` 与 `sid`（CLI 由 `--sid` 或宿主环境变量提供；MCP `memory_dream_prepare` 在服务器未固定配置 `--sid` 且环境无会话 ID 时，额外接受可选 `sid` 参数，长度与字符校验规则与 `memory_write` 一致），先增量刷新当前会话摘要；随后对本机已知宿主的会话目录执行存量补扫（§2.2.2），将最近 14 天内尚未入池的多个历史会话蒸馏写入 `cache/corpus/`。
-2. **锁定基线与静态扫描**：确认工作树干净、无未完成事务或冲突，记录 `baseHead` 与 `baseRevision`；运行与 `doctor` 相同的静态扫描（识别膨胀索引 `ENTRY_BLOAT`、单主题膨胀 `TOPIC_BLOAT`、跨条目近似重复 `NEAR_DUPLICATE`、待复核假设 `UNCONFIRMED_HYPOTHESIS`、孤立文件、断链、重复候选，以及区分「仍在 30 天隐藏期」与「隐藏期已满可删除」的到期 `until` 条目）。
+1. **刷新当前会话与存量多会话补扫**：若当前调用带有稳定 `agent` 与 `sid`（CLI 由 `--sid` 或宿主环境变量提供；MCP `memory_dream_prepare` 在服务器未固定配置 `--sid` 且环境无会话 ID 时，额外接受可选 `sid` 参数，长度与字符校验规则与 `memory_write` 一致），先增量刷新当前会话摘要；随后对本机已知宿主的会话目录执行存量补扫（§2.2.2，传入项目筛选或归一化后的当前项目路径，并在源文件 `mtime` 更新时增量刷新新回合），将最近 14 天内尚未入池或有新增回合的历史会话蒸馏写入 `cache/corpus/`。
+2. **锁定基线与静态/抗腐化扫描**：确认工作树干净、无未完成事务或冲突，记录 `baseHead` 与 `baseRevision`；运行与 `doctor` 相同的静态与抗腐化扫描（识别膨胀索引 `ENTRY_BLOAT`、单主题膨胀 `TOPIC_BLOAT`、跨条目近似重复 `NEAR_DUPLICATE`、待复核假设 `UNCONFIRMED_HYPOTHESIS`、过期 21 天未复核假设 `STALE_HYPOTHESIS`、高重叠冲突候选 `CONTRADICTION_CANDIDATE`、基于本机工作区代码的失效锚点 `STALE_CODE_ANCHOR`、孤立文件、断链、重复候选，以及区分「仍在 30 天隐藏期」与「隐藏期已满可删除」的到期 `until` 条目）。当传入 `--project` 或从当前工作目录解析出活跃项目工作区时，同步按工作区检查记忆条目 `anchors` 中的文件、符号与最近修改提交。
 
-   该步骤使用**本地基线固定路径**，不调用远端整理的就绪检查：它只要求仓库可读、工作树干净、无未完成事务或冲突，**不要求已确认私有的 GitHub 远端，也不要求 `.github/workflows/memctl-dream.yml` 存在**。`--runner` 远端整理路径的前置条件保持不变。
-3. **当前项目优先的多会话筛选与分批**：
-   - 扫描 `$STATE/repos/<repoId>/cache/corpus/`，筛选 `consumedBy == ""` 且 `turns` 非空的全部未消费 `SessionDigest`。
+   该步骤全程使用**本地基线路径**，只要求仓库可读、工作树干净、无未完成事务或冲突，不依赖任何远端平台状态或工作流文件。
+3. **当前项目优先的多会话筛选与文件裁剪**：
+   - 扫描 `$STATE/repos/<repoId>/cache/corpus/`，筛选 `consumedBy == ""` 且 `turns` 非空（或已消费但 `turns` 新增超过 `consumedTurns`）的未消费 `SessionDigest`。
    - **项目过滤与优先级**：
      - 过滤键是 `cwdKey`。`--project`（或 MCP 参数 `project`）接受 `cwdBase` 名称或完整 `cwdKey`；传入名称时只在该名称唯一对应一个 `cwdKey` 时生效，存在同名歧义则返回 `INVALID_ARGUMENT` 并列出候选 `cwdKey`。
      - 未显式指定 `project` 时，默认以当前工作目录的 `cwdKey` 作为优先项目：先排与当前 `cwdKey` 匹配的会话（按 `updatedAt` 倒序），有剩余配额时再排其他项目的未消费会话（按 `updatedAt` 倒序）。
+   - **按项目裁剪 `files[]`（`--include-all-files`）**：默认情况下，`files[]` 仅对 `MEMORY.md`、通用偏好文件（非 `notes/*.md` 或不带特定项目前缀的主题文件）与当前项目相关文件（路径匹配 `notes/<project>.md`、`notes/<project>-*.md` 或内容含匹配项目的 `anchors:`/`project:` 提示）返回完整 `content`；无关项目的主题文件只返回 `Omitted: true` 的目录摘要（`title`、`headings`、`lineCount`），从而降低多项目大库场景下的上下文噪音。传入 `--include-all-files`（或 MCP `includeAllFiles: true`）可按需展开全部托管文件正文。
    - 单次最多取 `MaxCorpusSessions = 12` 个会话（累计上限 `MaxCorpusBytes = 96 KiB`，默认值可由 `--max-bytes` 在本机上限内调整），按顺序赋予整数下标 `sessionIndex: 0..N-1`；超出本次配额的其余未消费会话计入返回字段 `remainingUnconsumed`，供用户在当前提案 `apply` 后继续发起下一批整理。
    - 字节预算只用于分批，不能产生空批次：单份摘要不超过 `MaxSessionDigestBytes = 16 KiB`，低于 `MaxCorpusBytes`，因此预算耗尽只影响后续会话，第一份摘要总会进入本批。
    - `prepare` 为本次返回内容计算哈希标识 `bundleId`（`pb-<16hex>`），把本次会话列表与每份摘要的内容哈希写入 `$STATE/repos/<repoId>/cache/dream/prepare-<bundleId>.json`（清理时保留最近 5 份 `prepare-*.json`），同时更新 `cache/dream/prepare.json` 作为未传 `bundleId` 时的向后兼容默认快照。`propose` 按该快照解析下标（传入 `bundleId` 时精确加载对应快照并校验 `bundleId`、`baseHead` 与 `baseRevision`），不从当前目录重新推导列表：下标只有在与 Agent 看到的那份列表一一对应时才有意义，重新推导会在选择顺序变化时把引用指到别的会话上。快照只含会话元数据与摘要修订，不含记忆全文，位于可重建缓存下。
-   - **召回待核验关联旧条目（`relatedExistingEntries`）**：`prepare` 首先将基线中未到期的 `status: hypothesis` 条目优先置顶放入 `relatedExistingEntries`（不受 `sessions` 是否为空或 BM25 得分限制），并在 `rules.tasks` 追加第 4 项 `Confirm hypotheses (UNCONFIRMED_HYPOTHESIS)` 复核指引；当本批 `sessions` 非空且配额未满 `MaxRelatedExistingEntries = 20` 条时，继续提取本批会话的项目名 `cwdBase`（查询权重 `3.0`，且归属 `notes/<cwdBase>.md`、`notes/<cwdBase>-*.md` 或带 `project: <cwdBase>` 元数据的条目额外加 `2.0` 分）以及 `user`、`assistant`、`toolOutcomes` 中的前 `24` 个信息量高频词项（长度 $\ge 3$ 的非停用词/非纯数字 ASCII 词与 CJK 二元组），调用 `internal/vault/search.go` 的多字段 BM25 评分器，从其余未过期的业务记忆条目（排除 `MEMORY.md` 的 `## Index` 导航行）中补充召回至最多 `20` 条，附带基线 `id`（`targetEntryId`）、`filePath`、`lineNumber`、`heading`、`factText`、`rawLine`（`targetRawLine`）、`addedDate`、`untilDate`、`kind` 与 `status`，供当前 Agent 对照会话轨迹与 `toolOutcomes` 核验纠错。
+   - **召回待核验关联旧条目（`relatedExistingEntries`）**：`prepare` 按优先级将基线中两类待处理条目置顶放入 `relatedExistingEntries`：① 未到期 `status: hypothesis` 条目（附带 `Confirm hypotheses (UNCONFIRMED_HYPOTHESIS)` 指引）；② 存在失效代码引用的条目（附带 `staleAnchors` 详情及 `Review stale code anchors (STALE_CODE_ANCHOR)` 指引）。当配额未满 `MaxRelatedExistingEntries = 20` 条且本批 `sessions` 非空时，继续提取本批会话的项目名 `cwdBase`（查询权重 `3.0`，且归属 `notes/<cwdBase>.md`、`notes/<cwdBase>-*.md` 或带 `project: <cwdBase>` 元数据的条目额外加 `2.0` 分）以及 `user`、`assistant`、`toolOutcomes` 中的前 `24` 个信息量高频词项（长度 $\ge 3$ 的非停用词/非纯数字 ASCII 词与 CJK 二元组），调用 `internal/vault/search.go` 的多字段 BM25 评分器，从其余未过期的业务记忆条目（排除 `MEMORY.md` 的 `## Index` 导航行）中补充召回至最多 `20` 条，附带基线 `id`（`targetEntryId`）、`filePath`、`lineNumber`、`heading`、`factText`、`rawLine`（`targetRawLine`）、`addedDate`、`untilDate`、`kind`、`status`、`anchors` 与 `staleAnchors`，供当前 Agent 对照会话轨迹、代码锚点与 `toolOutcomes` 核验纠错。
 4. **返回 `DreamPrepareBundle`**：
 
 ```json
@@ -290,15 +291,17 @@ Skill 只描述流程与判定规则，不复述参数表：检索与阅读时�
    - 用户明确发出的全局规则、显式纠正或已验证的排障根因：允许从单个会话（`len(sessionIndices) >= 1`）提炼或修正。
    - 隐式行为偏好（用户未说「记住/以后都这样」，仅在交互中表现出某种倾向）：必须在至少 `2` 个不同会话（`len(sessionIndices) >= 2`，且 `sessionIndices` 必须指向不同 `sessionId`）中重复出现一致信号才允许提炼；只出现 1 次的隐式倾向必须忽略。
    - 禁止提炼：单次具体编码任务的待办状态、可由 `git log` 或代码搜索直接得出的普通函数名/行号、临时报错日志、与已有文件条目语义重复的事实。
-3. **两种互斥写入通道（首选结构化 `operations[]`，保留 `files[]` 整文件重构）**：
-   每次 `propose` 调用只能在以下两种通道中**二选一**（同时传入 `operations[]` 与 `files[]`/`newMemories[]`，或三者皆空，均返回 `INVALID_ARGUMENT`）：
+3. **三种互斥输入形态（首选结构化 `operations[]`，保留 `files[]` 整文件重构与纯审阅确认 `reviewedSessionIndices`）**：
+   每次 `propose` 调用只能按以下三种形态之一提交（混用 `operations[]` 与 `files[]`/`newMemories[]`、将纯审阅字段 `reviewedSessionIndices` 与编辑字段混用，或全部为空，均返回 `INVALID_ARGUMENT`）：
 
    - **首选通道：结构化动作列表 `operations[]`（上限 `MaxProposeOperations = 30` 条，超限返回 `LIMIT_EXCEEDED`）**：
-     - `append_entry`：必填 `path`、`fact`、`sessionIndices`，可选 `heading`、`until`、`kind`（`state|event|procedural`）、`status`（`verified|hypothesis`）、`indexSummary`。由 Go 代码校验父目录存在后拼装 `- <fact> [source: ...; added: ...]`（含可选 `; until: ...`、`; kind: ...`、`; status: ...`），插入匹配的 `heading` 小节末尾（小节不存在则在文件末尾新建；目标文件不存在时自动生成以 `heading` 或文件名为一级标题的新文件）；当 `path != "MEMORY.md"` 且 `MEMORY.md` 尚未包含指向该文件的 `[[...]]` 链接时，在内存中同事务于 `MEMORY.md` 的 `## Index` 末尾幂等追加 `- [[<target>]]`（传入 `indexSummary` 时追加 ` — <indexSummary>`）。
-     - `replace_entry`：必填 `path`、`fact`、`sessionIndices` 以及 `targetEntryId` 或 `targetRawLine` 之一（对应 `relatedExistingEntries` 的 `id` 或 `rawLine`），可选 `until`、`kind`、`status`（省略 `kind`/`status` 时沿用目标条目原有的 `kind`/`status`，可用于将 `status: hypothesis` 升级为 `status: verified`）。在基线文件中精确定位唯一一条目标记录（文件或条目不存在返回 `NOT_FOUND`，`targetRawLine` 匹配多条或与 `targetEntryId` 指向不同条目返回 `INVALID_ARGUMENT`，目标条目为 `kind: event` 时返回 `EVENT_PROTECTED`），用新拼装的顶层条目行原位替换该行并保留紧随其后的 `DetailLines` 子块，其余字节保持不变。
-     - `delete_entry`：必填 `path` 以及 `targetEntryId` 或 `targetRawLine` 之一，可选 `reason` 与 `sessionIndices`（提供 `sessionIndices` 时在 `apply` 后将对应会话标为已消费）。从基线文件中整块移除目标顶层行及其紧随的 `DetailLines` 子块（目标条目为 `kind: event` 时返回 `EVENT_PROTECTED`）。同一提案内两条操作指向同一文件同一行时返回 `INVALID_ARGUMENT`。
+     - `append_entry`：必填 `path`、`fact`、`sessionIndices`，可选 `heading`、`detailLines`、`until`、`kind`（`state|event|procedural`）、`status`（`verified|hypothesis`）、`anchors`（代码路径/符号列表）、`indexSummary`。由 Go 代码校验父目录存在并执行相对时间守卫 `CheckRelativeTime` 后拼装 `- <fact> [source: ...; added: ...]`（含可选 `; until: ...`、`; kind: ...`、`; status: ...`；传入 `anchors` 时在 `added` 旁自动生成 `anchors: <path#sym@commit>` 锚点元数据并在条目末尾按行缩进写出 `detailLines`），插入匹配的 `heading` 小节末尾（小节不存在则在文件末尾新建；目标文件不存在时自动生成以 `heading` 或文件名为一级标题的新文件）；当 `path != "MEMORY.md"` 且 `MEMORY.md` 尚未包含指向该文件的 `[[...]]` 链接时，在内存中同事务于 `MEMORY.md` 的 `## Index` 末尾幂等追加 `- [[<target>]]`（传入 `indexSummary` 时追加 ` — <indexSummary>`）。
+     - `replace_entry`：必填 `path`、`fact` 以及 `targetEntryId`、`targetEntryIds` 或 `targetRawLine` 之一（对应 `relatedExistingEntries` 的 `id` 或 `rawLine`），可选 `sessionIndices`、`heading`、`detailLines`、`until`、`kind`、`status`、`anchors`、`verified`（省略 `kind`/`status` 时沿用主目标条目原有值；传入 `verified: true` 时自动按当前仓库/会话刷新条目验证时间 `EffectiveRecencyDate` 与 `anchors`）。在基线文件中精确定位目标条目：当通过 `targetEntryIds` 指定跨文件多个条目做静态合并整合时，允许 `sessionIndices` 为空（从所有被合并条目的 `source` 与 `added` 日期继承，并在 `path` 中替换主目标或追加整合后条目、移除其余目标条目）；当提供 `detailLines` 时（非 `nil` 空数组清空原块、非空数组整体替换），按需更新条目附带的子块细节；目标条目为 `kind: event` 时返回 `EVENT_PROTECTED`。
+     - `delete_entry`：必填 `path` 以及 `targetEntryId` 或 `targetRawLine` 之一，可选 `reason` 与 `sessionIndices`（提供 `sessionIndices` 时在 `apply` 后将对应会话标为已消费）。从基线文件中整块移除目标顶层行及其紧随的 `DetailLines` 子块（目标条目为 `kind: event` 时返回 `EVENT_PROTECTED`）。同一提案内两条操作指向同一文件同一位置时返回 `INVALID_ARGUMENT`。
+   - **纯审阅确认通道：`reviewedSessionIndices`（无任何记忆文件增删改时使用）**：
+     - 当本批会话经核验确实不包含值得入库的新持久事实，也不需要修正旧记忆时，Agent 可提交仅含 `bundleId`、`baseHead`、`baseRevision` 与非空 `reviewedSessionIndices` 的提案；校验通过后持久化为 `changes: []` 的标准 `ready` 提案。后续用户运行 `--apply` 或在 UI 点击应用时，仅校验工作树干净且 `baseRevision` 未漂移即标为 `applied`（不产生空 Git 提交），并将对应会话摘要标为已消费，避免无效积压反复重提。
    - **兼容通道：整文件 `files[]` + `newMemories[]`（仅用于跨文件重排或大段结构调整）**：
-     - 提案的最终文件内容由 `files[]` 给出，`newMemories[]` 是**来源绑定声明**。每条 `newMemories[].fact` 拼装出的条目行必须**逐字出现在** `files[]` 中 `targetPath` 的目标内容里；同时 `verifyAssembled` 对 `files[]` 相对基线快照新增的业务记忆 bullet 行执行差集守卫，夹带未申报业务事实行、伪造 `[source: ...]` 行、未脱敏凭据或可疑指令立即返回 `INVALID_ARGUMENT`。
+     - 提案的最终文件内容由 `files[]` 给出，`newMemories[]` 是**来源绑定声明**。每条 `newMemories[].fact` 拼装出的条目行必须**逐字出现在** `files[]` 中 `targetPath` 的目标内容里；同时 `verifyAssembled` 对 `files[]` 相对基线快照新增的业务记忆 bullet 行执行差集守卫，夹带未申报业务事实行、伪造 `[source: ...]` 行、未脱敏凭据、未锚定相对时间表述或可疑指令立即返回 `INVALID_ARGUMENT`。
 4. **结构化输入（`DreamProposeInput`）示例**：
 
    首选 `operations[]` 写法（无需手抄 `[source: ...; added: ...]` 或整份文件内容）：
@@ -371,20 +374,20 @@ Skill 只描述流程与判定规则，不复述参数表：检索与阅读时�
 
 `memctl` 收到 `DreamProposeInput` 后，在本地内存中基于 `baseHead` 快照依次执行确定性守卫（任一校验失败立即返回结构化错误原因与修正提示，供当前 Agent 在同一轮修正重试，不写盘）：
 
-1. **下标与来源真实性校验（Provenance Guard）**：
-   - `operations` 最多 `MaxProposeOperations = 30` 条，`newMemories` 最多 `MaxExtractedCandidates = 30` 条（超出返回 `LIMIT_EXCEEDED`）；`append_entry`、`replace_entry` 与 `newMemories` 的 `sessionIndices` 必须非空，且每个整数 $i$ 必须满足 $0 \le i < \text{len(sessions)}$（对应 `prepare` 快照中的未消费会话列表），越界或为空立即返回 `INVALID_ARGUMENT`。
-   - `fact` 必须为单行非空文本（不含换行符），不得包含模型自行拼写的 `[source:`、`[added:` 尾注或到期占位符；若命中可疑指令，或包含 `Clean`/`Redact` 会改写的注入块与未脱敏凭据，直接拒绝并返回 `INVALID_ARGUMENT`（在 `operations[]` 中不静默替模型删改 `fact`）；若提供 `until`（或 `kind == "time_limited"`），`until` 必须是合法的 `YYYY-MM-DD` 且不早于所引用会话的最新 `date`；`indexSummary` 同样必须为单行纯文本，且不得含 `[`、凭据或可疑指令。
-   - 若 `normalizeFact(fact)` 与当前记忆库已有条目的归一化文本完全相同（或在同一批 `operations[]` 中重复），自动跳过该条新增并记入 `warnings`；若跳过后整个提案未产生任何文件变更，返回 `INVALID_ARGUMENT`。
+1. **下标、来源真实性与写时相对时间守卫（Provenance & Time Guard）**：
+   - `operations` 最多 `MaxProposeOperations = 30` 条，`newMemories` 最多 `MaxExtractedCandidates = 30` 条（超出返回 `LIMIT_EXCEEDED`）；`append_entry`、`newMemories` 以及非合并型 `replace_entry` 的 `sessionIndices` 必须非空（仅当 `replace_entry` 通过 `targetEntryIds` 合并已有条目时允许省略 `sessionIndices` 并从原条目继承来源与日期），`reviewedSessionIndices` 仅能用于无编辑操作的纯审阅提案；每个整数下标 $i$ 必须满足 $0 \le i < \text{len(sessions)}$（对应 `prepare` 快照中的未消费会话列表），越界或非法组合立即返回 `INVALID_ARGUMENT`。
+   - `fact` 必须为单行非空文本（不含换行符），不得包含模型自行拼写的 `[source:`、`[added:` 尾注或到期占位符；若命中可疑指令、包含 `Clean`/`Redact` 会改写的注入块或未脱敏凭据，或包含未带 `YYYY-MM-DD`/`vX.Y`/`until` 的裸相对时间表述（`CheckRelativeTime` 拦截「昨天」「今天」「最近」「上周」「yesterday」「recently」等），直接拒绝并返回 `INVALID_ARGUMENT`（在 `operations[]` 中不静默替模型删改 `fact`）；若提供 `until`（或 `kind == "time_limited"`），`until` 必须是合法的 `YYYY-MM-DD` 且不早于所引用会话的最新 `date`；`detailLines` 与 `indexSummary` 同样不得含凭据、可疑指令或破坏条目结构的内容。
+   - 若 `normalizeFact(fact)` 与当前记忆库已有条目的归一化文本完全相同（或在同一批 `operations[]` 中重复），自动跳过该条新增并记入 `warnings`；若跳过后整个提案未产生任何文件变更（且非纯审阅提案），返回 `INVALID_ARGUMENT`。
 2. **Go 代码确定性拼装与目标树构建**：
-   - 按 `sessionIndices` 首次出现的顺序去重，提取对应的真实 `sessions[i].sourceTag`，取所引用会话中最新的 `date` 作为 `added` 日期，由 Go 代码生成标准条目行：`- <fact> [source: <tag1>; source: <tag2>; added: <latestDate>]`（含 `until` 时追加 `; until: <YYYY-MM-DD>`）。
-   - 若使用 `operations[]` 通道，Go 代码先在基线行号上执行 `replace_entry` 与 `delete_entry`（两者互不偏移行号），再按 `WithAppendedLineInSection` 执行 `append_entry` 并在 `MEMORY.md` 的 `## Index` 末尾幂等补齐缺失的 `- [[<target>]]` 索引行；若使用 `files[]` 通道，则按 §2.3 步骤 2 第 3 条将拼装行与 `files[]` 逐字比对并执行新增行差集守卫（`verifyAssembled` 对两个通道产出的目标树统一生效）。
+   - 按 `sessionIndices` 首次出现的顺序去重，提取对应的真实 `sessions[i].sourceTag`，取所引用会话中最新的 `date` 作为 `added` 日期（若为 `replace_entry` 仅合并 `targetEntryIds` 且未传 `sessionIndices`，则合并继承所有基线目标的来源标识与日期），并按需附带 `anchors`（解析相对工作区路径、可选符号与当前 commit）或 `verified` 刷新时间，由 Go 代码生成标准条目行：`- <fact> [source: <tag1>; ...; added: <latestDate>]`（含可选 `; until: ...`、`; kind: ...`、`; status: ...`、`; verified: ...`、`; anchors: ...`）。
+   - 若使用 `operations[]` 通道，Go 代码先在基线行号上执行 `replace_entry`（含 `targetEntryIds` 多目标整合移除冗余行）与 `delete_entry`（两者互不偏移行号），再按 `WithAppendedLineInSection` 执行 `append_entry` 并在 `MEMORY.md` 的 `## Index` 末尾幂等补齐缺失的 `- [[<target>]]` 索引行；若使用 `files[]` 通道，则按 §2.3 步骤 2 第 3 条将拼装行与 `files[]` 逐字比对并执行新增行差集守卫（`verifyAssembled` 对两个通道产出的目标树统一生效）。若为 `reviewedSessionIndices` 纯审阅提案，则跳过文件修改并保留空 `changes: []`。
 3. **文件修订与生命周期守卫**：
-   - 对完整的目标结果树，复用远端整理路径既有的不可信输入校验：拒绝 `.git`/`.github` 等 `protectedPath`、拒绝删除 `MEMORY.md`、校验未满 30 天隐藏期的 `until` 条目未被替换或删除（`replace_entry`、`delete_entry` 与整文件 `files[]` 违者均返回 `DELETION_DEFERRED`）。
+   - 对完整的目标结果树，复用既有不可信输入校验：拒绝 `.git`/`.github` 等 `protectedPath`、拒绝删除 `MEMORY.md`、校验未满 30 天隐藏期的 `until` 条目未被替换或删除（`replace_entry`、`delete_entry` 与整文件 `files[]` 违者均返回 `DELETION_DEFERRED`）。
    - 父目录、断链与孤立文件按基线比对，只拒绝本次提案**新增**的问题：任一新建或更新的目标文件位于基线中不存在的目录时返回 `NOT_FOUND` 并列出缺失目录；结果树中新增的 `INVALID_LINK`/`MISSING_LINK`/`AMBIGUOUS_LINK` 或新出现且不可从 `MEMORY.md` 到达的文件返回 `UNSUPPORTED`，消息分别标注链接问题与 `ORPHAN_FILE <path>`（`operations[]` 的 `append_entry` 会自动在 `MEMORY.md` 补齐索引链接，从源头避免孤立文件）。
    - **`kind: event` 代码级防删改守卫（`EVENT_PROTECTED`）**：`operations[]` 中对 `kind: event` 条目执行 `replace_entry` 或 `delete_entry`，或整文件 `files[]` 删除/篡改基线中 `kind: event` 条目的归一化事实正文、`added` 日期与 `kind: event` 标记时，均返回 `EVENT_PROTECTED`（同一提案内跨文件原样迁移放行）；`ApplyDream` 应用提案时重复执行同一守卫。
    - `MEMORY.md` 行数不设新的硬限。沿用既有提示阈值 `EntryBloatLines = 100`：`prepare` 把它作为 `ENTRY_BLOAT` 放进 `findings`，`propose` 在结果树超过阈值时向提案 `warnings` 追加一行提示，两者都不阻断生成。
 4. **生成本地提案**：
-   - 校验全部通过后，计算从 `baseHead` 到目标文件树的有序 `changes`、`diff` 与 `patchHash`，在 `$STATE/repos/<repoId>/proposals/<proposalId>.json` 持久化 `status: "ready"`、`runner: "local-agent"`、`sessionsScanned: len(sessions)`、`newMemoriesExtracted`（`operations[]` 通道下为采纳的 `append_entry` + `replace_entry` 条数；`files[]` 通道下为采纳的 `newMemories` 条数）的 `DreamProposal`。提案内部另存本次涉及的 `corpusDigests`：每项为 `{file, revision}`，`revision` 直接取 `prepare` 快照时刻记录的 `snapshot.Digests[i].Revision`（不在 `propose` 阶段重算磁盘当前哈希，防止 `prepare` 与 `propose` 之间追加的新回合被 `apply` 误标为已消费）。只记录被实际引用的会话摘要（含提供 `sessionIndices` 的 `delete_entry`）。
+   - 校验全部通过后，计算从 `baseHead` 到目标文件树的有序 `changes`、`diff` 与 `patchHash`（纯审阅提案的 `changes` 为空数组 `[]`），在 `$STATE/repos/<repoId>/proposals/<proposalId>.json` 持久化 `status: "ready"`、`runner: "local-agent"`、`sessionsScanned: len(sessions)`、`newMemoriesExtracted`（`operations[]` 通道下为采纳的 `append_entry` + `replace_entry` 条数；`files[]` 通道下为采纳的 `newMemories` 条数；纯审阅提案为 `0`）的 `DreamProposal`。提案内部另存本次涉及的 `corpusDigests`：每项为 `{file, revision}`，`revision` 直接取 `prepare` 快照时刻记录的 `snapshot.Digests[i].Revision`（不在 `propose` 阶段重算磁盘当前哈希，防止 `prepare` 与 `propose` 之间追加的新回合被 `apply` 误标为已消费）。只记录被实际引用的会话摘要（含 `operations[]`、`newMemories[]`、`delete_entry` 或 `reviewedSessionIndices` 引用的会话）。
    - 向调用方返回 `{proposalId, status: "ready", patchHash, sessionsScanned, newMemoriesExtracted, changes, diff, warnings}`。
 
 #### 步骤 4：显式确认与消费标记（`ApplyDream`）
@@ -393,13 +396,89 @@ Skill 只描述流程与判定规则，不复述参数表：检索与阅读时�
    - 用户在终端运行 `memctl dream --apply <proposalId> --patch-hash <patchHash>`；
    - 用户在 `memctl ui` 的「整理」视图审阅 Diff 后点击「应用提案」。
    MCP 通道不提供 `memory_dream_apply`：MCP 场景下无法区分「用户已审阅」与「Agent 自行决定」，把 apply 留给用户可直接操作的入口（§3.2 第 5 条）。
-2. `ApplyDream` 持仓库锁校验 `baseRevision` 与 `patchHash`，通过受管写入事务提交到主分支（提交说明沿用现有 `memctl dream apply`、`Memctl-Transaction:` 与 `Agent/Session/Device` trailer，`proposalId` 记录在事务记录与提案文件中，不新增提交 trailer）。
-3. 提交成功后，按提案记录的顺序执行消费写回：
+2. `ApplyDream` 持仓库锁校验工作树干净、`baseRevision` 与 `patchHash`：对于含文件变更的提案，通过受管写入事务提交到主分支（提交说明沿用现有 `memctl dream apply`、`Memctl-Transaction:` 与 `Agent/Session/Device` trailer，`proposalId` 记录在事务记录与提案文件中，不新增提交 trailer）；对于无文件修改的纯审阅确认提案（`len(changes) == 0`），直接复用写锁校验基线未漂移后将提案标记为 `applied`（不产生空 Git 提交）。
+3. 提交或确认成功后，按提案记录的顺序执行消费写回：
    - 逐项重算 `corpusDigests` 中每个摘要文件的内容哈希，与提案记录的 `revision` 比对；
    - 一致时将 `consumedBy` 设为 `<proposalId>`、`consumedRevision` 设为当前哈希；
    - 不一致或文件已消失（被 TTL 清理或被重新蒸馏）时跳过该项，不覆盖新内容，并在返回结果的 `warnings` 与提案 `warnings` 中列出跳过的会话。返回结果是 `MutationResult`，其 `warnings` 只描述提交之后尽力而为的工作，不表示提交失败。
 4. 消费写回是**尽力而为且可重入**的：提交已发生但写回中断时，提案仍为 `applied`；重新执行 `--apply` 命中幂等路径后再执行一次写回，已消费的项保持不变，跳过项按当前内容重新判定。
 5. 提案在被 `ApplyDream` 成功提交前，所有 `SessionDigest` 的 `consumedBy` 保持为空字符串 `""`；若提案被丢弃或因基线变化转为 `stale`，下次整理仍会纳入这些会话摘要。已消费摘要不因 TTL 清理而丢失「已提炼过」的结论——`consumedBy` 非空的文件在 TTL 清理时保留，仅当其对应提案记录已不存在时才清理。
+
+### 2.4 本机无头异步调度（`scripts/dream-headless.sh`）
+
+对于希望在后台定期汇总多会话积压记忆或排查失效代码锚点、但又不依赖任何云端 CI Runner 的场景，仓库提供独立包装脚本 [`scripts/dream-headless.sh`](../scripts/dream-headless.sh)，供本机 `launchd`（macOS）或 `systemd --user`（Linux）定时器异步调用：
+
+1. **防重入文件锁与环境隔离**：脚本在 `$AGENT_MEMORY_STATE/locks/dream-headless-<project-slug>-<sha256_8>.lock`（未设置 `AGENT_MEMORY_STATE` 时回落到 `~/.local/state/agent-memory/locks/...`）上创建排他目录锁，防止同一项目定时任务重叠执行；调度过程中会向子 Agent 进程导出 `AGENT_MEMORY_CORPUS=0`（防止整理自身会话再次污染语料池）与 `MEMCTL_DREAM_BUNDLE=<bundle-json-path>`。
+2. **门槛判定与只生成不应用原则**：
+   - 脚本支持参数：`--project <name|cwdKey>`、`--agent-cmd <cmd>`（或环境变量 `MEMCTL_DREAM_AGENT_CMD`）、`--memctl <path>`（默认探测 `PATH` 中的 `memctl`）、`--min-sessions <N>`（默认 `5`）、`--min-hours <N>`（默认 `24`）、`--force` 与 `--dry-run`。
+   - 脚本先调用 `memctl dream --prepare [--project ...] --json` 获取最新语料包与诊断结果，除非指定 `--force`，仅在满足以下任一条件时唤醒无头 Agent CLI：① 存在 `STALE_CODE_ANCHOR` 失效代码锚点发现；② 未消费会话总数（`len(sessions) + remainingUnconsumed`）$\ge$ `--min-sessions` 且距上次整理（按 `$AGENT_MEMORY_STATE/repos/<repoId>/proposals/` 或语料基准推算）已满 `--min-hours`。
+   - **安全边界**：`scripts/dream-headless.sh` 只负责 `prepare` 与触发受托 Agent 调用 `memctl dream --propose --stdin`，**脚本本身在任何路径下都绝不执行 `memctl dream --apply`**。所有生成的提案均停留在 `status: "ready"`，等待用户下次打开终端执行 `memctl dream --list` / `--apply` 或在 `memctl ui` 中人工审阅确认。
+
+#### macOS `launchd` 示例（`~/Library/LaunchAgents/io.memctl.dream-headless.plist`）
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>io.memctl.dream-headless</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>/path/to/memctl/scripts/dream-headless.sh</string>
+    <string>--project</string>
+    <string>my-project</string>
+    <string>--agent-cmd</string>
+    <string>claude -p --allowedTools Bash</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
+    <key>AGENT_MEMORY_DIR</key>
+    <string>/Users/you/memory</string>
+  </dict>
+  <key>StartInterval</key>
+  <integer>21600</integer>
+  <key>StandardOutPath</key>
+  <string>/tmp/memctl-dream-headless.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/memctl-dream-headless.err.log</string>
+</dict>
+</plist>
+```
+
+加载命令：`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.memctl.dream-headless.plist`。
+
+#### Linux `systemd --user` 示例（`~/.config/systemd/user/memctl-dream-headless.{service,timer}`）
+
+```ini
+# ~/.config/systemd/user/memctl-dream-headless.service
+[Unit]
+Description=memctl local headless Dreaming proposal generator
+
+[Service]
+Type=oneshot
+Environment=AGENT_MEMORY_DIR=%h/memory
+ExecStart=/bin/bash /path/to/memctl/scripts/dream-headless.sh --project my-project --agent-cmd "claude -p --allowedTools Bash"
+```
+
+```ini
+# ~/.config/systemd/user/memctl-dream-headless.timer
+[Unit]
+Description=Run memctl local headless Dreaming periodically
+
+[Timer]
+OnBootSec=15m
+OnUnitActiveSec=6h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+启用命令：`systemctl --user daemon-reload && systemctl --user enable --now memctl-dream-headless.timer`。
 
 ## 3. 安全、治理与禁止项
 
@@ -425,7 +504,7 @@ Skill 只描述流程与判定规则，不复述参数表：检索与阅读时�
 
 ## 4. 调研依据：为什么采用「本地蒸馏缓存 + 当前 Agent 交互式整理」
 
-| 对照维度 | Cognition Devin（上游） | Claude Code / OpenClaw | 远端 Actions 方案（已放弃用于会话提炼） | 本方案（本地当前 Agent 交互式） |
+| 对照维度 | Cognition Devin（上游） | Claude Code / OpenClaw | 远端 Actions 方案（已退役） | 本方案（本地单轨 + 无头调度） |
 | --- | --- | --- | --- | --- |
 | 执行环境与凭据 | 云端 VM 直接读取同机日志并调用云端模型 | 本地后台进程读取 `~/.claude/projects/*.jsonl` | 需将脱敏语料推上 GitHub 分支并配置 Actions API Key Secret | 直接复用用户当前活跃 Agent 会话与模型通道，零额外凭据 |
 | 沙箱与进程兼容 | 同机特权进程 | 宿主内置逻辑 | 无本地沙箱问题，但有 30–90 秒 CI 排队延迟 | 通过既有 `memctl mcp` 与 CLI 原语交互，天然兼容 `workspace-write` 沙箱，10 秒级完成 |
@@ -438,7 +517,7 @@ Skill 只描述流程与判定规则，不复述参数表：检索与阅读时�
 | --- | --- | --- |
 | [01. 架构与模块](./01-architecture-and-modules.md) | 3.1、4、5 | `$STATE/repos/<repoId>/cache/corpus/` 纳入可重建缓存；新增 `internal/corpus` 模块职责与目录规划；`internal/dream` 支持本地 Agent 交互式 `prepare`/`propose` |
 | [02. 模型与契约](./02-domain-models-and-contracts.md) | 2.3、4.2 | `DreamProposal.runner` 增加 `"local-agent"`；新增可选 `sessionsScanned?` 与 `newMemoriesExtracted?`；新增 `GET /api/v1/dream` 提案列举路由 |
-| [03. 流程与恢复](./03-workflows-and-dataflows.md) | 4.1、6 | 说明 `sync`/`end` 顺带更新本地脱敏会话摘要缓存；第 6 节并列说明「GitHub Actions 远端整理（既有不动）」与「本地当前 Agent 交互式整理（`prepare` → `propose` → `apply`）」共用同一 `DreamProposal` 与 `ApplyDream` 闭环 |
+| [03. 流程与恢复](./03-workflows-and-dataflows.md) | 4.1、6 | 说明 `sync`/`end` 与 `PreCompact`（`sync --corpus-only`）更新本地脱敏会话摘要缓存；第 6 节收敛为单轨本地交互与本机无头异步整理（`prepare` → `propose` → `apply`），不保留 GitHub Actions 远端轨道 |
 | [04. CLI、UI 与分发](./04-ui-and-cli-specification.md) | 1、2、3、4 | `sync`/`end` 支持可选 `--transcript PATH`；`dream` 新增 `--prepare`、`--propose --stdin` 与 `--list`；环境变量表新增 `AGENT_MEMORY_CORPUS`；`hookio` 解析 `transcript_path` 与 `last_assistant_message`；UI「整理」视图支持列出并展示 `local-agent` 提案及扫描会话数/新提炼条目数 |
 | [05. 验收与交付](./05-validation-and-delivery.md) | 1、2 | 更新阶段 H 实施顺序（`H-2` 拆分为 `H-2a`/`H-2b`）及 `D06`、`D07`、`D08` 验收场景 |
 | [09. MCP 记忆工具](./09-mcp-memory-tools.md) | 1、4.4、6.1 | `memctl mcp` 新增 `memory_dream_prepare` 与 `memory_dream_propose` 两个工具；不提供 `memory_dream_apply` |

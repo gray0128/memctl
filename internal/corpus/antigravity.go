@@ -36,6 +36,7 @@ func parseAntigravity(c Collector, r io.Reader) (parseInput, bool) {
 	out := parseInput{}
 	scanner := newLineScanner(r)
 	var pending *Turn
+	var pendingCalls []string
 	for scanner.scan() {
 		value, ok := decodeLine(scanner.text())
 		if !ok {
@@ -56,6 +57,7 @@ func parseAntigravity(c Collector, r io.Reader) (parseInput, bool) {
 			if text == "" || looksLikeInjectedContext(text) {
 				continue
 			}
+			pendingCalls = nil
 			c.addUser(&pending, &out, text)
 		case "PLANNER_RESPONSE":
 			calls, _ := arrayField(value, "tool_calls")
@@ -72,10 +74,36 @@ func parseAntigravity(c Collector, r io.Reader) (parseInput, bool) {
 				if err := json.Unmarshal(raw, &call); err != nil {
 					continue
 				}
-				pending.Tools = append(pending.Tools, antigravityToolSignature(call))
+				signature := antigravityToolSignature(call)
+				pending.Tools = append(pending.Tools, signature)
+				pendingCalls = append(pendingCalls, signature)
 			}
 			// A `thinking` field is the model's internal reasoning and is
 			// never kept.
+		case "GENERIC", "RUN_COMMAND", "VIEW_FILE", "LIST_DIRECTORY", "GREP_SEARCH", "CODE_ACTION":
+			if pending == nil || stringField(value, "source") != "MODEL" {
+				continue
+			}
+			status := strings.ToUpper(stringField(value, "status"))
+			if status == "RUNNING" {
+				continue
+			}
+			var label string
+			if len(pendingCalls) > 0 {
+				label = pendingCalls[0]
+				pendingCalls = pendingCalls[1:]
+			} else {
+				label = lastToolSignature(pending)
+			}
+			errText := strings.TrimSpace(stringField(value, "error"))
+			content := stringField(value, "content")
+			failed := status == "ERROR" || status == "FAILED" || errText != "" ||
+				antigravityExitCodeFailed(value) || exitCodeFailed(content)
+			output := errText
+			if output == "" {
+				output = stripAntigravityHeaders(content)
+			}
+			recordOutcome(pending, label, output, failed)
 		}
 	}
 	if pending != nil {
@@ -142,12 +170,44 @@ func antigravityToolSignature(call map[string]json.RawMessage) string {
 	if !ok {
 		return name
 	}
-	for _, key := range []string{"CommandLine", "AbsolutePath", "DirectoryPath", "Query"} {
+	for _, key := range []string{"CommandLine", "AbsolutePath", "Path", "DirectoryPath", "Query"} {
 		if target := antigravityArg(args, key); target != "" {
 			return name + ": " + target
 		}
 	}
 	return name
+}
+
+// antigravityExitCodeFailed checks whether an Antigravity tool step carries a
+// numeric non-zero `exit_code`.
+func antigravityExitCodeFailed(value map[string]json.RawMessage) bool {
+	raw, ok := value["exit_code"]
+	if !ok {
+		return false
+	}
+	var code int
+	if err := json.Unmarshal(raw, &code); err == nil {
+		return code != 0
+	}
+	return false
+}
+
+// stripAntigravityHeaders drops leading timestamp bookkeeping lines emitted by
+// Antigravity tool steps so outcome summaries keep the actual result lines.
+func stripAntigravityHeaders(content string) string {
+	if content == "" {
+		return ""
+	}
+	lines := strings.Split(content, "\n")
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "Created At:") || strings.HasPrefix(trimmed, "Completed At:") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
 }
 
 // antigravityArg decodes one argument. Antigravity stores every argument as a

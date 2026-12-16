@@ -8,7 +8,7 @@ parent: memctl-contracts
 
 # 10. 记忆更新与过期：调研结论与生命周期规则
 
-> 状态：调研与实现已完成（`T094`、`T138`、`T144`）。`until` 解析、读取期隐藏（含 `DetailLines` 隐藏与占位符写回还原）、30 天删除闸门（`DELETION_DEFERRED`）、可选 `kind: state|event|procedural`（含 `kind: event` 代码级防删改守卫 `EVENT_PROTECTED`）与 `status: verified|hypothesis`（含 `UNCONFIRMED_HYPOTHESIS` 提醒）均已落地。本文档只定义记忆的更新、过期与删除规则；文件格式、写入事务与接口仍以 [02](./02-domain-models-and-contracts.md) 与 [03](./03-workflows-and-dataflows.md) 为准。
+> 状态：调研与阶段 I 实现已完成（`T094`、`T138`、`T144`），Wave 3 防腐机制已在当前工作区落地（尚未提交，待维护者审阅）。`until` 解析、读取期隐藏（含 `DetailLines` 隐藏与占位符写回还原）、30 天删除闸门（`DELETION_DEFERRED`）、可选 `kind: state|event|procedural`（含 `kind: event` 代码级防删改守卫 `EVENT_PROTECTED`）、`status: verified|hypothesis`（含 `UNCONFIRMED_HYPOTHESIS` 与 21 天 `STALE_HYPOTHESIS` 提醒）、写时相对时间词守卫（`CheckRelativeTime`）、代码锚点 `anchors`（`STALE_CODE_ANCHOR`）、核验续期 `verified` 与高 IDF 矛盾聚类（`CONTRADICTION_CANDIDATE`）均已实现。本文档只定义记忆的更新、过期与删除规则；文件格式、写入事务与接口仍以 [02](./02-domain-models-and-contracts.md) 与 [03](./03-workflows-and-dataflows.md) 为准。
 
 ## 1. 结论
 
@@ -58,7 +58,11 @@ parent: memctl-contracts
 | 事件型（`kind: event`） | 决策及其理由、发布、事故、迁移、为什么这样选 | 追加带日期的条目，显式标记 `kind: event`，只增不改 | 不按时间过期，长期保留；代码级由 `EVENT_PROTECTED` 守卫拦截静默删改 |
 | 有时效型 | 试用期、临时约束、截止日期、季节性偏好 | 写入时带 `until: YYYY-MM-DD` | 到期后从注入与检索中隐藏（连带隐藏其 `DetailLines`），隐藏 30 天后再删除 |
 
-分类依据是「事实失效后是否仍需要知道它曾存在」：需要则归为事件型（推荐显式追加 `kind: event`），不需要则归为状态型或操作步骤型。此外，对当前会话首次观察到、尚未跨会话复现或二次确认的规律，写入时可附加可选 `status: hypothesis`（未声明时默认 `verified`）；未到期的 `status: hypothesis` 条目在 `doctor` 中产生 `UNCONFIRMED_HYPOTHESIS`（`warning`）提醒，并在 `dream --prepare` 时优先置顶召回至 `relatedExistingEntries` 供后续会话验证后升级为 `status: verified` 或证伪删除。
+分类依据是「事实失效后是否仍需要知道它曾存在」：需要则归为事件型（推荐显式追加 `kind: event`），不需要则归为状态型或操作步骤型。此外：
+- 对当前会话首次观察到、尚未跨会话复现或二次确认的规律，写入时可附加可选 `status: hypothesis`（未声明时默认 `verified`）；未到期的 `status: hypothesis` 条目在 `doctor` 中产生 `UNCONFIRMED_HYPOTHESIS`（`warning`）提醒，距有效近度日期超过 `21` 天（`DefaultHypothesisStaleDays = 21`）时升级为 `STALE_HYPOTHESIS`（`warning`），并在 `dream --prepare` 时优先置顶召回至 `relatedExistingEntries` 供后续会话验证后升级为 `status: verified` 或证伪删除。
+- 涉及代码文件、符号或提交的条目可附加可选 `anchors: <relPath>[#<symbol>][@<commit>]`（逗号分隔）；在 `doctor --workspace` 与 `dream --prepare`（解析到有效工作区根时）零模型成本检出缺失路径、缺失符号或变更漂移并输出 `STALE_CODE_ANCHOR`（`warning`）。
+- 当已有状态型或操作步骤型条目经后续核验确认依然成立时，可通过 `dream --propose` `operations[]` 的 `replace_entry`（传入 `verified: true`）保留原 `added` 日期并写入 `verified: YYYY-MM-DD`，使 `EffectiveRecencyDate = max(added, verified)` 同步刷新检索与注入新鲜度。
+- `memctl add`、`memory_append` 与 `dream --propose`（`operations[]`、`newMemories[]`）执行写时相对时间词守卫（`CheckRelativeTime`）：行内反引号代码以外的正文若含未锚定绝对日期或版本号的相对时间词（如 `昨天`、`今天`、`近期`、`上周`、`yesterday`、`last week`、`recently`）且未传入 `until`，返回 `INVALID_ARGUMENT`。
 
 ### 3.2 更新规则
 
@@ -93,17 +97,17 @@ parent: memctl-contracts
 
 | 能力 | 现状 | 影响 |
 | --- | --- | --- |
-| 写入时的类型与状态元数据 | 内嵌默认指引注入三要素写法、`--status hypothesis`、`--kind event`、状态型改写、事件型追加与禁止 changelog 规则；`add`、MCP `memory_append` 与 `dream --propose` `operations[]` 支持可选 `kind: state\|event\|procedural` 与 `status: verified\|hypothesis` | 已实现（`T095`、`T144`）；未显式标注时默认按 `kind: state`、`status: verified` 处理 |
+| 写入时的类型与状态元数据 | 内嵌默认指引注入三要素写法、`--status hypothesis`、`--kind event`、状态型改写、事件型追加与禁止 changelog 规则；`add`、MCP `memory_append` 与 `dream --propose` `operations[]` 支持可选 `kind: state\|event\|procedural`、`status: verified\|hypothesis`、`anchors`（`replace_entry` 支持 `verified: true` 保留原 `added` 并盖章 `verified`）及写时相对时间词守卫（`CheckRelativeTime`） | 已实现（`T095`、`T144`、Wave 3）；未显式标注时默认按 `kind: state`、`status: verified` 处理 |
 | `kind: event` 代码级防删改守卫 | `Apply`、`DeleteEntry`、`PatchEntry`、`ProposeLocal` 与 `ApplyDream` 统一拦截对 `kind: event` 条目的删除与事实/`added` 篡改并返回 `EVENT_PROTECTED`（放行同事务跨文件原样迁移；仅 CLI `write --force-delete-event` 与 `DeleteEntry` `forceDeleteEvent=true` 允许显式强制删除） | 已实现（`T144`）；防止 Agent 在整文件重写或 Dreaming 整理中误删历史决策 |
-| `status: hypothesis` 待复核提示 | `doctor` 与 `dream --prepare` 对未到期 `status: hypothesis` 条目输出 `UNCONFIRMED_HYPOTHESIS`（`warning`），`prepare` 将其置顶召回至 `relatedExistingEntries` 并注入复核任务 | 已实现（`T144`） |
+| `status: hypothesis` 与代码锚点防腐提醒 | `doctor` 与 `dream --prepare` 对未到期 `status: hypothesis` 条目输出 `UNCONFIRMED_HYPOTHESIS`（超过 21 天输出 `STALE_HYPOTHESIS`），`doctor --workspace` 与 `dream --prepare` 对失效 `anchors` 与代码引用输出 `STALE_CODE_ANCHOR`，同主题内高 IDF 冲突输出 `CONTRADICTION_CANDIDATE`（均为 `warning`）；`prepare` 将假设与漂移锚点置顶召回至 `relatedExistingEntries` 并注入复核任务 | 已实现（`T144`、Wave 3） |
 | 批量整理入口 | 内嵌默认指引的「Organizing memory」一节要求整理、去重、重构与跨会话提炼先执行 `dream --prepare` → `--propose`，只生成待审阅提案，禁止批量 `memctl write` 与自行 `--apply` | 已实现（`T096`、`T143`）；服务端以提案基线、`patchHash` 与守卫校验 |
 | 条目级块操作 | `DELETE /api/v1/entries/{id}`、跨文件 `PATCH /api/v1/entries/{id}` 与 `dream` `delete_entry` 连带 `DetailLines` 整块删除或迁移；原位 `PATCH` 与 `replace_entry` 保留 `DetailLines` | 已实现（`T144`） |
 | 删除动作进入 Dreaming 提案 | 提案 Diff 已包含 `delete` 变更类型与 `delete_entry` 操作 | 删除可在固定 Diff 中由用户确认 |
 | 条目级到期元数据 | 解析器读取合法 `until` 为 `UntilDate`，非法值按永不过期处理 | 已实现（`T094`） |
 | 读取期隐藏与写回还原 | 注入、`read`/`memory_read`、条目查询与快照统一过滤，`read` 用占位符替换顶层行并隐藏 `DetailLines`，整文件写回自动还原顶层行与 `DetailLines` | 已实现（`T094`、`T138`、`T144`） |
 | 删除入口 | 删除一个已到期条目时，隐藏期未满返回 `DELETION_DEFERRED` 并给出可删除日期；满 30 天后按原删除流程执行 | 已实现（`T094`、`T138`）；读取路径不会自动删除 |
-| 批量清理发起者 | Dreaming worker 的静态候选区分隐藏期内外，删除进入固定 Diff 由用户确认；应用提案时同样校验 `DELETION_DEFERRED` | 已实现（`T094`）；本地不自动删除 |
-| 到期与膨胀诊断 | `doctor` 以 `EXPIRED_ENTRY`（`info`）报告已隐藏条目，以 `TOPIC_BLOAT`、`NEAR_DUPLICATE`、`UNCONFIRMED_HYPOTHESIS`（`warning`）报告单主题膨胀、跨条目近似重复与待复核假设 | 已实现（`T094`、`T144`）；不自动修复，不删除 |
+| 批量清理发起者 | `dream --prepare` 的本地静态扫描区分隐藏期内外，删除进入固定 Diff 由用户确认；`--propose` 与 `--apply` 统一校验 `DELETION_DEFERRED` | 已实现（`T094`、Wave 1）；本地不自动删除 |
+| 到期与膨胀诊断 | `doctor` 以 `EXPIRED_ENTRY`（`info`）报告已隐藏条目，以 `TOPIC_BLOAT`、`NEAR_DUPLICATE`、`UNCONFIRMED_HYPOTHESIS`、`STALE_HYPOTHESIS`、`STALE_CODE_ANCHOR` 与 `CONTRADICTION_CANDIDATE`（`warning`）报告单主题膨胀、跨条目近似重复、待复核/老化假设、代码锚点漂移与高 IDF 冲突候选 | 已实现（`T094`、`T144`、Wave 3）；不自动修复，不删除 |
 | 时间线查询 | `git log -S` 与审计 Diff 接口可回答条目变更历史 | 不需要在正文维护 changelog |
 
 ## 5. 禁止项
@@ -112,7 +116,7 @@ parent: memctl-contracts
 2. 禁止把已失效的状态型条目保留为「历史参考」；需要保留的情况必须归入事件型并写明日期。
 3. 禁止用自动去重替代事实判断：字符串相同不等于事实相同，字符串不同也不等于事实冲突。
 4. 禁止在没有用户确认的情况下批量删除条目；单条删除同样要出现在可复核的变更记录中。
-5. 禁止为生命周期机制引入新的必填元数据：`source`、`added`、`until`、`kind` 与 `status` 全部保持可选，缺失时分别按永不过期、`kind: state` 与 `status: verified` 处理。
+5. 禁止为生命周期机制引入新的必填元数据：`source`、`added`、`until`、`kind`、`status`、`anchors` 与 `verified` 全部保持可选，缺失时分别按永不过期、`kind: state` 与 `status: verified` 处理。
 
 ## 6. 验收要点
 

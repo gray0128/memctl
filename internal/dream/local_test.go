@@ -122,19 +122,33 @@ func TestPrepareLocalNeedsNoRemoteCoversD07(t *testing.T) {
 	if len(bundle.Files) != 2 {
 		t.Fatalf("files = %+v, want MEMORY.md and topic.md", bundle.Files)
 	}
+	filesByPath := map[string]BundleFile{}
 	for _, file := range bundle.Files {
-		if file.Revision == "" || file.Content == "" {
-			t.Fatalf("file %q has no revision or content", file.Path)
+		filesByPath[file.Path] = file
+		if file.Revision == "" {
+			t.Fatalf("file %q has no revision", file.Path)
+		}
+	}
+	if mem := filesByPath[vault.EntryPointName]; mem.Omitted || mem.Content == "" {
+		t.Fatalf("MEMORY.md should carry full content: %+v", mem)
+	}
+	if topic := filesByPath["topic.md"]; !topic.Omitted || topic.Content != "" || topic.Title != "Topic" || topic.LineCount != 2 {
+		t.Fatalf("non-project topic.md should be summarized: %+v", topic)
+	}
+
+	allBundle, err := service.PrepareLocal(context.Background(), PrepareRequest{Cwd: project, IncludeAllFiles: true})
+	if err != nil {
+		t.Fatalf("PrepareLocal IncludeAllFiles: %v", err)
+	}
+	for _, file := range allBundle.Files {
+		if file.Omitted || file.Content == "" {
+			t.Fatalf("IncludeAllFiles=true file %q = %+v, want full content", file.Path, file)
 		}
 	}
 	if len(bundle.Findings) == 0 {
 		// topic.md has no heading problem and MEMORY.md is short, so the only
 		// expected finding is the missing recommended metadata of the fact line.
 		t.Fatalf("findings = %+v, want at least MISSING_RECOMMENDED_METADATA", bundle.Findings)
-	}
-	// The local baseline path must not need the Actions readiness of docs/11.
-	if code, reason := service.BackendStatus(context.Background()); code == "" {
-		t.Fatalf("a remote-less repository unexpectedly reports a ready Actions backend (%q)", reason)
 	}
 }
 
@@ -161,7 +175,7 @@ func TestPrepareLocalRanksCurrentProjectFirstCoversD07(t *testing.T) {
 		t.Fatalf("second session = %q, want the other project's session", bundle.Sessions[1].SessionID)
 	}
 
-	// An explicit --project keeps only that project.
+	// An explicit --project keeps only that project and reflects it in ProjectFilter.
 	filtered, err := service.PrepareLocal(context.Background(), PrepareRequest{Cwd: current, Project: "other"})
 	if err != nil {
 		t.Fatalf("PrepareLocal --project: %v", err)
@@ -169,12 +183,18 @@ func TestPrepareLocalRanksCurrentProjectFirstCoversD07(t *testing.T) {
 	if len(filtered.Sessions) != 1 || filtered.Sessions[0].SessionID != "other-new" {
 		t.Fatalf("filtered sessions = %+v", filtered.Sessions)
 	}
+	if filtered.ProjectFilter.CwdBase != "other" || filtered.ProjectFilter.CwdKey != corpus.CwdKey(other) {
+		t.Fatalf("filtered ProjectFilter = %+v, want other / %s", filtered.ProjectFilter, corpus.CwdKey(other))
+	}
 	byKey, err := service.PrepareLocal(context.Background(), PrepareRequest{Cwd: current, Project: corpus.CwdKey(current)})
 	if err != nil {
 		t.Fatalf("PrepareLocal full cwdKey: %v", err)
 	}
 	if len(byKey.Sessions) != 1 || byKey.Sessions[0].SessionID != "current-old" {
 		t.Fatalf("cwdKey filtered sessions = %+v", byKey.Sessions)
+	}
+	if byKey.ProjectFilter.CwdBase != "memctl" || byKey.ProjectFilter.CwdKey != corpus.CwdKey(current) {
+		t.Fatalf("byKey ProjectFilter = %+v, want memctl / %s", byKey.ProjectFilter, corpus.CwdKey(current))
 	}
 }
 
@@ -1069,5 +1089,170 @@ func TestPrepareAndApplyIncrementalTurnsAndSnapshotRevisionCoversP0_4(t *testing
 	}
 	if len(foundIncremental.Turns) != 1 || foundIncremental.Turns[0].User != "消费后新增的第二轮" {
 		t.Fatalf("incremental session turns = %+v, want only the unconsumed second turn", foundIncremental.Turns)
+	}
+}
+
+func TestPrepareLocalProjectScopedFilesAndIncludeAllFiles(t *testing.T) {
+	hermeticHome(t)
+	repo := initLocalRepo(t)
+	writeFile(t, filepath.Join(repo, "MEMORY.md"), "# Memory\n\n## Index\n"+
+		"- [[topic]]\n"+
+		"- [[notes/custom-guide]] — Custom project guide [project: memctl]\n"+
+		"- [[notes/memctl-ops]] — Memctl ops\n"+
+		"- [[notes/other-notes]] — Other project [project: other]\n")
+	writeFile(t, filepath.Join(repo, "notes", "custom-guide.md"), "# Custom Guide\n\n- custom fact [source: test; added: 2026-10-01]\n")
+	writeFile(t, filepath.Join(repo, "notes", "memctl-ops.md"), "# Memctl Ops\n\n- ops fact [source: test; added: 2026-10-01]\n")
+	writeFile(t, filepath.Join(repo, "notes", "other-notes.md"), "# Other Notes\n\n## Setup\n\n```sh\n# not a heading\n```\n\n### Deep Dive\n- other fact [source: test; added: 2026-10-01]\n")
+	env := gitEnv(t)
+	gitRun(t, env, repo, "add", "--", "MEMORY.md", "notes/custom-guide.md", "notes/memctl-ops.md", "notes/other-notes.md")
+	gitRun(t, env, repo, "commit", "-q", "-m", "add project scoped notes")
+
+	service := newTestService(t, repo, t.TempDir())
+	project := filepath.Join(t.TempDir(), "memctl")
+	seedDigest(t, service, "claude-code", "sess-memctl", project, 0, "check memctl guide")
+
+	bundle, err := service.PrepareLocal(context.Background(), PrepareRequest{Cwd: project})
+	if err != nil {
+		t.Fatalf("PrepareLocal: %v", err)
+	}
+	byPath := map[string]BundleFile{}
+	for _, bf := range bundle.Files {
+		byPath[bf.Path] = bf
+	}
+	for _, fullPath := range []string{"MEMORY.md", "notes/custom-guide.md", "notes/memctl-ops.md"} {
+		bf := byPath[fullPath]
+		if bf.Omitted || bf.Content == "" {
+			t.Fatalf("%s should be full in project-scoped prepare: %+v", fullPath, bf)
+		}
+	}
+	other := byPath["notes/other-notes.md"]
+	if !other.Omitted || other.Content != "" || other.Title != "Other Notes" || other.LineCount != 10 {
+		t.Fatalf("notes/other-notes.md summary = %+v", other)
+	}
+	if strings.Join(other.Headings, ",") != "Setup,Deep Dive" {
+		t.Fatalf("notes/other-notes.md headings = %v, want [Setup Deep Dive]", other.Headings)
+	}
+
+	// Empty-session --project must also reflect the requested project in ProjectFilter and scope files.
+	otherBundle, err := service.PrepareLocal(context.Background(), PrepareRequest{Cwd: project, Project: "other"})
+	if err != nil {
+		t.Fatalf("PrepareLocal --project other: %v", err)
+	}
+	if otherBundle.ProjectFilter.CwdBase != "other" {
+		t.Fatalf("ProjectFilter = %+v, want CwdBase=other", otherBundle.ProjectFilter)
+	}
+	otherByPath := map[string]BundleFile{}
+	for _, bf := range otherBundle.Files {
+		otherByPath[bf.Path] = bf
+	}
+	if otherByPath["notes/other-notes.md"].Omitted || otherByPath["notes/other-notes.md"].Content == "" {
+		t.Fatalf("notes/other-notes.md should be full for --project other: %+v", otherByPath["notes/other-notes.md"])
+	}
+	if !otherByPath["notes/custom-guide.md"].Omitted || otherByPath["notes/custom-guide.md"].Content != "" {
+		t.Fatalf("notes/custom-guide.md should be omitted for --project other: %+v", otherByPath["notes/custom-guide.md"])
+	}
+}
+
+func TestProposeLocalReviewedSessionIndices(t *testing.T) {
+	hermeticHome(t)
+	repo := initLocalRepo(t)
+	service := newTestService(t, repo, t.TempDir())
+	project := filepath.Join(t.TempDir(), "memctl")
+	seedDigest(t, service, "claude-code", "sess-1", project, -2, "first routine session")
+	seedDigest(t, service, "codex", "sess-2", project, -1, "second routine session")
+	seedDigest(t, service, "claude-code", "sess-3", project, 0, "important deployment fact")
+
+	ctx := context.Background()
+	bundle, err := service.PrepareLocal(ctx, PrepareRequest{Cwd: project})
+	if err != nil {
+		t.Fatalf("PrepareLocal: %v", err)
+	}
+	if len(bundle.Sessions) != 3 {
+		t.Fatalf("sessions = %d, want 3", len(bundle.Sessions))
+	}
+
+	// Completely empty input still fails with INVALID_ARGUMENT.
+	if _, err := service.ProposeLocal(ctx, DreamProposeInput{
+		BundleID:     bundle.BundleID,
+		BaseHead:     bundle.BaseHead,
+		BaseRevision: bundle.BaseRevision,
+	}); !contractCode(err, "INVALID_ARGUMENT") {
+		t.Fatalf("empty input: err=%v, want INVALID_ARGUMENT", err)
+	}
+
+	// Out-of-bounds reviewedSessionIndices fails with INVALID_ARGUMENT.
+	if _, err := service.ProposeLocal(ctx, DreamProposeInput{
+		BundleID:               bundle.BundleID,
+		BaseHead:               bundle.BaseHead,
+		BaseRevision:           bundle.BaseRevision,
+		ReviewedSessionIndices: []int{3},
+	}); !contractCode(err, "INVALID_ARGUMENT") {
+		t.Fatalf("out-of-range reviewedSessionIndices: err=%v, want INVALID_ARGUMENT", err)
+	}
+
+	// Review-only proposal with [1] vs [2] get distinct PatchHashes and are applyable.
+	revOnly1, err := service.ProposeLocal(ctx, DreamProposeInput{
+		BundleID:               bundle.BundleID,
+		BaseHead:               bundle.BaseHead,
+		BaseRevision:           bundle.BaseRevision,
+		ReviewedSessionIndices: []int{1},
+	})
+	if err != nil {
+		t.Fatalf("review-only [1]: %v", err)
+	}
+	if revOnly1.Status != StatusReady || len(revOnly1.Changes) != 0 || revOnly1.PatchHash == "" {
+		t.Fatalf("revOnly1 = %+v", revOnly1)
+	}
+	revOnly2, err := service.ProposeLocal(ctx, DreamProposeInput{
+		BundleID:               bundle.BundleID,
+		BaseHead:               bundle.BaseHead,
+		BaseRevision:           bundle.BaseRevision,
+		ReviewedSessionIndices: []int{2},
+	})
+	if err != nil {
+		t.Fatalf("review-only [2]: %v", err)
+	}
+	if revOnly2.PatchHash == revOnly1.PatchHash {
+		t.Fatalf("distinct review-only batches shared PatchHash %s", revOnly1.PatchHash)
+	}
+	plan1, err := service.PrepareApply(ctx, revOnly1.ProposalID, revOnly1.PatchHash)
+	if err != nil {
+		t.Fatalf("PrepareApply review-only: %v", err)
+	}
+	if len(plan1.Changes) != 0 {
+		t.Fatalf("review-only plan changes = %+v, want empty", plan1.Changes)
+	}
+
+	// Proposal with operations[] + reviewedSessionIndices unions both into CorpusDigests.
+	withOps, err := service.ProposeLocal(ctx, DreamProposeInput{
+		BundleID:     bundle.BundleID,
+		BaseHead:     bundle.BaseHead,
+		BaseRevision: bundle.BaseRevision,
+		Operations: []DreamOperation{{
+			Op:             OpAppendEntry,
+			Path:           "notes/deploy.md",
+			Fact:           "deploy via signed git tags",
+			SessionIndices: []int{0},
+		}},
+		ReviewedSessionIndices: []int{1, 2},
+	})
+	if err != nil {
+		t.Fatalf("ProposeLocal with ops + reviewedSessionIndices: %v", err)
+	}
+	consumeRes, err := service.ConsumeCorpusDigests(withOps.ProposalID)
+	if err != nil {
+		t.Fatalf("ConsumeCorpusDigests: %v", err)
+	}
+	if len(consumeRes.Consumed) != 3 || len(consumeRes.Skipped) != 0 {
+		t.Fatalf("ConsumeCorpusDigests = %+v, want all 3 sessions consumed", consumeRes)
+	}
+
+	// Next PrepareLocal sees 0 unconsumed sessions.
+	nextBundle, err := service.PrepareLocal(ctx, PrepareRequest{Cwd: project})
+	if err != nil {
+		t.Fatalf("PrepareLocal after consume: %v", err)
+	}
+	if len(nextBundle.Sessions) != 0 {
+		t.Fatalf("sessions after consuming all 3 = %+v, want empty", nextBundle.Sessions)
 	}
 }

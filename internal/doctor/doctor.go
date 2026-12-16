@@ -58,6 +58,11 @@ const (
 	CodeUnconfirmedHypothesis = "UNCONFIRMED_HYPOTHESIS"
 	CodeTopicBloat            = "TOPIC_BLOAT"
 	CodeNearDuplicate         = "NEAR_DUPLICATE"
+	// CodeStaleCodeAnchor, CodeStaleHypothesis and CodeContradictionCandidate
+	// are the warning-level anti-rot review hints of Wave 3.
+	CodeStaleCodeAnchor        = "STALE_CODE_ANCHOR"
+	CodeStaleHypothesis        = "STALE_HYPOTHESIS"
+	CodeContradictionCandidate = "CONTRADICTION_CANDIDATE"
 )
 
 // EntryBloatLineThreshold is the project hint that MEMORY.md is growing past a
@@ -126,14 +131,30 @@ type Report struct {
 // Check runs every read-only diagnostic against one repository root. The
 // caller has already established that repoPath is a Git working-tree root.
 func Check(ctx context.Context, repoPath string) (Report, error) {
-	return CheckAt(ctx, repoPath, time.Now)
+	return CheckWithOptions(ctx, repoPath, CheckOptions{})
 }
 
 // CheckAt runs every read-only diagnostic with an explicit clock. Tests use it
 // to pin the expiry boundary of EXPIRED_ENTRY.
 func CheckAt(ctx context.Context, repoPath string, now func() time.Time) (Report, error) {
+	return CheckWithOptions(ctx, repoPath, CheckOptions{Now: now})
+}
+
+// CheckWithOptions runs every read-only diagnostic with optional clock,
+// workspace root for STALE_CODE_ANCHOR checks, and hypothesis aging threshold.
+func CheckWithOptions(ctx context.Context, repoPath string, opts CheckOptions) (Report, error) {
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn()
+	staleDays := opts.HypothesisStaleDays
+	if staleDays <= 0 {
+		staleDays = DefaultHypothesisStaleDays
+	}
+
 	report := Report{
-		CheckedAt: now().UTC().Format(time.RFC3339),
+		CheckedAt: now.UTC().Format(time.RFC3339),
 		Issues:    []Issue{},
 	}
 
@@ -198,9 +219,13 @@ func CheckAt(ctx context.Context, repoPath string, now func() time.Time) (Report
 		report.Issues = append(report.Issues, checkOrphans(paths, parsed)...)
 	}
 	report.Issues = append(report.Issues, checkEntryBloat(parsed)...)
-	report.Issues = append(report.Issues, checkEntries(parsed, now())...)
+	report.Issues = append(report.Issues, checkEntries(parsed, now, staleDays)...)
 	report.Issues = append(report.Issues, checkTopicBloat(parsed)...)
-	report.Issues = append(report.Issues, checkNearDuplicates(parsed, now())...)
+	report.Issues = append(report.Issues, checkNearDuplicates(parsed, now)...)
+	report.Issues = append(report.Issues, checkContradictions(parsed, now)...)
+	if strings.TrimSpace(opts.WorkspacePath) != "" {
+		report.Issues = append(report.Issues, checkStaleCodeAnchors(ctx, opts.WorkspacePath, parsed, now)...)
+	}
 
 	gitIssues, repoState, err := checkGitState(ctx, repoPath)
 	if err != nil {
@@ -327,7 +352,7 @@ func checkEntryBloat(parsed map[string]vault.ParsedFile) []Issue {
 
 // checkEntries reports the recommended provenance metadata and conservative
 // prompt-injection phrases.
-func checkEntries(parsed map[string]vault.ParsedFile, now time.Time) []Issue {
+func checkEntries(parsed map[string]vault.ParsedFile, now time.Time, staleDays int) []Issue {
 	paths := make([]string, 0, len(parsed))
 	for rel := range parsed {
 		paths = append(paths, rel)
@@ -393,10 +418,25 @@ func checkEntries(parsed map[string]vault.ParsedFile, now time.Time) []Issue {
 			})
 		}
 		// An unexpired `status: hypothesis` entry is an unconfirmed
-		// conclusion; a later session should confirm or remove it. An expired
-		// one is already hidden and reported as EXPIRED_ENTRY above.
+		// conclusion; once older than staleDays from EffectiveRecencyDate() it
+		// escalates to STALE_HYPOTHESIS instead of emitting both warnings. An
+		// expired one is already hidden and reported as EXPIRED_ENTRY above.
 		for _, entry := range file.Entries {
-			if !memoryText(rel) || !UnconfirmedHypothesis(entry, now) {
+			if !memoryText(rel) {
+				continue
+			}
+			if StaleHypothesis(entry, now, staleDays) {
+				issues = append(issues, Issue{
+					Code:       CodeStaleHypothesis,
+					Severity:   SeverityWarning,
+					FilePath:   rel,
+					LineNumber: entry.LineNumber,
+					Message:    fmt.Sprintf("hypothesis has remained unverified for more than %d days (since %s)", staleDays, entry.EffectiveRecencyDate()),
+					Suggestion: "verify it against current evidence and mark `status: verified`, refresh `verified`, or remove it",
+				})
+				continue
+			}
+			if !UnconfirmedHypothesis(entry, now) {
 				continue
 			}
 			issues = append(issues, Issue{

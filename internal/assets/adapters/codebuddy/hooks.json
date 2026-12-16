@@ -6,6 +6,9 @@
     "Stop": [
       { "hooks": [{ "type": "command", "command": "\"$HOME/.agent-memory/bin/memctl\" sync --agent codebuddy --stdin" }] }
     ],
+    "PreCompact": [
+      { "hooks": [{ "type": "command", "command": "\"$HOME/.agent-memory/bin/memctl\" sync --corpus-only --agent codebuddy --stdin", "timeout": 15 }] }
+    ],
     "SessionEnd": [
       { "hooks": [{ "type": "command", "command": "\"$HOME/.agent-memory/bin/memctl\" end --agent codebuddy --stdin" }] }
     ]

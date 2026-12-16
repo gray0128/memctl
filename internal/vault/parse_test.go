@@ -3,6 +3,7 @@ package vault_test
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -331,5 +332,111 @@ func TestResolveLinksDistinguishesEntryIDs(t *testing.T) {
 	}
 	if first != vault.EntryID("MEMORY.md", "  fact   one ", "2026-01-01", 0) {
 		t.Fatal("entry ID is not stable across whitespace normalization")
+	}
+}
+
+func TestParseAnchorsAndVerifiedLossless(t *testing.T) {
+	content := "# Decisions\n\n" +
+		"- Keep parser lossless [added: 2026-10-01; kind: event; anchors: internal/vault/parse.go, , internal/dream/worker.go#reviewFindings ; anchors: README.md; verified: 2026-12-10]\n" +
+		"- Invalid verified date [added: 2026-10-01; verified: 2026-13-01; anchors:   ]\n"
+
+	parsed := vault.ParseFile("notes/parser.md", "sha256:rev1", []byte(content))
+	if got := parsed.Raw(); got != content {
+		t.Fatalf("Raw() is not byte-for-byte lossless:\n got %q\nwant %q", got, content)
+	}
+	if len(parsed.Entries) != 2 {
+		t.Fatalf("parsed %d entries, want 2", len(parsed.Entries))
+	}
+
+	first := parsed.Entries[0]
+	wantAnchors := []string{"internal/vault/parse.go", "internal/dream/worker.go#reviewFindings", "README.md"}
+	if !reflect.DeepEqual(first.Anchors, wantAnchors) {
+		t.Fatalf("Anchors = %v, want %v", first.Anchors, wantAnchors)
+	}
+	if first.VerifiedDate != "2026-12-10" {
+		t.Fatalf("VerifiedDate = %q, want 2026-12-10", first.VerifiedDate)
+	}
+
+	// EntryID and EventRemovals must not be affected by anchors/verified metadata.
+	plain := vault.ParseFile("notes/parser.md", "sha256:rev1", []byte("# Decisions\n\n- Keep parser lossless [added: 2026-10-01; kind: event]\n"))
+	if first.ID != plain.Entries[0].ID {
+		t.Fatalf("EntryID changed when anchors/verified added: got %q, want %q", first.ID, plain.Entries[0].ID)
+	}
+	before := map[string][]byte{"notes/parser.md": []byte(content)}
+	after := map[string][]byte{"notes/parser.md": []byte("# Decisions\n\n- Keep parser lossless [added: 2026-10-01; kind: event; verified: 2026-12-16]\n")}
+	if removals := vault.EventRemovals(before, after); len(removals) != 0 {
+		t.Fatalf("EventRemovals = %v, want none when only verified/anchors changed", removals)
+	}
+
+	second := parsed.Entries[1]
+	if second.VerifiedDate != "" {
+		t.Fatalf("invalid verified date parsed as %q, want empty", second.VerifiedDate)
+	}
+	if len(second.Anchors) != 0 {
+		t.Fatalf("empty anchors parsed as %v, want empty", second.Anchors)
+	}
+}
+
+func TestEffectiveRecencyDate(t *testing.T) {
+	cases := []struct {
+		name     string
+		added    string
+		verified string
+		want     string
+	}{
+		{name: "verified newer", added: "2026-01-10", verified: "2026-06-14", want: "2026-06-14"},
+		{name: "verified older", added: "2026-06-14", verified: "2026-01-10", want: "2026-06-14"},
+		{name: "verified equal", added: "2026-06-14", verified: "2026-06-14", want: "2026-06-14"},
+		{name: "verified empty", added: "2026-06-14", verified: "", want: "2026-06-14"},
+		{name: "added empty", added: "", verified: "2026-06-14", want: "2026-06-14"},
+		{name: "both empty", added: "", verified: "", want: ""},
+	}
+	for _, tc := range cases {
+		entry := vault.MemoryEntry{AddedDate: tc.added, VerifiedDate: tc.verified}
+		if got := entry.EffectiveRecencyDate(); got != tc.want {
+			t.Errorf("%s: EffectiveRecencyDate() = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestExtractCodeAnchors(t *testing.T) {
+	entry := vault.MemoryEntry{
+		Anchors: []string{
+			"internal/dream/worker.go#reviewFindings",
+			"internal/vault/parse.go",
+			"https://example.com/ignored",
+			"/abs/path.go",
+			"--until",
+			"../escape.go",
+			"plainword",
+		},
+		FactText: "Check `internal/vault/parse.go`, `./internal/vault/search.go`, `README.md`, and `internal/vault/` " +
+			"ignoring `https://example.com/a`, `agent://host/a/b`, `--include-all-files`, `-v`, " +
+			"`/tmp/out.log`, `~/memory/notes/memctl.md`, `C:\\repo\\a.go`, `go test ./internal/vault`, " +
+			"`FactText`, `v0.18.1`, `entry.AddedDate`, `example.com`, `127.0.0.1:18420`, `operations[]`, `#reviewFindings`",
+		DetailLines: []string{
+			"  See `internal/vault/timeguard.go#CheckRelativeTime` and `go.mod` and `Makefile`",
+			"  Duplicate ``internal/vault/search.go`` and numeric `2026/12/16`",
+			"  ```go",
+			"  // `internal/should/not/extract.go` inside fenced code block",
+			"  ```",
+			"  After fence `docs/20-dream-v2-antirot-and-eval-plan.md`",
+		},
+	}
+
+	got := vault.ExtractCodeAnchors(entry)
+	want := []string{
+		"internal/dream/worker.go#reviewFindings",
+		"internal/vault/parse.go",
+		"internal/vault/search.go",
+		"README.md",
+		"internal/vault",
+		"internal/vault/timeguard.go#CheckRelativeTime",
+		"go.mod",
+		"Makefile",
+		"docs/20-dream-v2-antirot-and-eval-plan.md",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ExtractCodeAnchors() =\n got: %v\nwant: %v", got, want)
 	}
 }

@@ -396,33 +396,37 @@ func TestDeleteEntryWithoutUntilIsAlwaysAllowed(t *testing.T) {
 // DELETION_DEFERRED, the repository is untouched and the proposal stays ready.
 func TestApplyDreamRefusesDeleteInsideHiddenPeriod(t *testing.T) {
 	service, repo := newTestService(t)
-	withDreamBackend(t, service)
 	ctx := context.Background()
 
-	// A time-limited entry that expired two days ago: hidden, but still inside
-	// the 30-day period. The date is relative so the test never ages.
-	until := time.Now().AddDate(0, 0, -2).Format(vault.DateLayout)
-	entryFile := "# Memory\n\n## Index\n- [[topic]]\n- recent trial [until: " + until + "; source: test; added: 2026-01-01]\n"
+	t0 := time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)
+	service.SetClock(fixedClock(t, t0))
+
+	targetLine := "- recent trial [until: 2026-10-10; source: test; added: 2026-10-01]"
+	entryFile := "# Memory\n\n## Index\n- [[topic]]\n" + targetLine + "\n"
 	writeFile(t, service, ctx, "MEMORY.md", entryFile)
-	// The worker runs from a clone of origin, so the fixture must publish the
-	// commit the proposal will pin as its baseline.
-	runGit(t, repo, "push", "-q", "origin", "main")
 	before := readTestFile(t, filepath.Join(repo, "MEMORY.md"))
 
-	// The worker drops the expired entry and keeps the rest of the index.
-	response := `{"operations":[{"action":"update","path":"MEMORY.md","content":"# Memory\n\n## Index\n- [[topic]]\n","rationale":"drop expired"}],"warnings":[]}`
-	proposal := previewWithResponse(t, service, response)
+	// Generate the ready proposal at t0 while the entry is still unexpired so
+	// ProposeLocal admits it, then advance the app clock into the 30-day
+	// hidden period before ApplyDream runs its independent guard.
+	proposal := proposeLocalWithOps(t, service, t0, dream.DreamOperation{
+		Op:            dream.OpDeleteEntry,
+		Path:          "MEMORY.md",
+		TargetRawLine: targetLine,
+		Reason:        "drop trial",
+	})
 	if proposal.Status != dream.StatusReady {
 		t.Fatalf("proposal = %+v, want ready", proposal)
 	}
 
+	service.SetClock(fixedClock(t, time.Date(2026, 10, 12, 12, 0, 0, 0, time.UTC)))
 	_, err := service.ApplyDream(ctx, proposal.ProposalID, proposal.PatchHash)
 	requireContractCode(t, err, memerr.DeletionDeferred)
 	if after := readTestFile(t, filepath.Join(repo, "MEMORY.md")); after != before {
 		t.Fatalf("the refused apply changed MEMORY.md:\n%s", after)
 	}
-	// The proposal is still ready, so the operator can regenerate it once the
-	// hidden period ends.
+	// The proposal is still ready, so the operator can apply or regenerate it
+	// once the hidden period ends.
 	reloaded, loadErr := service.dreamService().Load(ctx, proposal.ProposalID)
 	if loadErr != nil {
 		t.Fatalf("reload proposal: %v", loadErr)
@@ -437,16 +441,21 @@ func TestApplyDreamRefusesDeleteInsideHiddenPeriod(t *testing.T) {
 // delete is a normal managed commit.
 func TestApplyDreamAllowsDeleteAfterHiddenPeriod(t *testing.T) {
 	service, repo := newTestService(t)
-	withDreamBackend(t, service)
 	ctx := context.Background()
 
-	until := time.Now().AddDate(0, 0, -40).Format(vault.DateLayout)
-	entryFile := "# Memory\n\n## Index\n- [[topic]]\n- old trial [until: " + until + "; source: test; added: 2026-01-01]\n"
-	writeFile(t, service, ctx, "MEMORY.md", entryFile)
-	runGit(t, repo, "push", "-q", "origin", "main")
+	t1 := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+	service.SetClock(fixedClock(t, t1))
 
-	response := `{"operations":[{"action":"update","path":"MEMORY.md","content":"# Memory\n\n## Index\n- [[topic]]\n","rationale":"drop expired"}],"warnings":[]}`
-	proposal := previewWithResponse(t, service, response)
+	targetLine := "- old trial [until: 2026-10-01; source: test; added: 2026-09-01]"
+	entryFile := "# Memory\n\n## Index\n- [[topic]]\n" + targetLine + "\n"
+	writeFile(t, service, ctx, "MEMORY.md", entryFile)
+
+	proposal := proposeLocalWithOps(t, service, t1, dream.DreamOperation{
+		Op:            dream.OpDeleteEntry,
+		Path:          "MEMORY.md",
+		TargetRawLine: targetLine,
+		Reason:        "drop expired",
+	})
 
 	result, err := service.ApplyDream(ctx, proposal.ProposalID, proposal.PatchHash)
 	if err != nil {

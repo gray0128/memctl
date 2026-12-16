@@ -11,71 +11,120 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gray0128/memctl/internal/config"
+	"github.com/gray0128/memctl/internal/corpus"
 	"github.com/gray0128/memctl/internal/dream"
+	"github.com/gray0128/memctl/internal/vault"
 )
 
-// This file verifies the explicit apply of stage D-2 (T036) against the GitHub
-// Actions transport: D04 (the same proposal applied twice returns the same
-// commit), D02 (an old-baseline proposal refuses to apply) and A03 (the apply
-// route is rejected in read-only mode). Generation uses an injected provider, so
-// no model endpoint and no Actions run is required.
+// This file verifies the explicit apply of stage D-2 (T036) against the local
+// Dreaming pipeline: D04 (the same proposal applied twice returns the same
+// commit), D02 (an old-baseline proposal refuses to apply), A03 (the apply
+// route is rejected in read-only mode), and end-to-end baseline consolidation
+// via replace_entry + targetEntryIds + empty sessionIndices + detailLines.
 
-// startDreamProposal posts a preview and returns its proposal id.
-func startDreamProposal(t *testing.T, fixture *b1Fixture) string {
-	t.Helper()
-	res := fixture.send(t, http.MethodPost, "/api/v1/dream:preview", fmt.Sprintf(`{"runner":%q}`, dream.ProviderDeepSeek), nil)
-	mustStatus(t, res.status, http.StatusAccepted)
-	var started struct {
-		ProposalID string `json:"proposalId"`
-	}
-	if err := json.Unmarshal(res.body, &started); err != nil || started.ProposalID == "" {
-		t.Fatalf("decode preview response: %v (%s)", err, res.body)
-	}
-	return started.ProposalID
+// dreamProposalJSON is the CLI/HTTP proposal shape this file inspects.
+type dreamProposalJSON struct {
+	ProposalID    string   `json:"proposalId"`
+	Status        string   `json:"status"`
+	PatchHash     string   `json:"patchHash"`
+	Diff          string   `json:"diff"`
+	Warnings      []string `json:"warnings"`
+	Error         string   `json:"error"`
+	AppliedCommit string   `json:"appliedCommit"`
+	Runner        string   `json:"runner"`
+	Changes       []struct {
+		Path   string `json:"path"`
+		Action string `json:"action"`
+	} `json:"changes"`
 }
 
-// waitForReadyProposal polls GET /api/v1/dream/{id} until it reaches a terminal
-// status and returns the stored proposal.
-func waitForReadyProposal(t *testing.T, fixture *b1Fixture, proposalID string, timeout time.Duration) dreamProposalJSON {
+// proposeLocalHTTP prepares a local bundle with one live digest on the HTTP
+// fixture and submits ops through dream.ProposeLocal.
+func proposeLocalHTTP(t *testing.T, fixture *b1Fixture, ops ...dream.DreamOperation) dream.ProposeResult {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	var proposal dreamProposalJSON
-	for time.Now().Before(deadline) {
-		res := fixture.get(t, "/api/v1/dream/"+proposalID)
-		if res.status != http.StatusOK {
-			t.Fatalf("get proposal: %d %s", res.status, res.body)
-		}
-		if err := json.Unmarshal(res.body, &proposal); err != nil {
-			t.Fatalf("decode proposal: %v", err)
-		}
-		if proposal.Status == "ready" || proposal.Status == "failed" || proposal.Status == "applied" || proposal.Status == "stale" {
-			return proposal
-		}
-		time.Sleep(50 * time.Millisecond)
+	service := dream.NewService(dream.Source{
+		RepoPath: config.Canonical(fixture.repo),
+		RepoID:   config.RepoID(fixture.repo),
+		StateDir: filepath.Join(fixture.home, ".agent-memory"),
+	})
+	fixture.app.SetDreamService(service)
+
+	project := filepath.Join(fixture.home, "project")
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatalf("create project: %v", err)
 	}
-	t.Fatalf("proposal %s did not finish in %s", proposalID, timeout)
-	return proposal
+	now := time.Now().UTC()
+	day := now.Format("2006-01-02")
+	cache := corpus.OpenCache(filepath.Join(fixture.home, ".agent-memory"), config.RepoID(config.Canonical(fixture.repo)))
+	if err := cache.Save(corpus.Digest{
+		SchemaVersion: corpus.SchemaVersion,
+		Agent:         "claude-code",
+		SessionID:     "sess-http",
+		SourceTag:     "agent://device/claude-code/sess-http",
+		Date:          day,
+		UpdatedAt:     now.Format(time.RFC3339),
+		CwdBase:       corpus.CwdBase(project),
+		CwdKey:        corpus.CwdKey(project),
+		Turns:         []corpus.Turn{{User: "organize topic", Assistant: "ok"}},
+	}); err != nil {
+		t.Fatalf("save digest: %v", err)
+	}
+
+	ctx := context.Background()
+	bundle, err := service.PrepareLocal(ctx, dream.PrepareRequest{Cwd: project})
+	if err != nil {
+		t.Fatalf("PrepareLocal: %v", err)
+	}
+	result, err := service.ProposeLocal(ctx, dream.DreamProposeInput{
+		BundleID:     bundle.BundleID,
+		BaseHead:     bundle.BaseHead,
+		BaseRevision: bundle.BaseRevision,
+		Operations:   ops,
+	})
+	if err != nil {
+		t.Fatalf("ProposeLocal: %v", err)
+	}
+	return result
 }
 
 // TestD2DreamHTTPApplyCoversD04 covers the successful apply and the repeated
-// apply: the second request returns the same commit and creates no new commit.
+// apply: the second request returns the same commit and creates no new commit,
+// and applying publishes a dream.updated SSE invalidation event.
 func TestD2DreamHTTPApplyCoversD04(t *testing.T) {
 	fixture := newB1Fixture(t, false)
-	fixture.write(t, "topic.md", "# Topic\n- fact\n")
-	bare := prepareHTTPDreamFixture(t, fixture)
-	installDreamService(t, fixture, stubProvider{})
+	fixture.write(t, "topic.md", "# Topic\n- fact [source: test; added: 2026-01-01]\n")
 
-	proposalID := startDreamProposal(t, fixture)
-	base := gitOutput(t, os.Environ(), fixture.repo, "rev-parse", "HEAD")
-	answerRequestBranch(t, bare, proposalID, base, `topic.md "# Topic\n- organized [source: test; added: 2026-10-19]\n"`)
-	proposal := waitForReadyProposal(t, fixture, proposalID, 30*time.Second)
-	if proposal.Status != "ready" || proposal.PatchHash == "" {
+	proposal := proposeLocalHTTP(t, fixture, dream.DreamOperation{
+		Op:             dream.OpAppendEntry,
+		Path:           "topic.md",
+		Fact:           "organized",
+		SessionIndices: []int{0},
+	})
+	if proposal.Status != dream.StatusReady || proposal.PatchHash == "" {
 		t.Fatalf("proposal = %+v, want ready with a patch hash", proposal)
 	}
+
+	subscription := fixture.server.Events().Subscribe()
+	defer subscription.Close()
 
 	applyBody := fmt.Sprintf(`{"proposalId":%q,"patchHash":%q}`, proposal.ProposalID, proposal.PatchHash)
 	applied := fixture.send(t, http.MethodPost, "/api/v1/dream:apply", applyBody, nil)
 	mustStatus(t, applied.status, http.StatusOK)
+
+	deadline := time.After(5 * time.Second)
+	eventSeen := false
+	for !eventSeen {
+		select {
+		case hint := <-subscription.Hints():
+			if hint.Reason == "dream.updated" && hint.ProposalID == proposal.ProposalID && hint.Status == "applied" {
+				eventSeen = true
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for the dream.updated event on apply")
+		}
+	}
+
 	var mutation struct {
 		Commit string `json:"commit"`
 	}
@@ -88,8 +137,9 @@ func TestD2DreamHTTPApplyCoversD04(t *testing.T) {
 	if head := gitOutput(t, os.Environ(), fixture.repo, "rev-parse", "HEAD"); head != mutation.Commit {
 		t.Fatalf("apply commit = %q, HEAD = %q", mutation.Commit, head)
 	}
-	stored := waitForReadyProposal(t, fixture, proposalID, 5*time.Second)
-	if stored.Status != "applied" || stored.AppliedCommit != mutation.Commit {
+	var stored dreamProposalJSON
+	fixture.decode(t, fixture.get(t, "/api/v1/dream/"+proposal.ProposalID), &stored)
+	if stored.Status != dream.StatusApplied || stored.AppliedCommit != mutation.Commit {
 		t.Fatalf("stored proposal = %+v, want applied as %s", stored, mutation.Commit)
 	}
 
@@ -115,19 +165,19 @@ func TestD2DreamHTTPApplyCoversD04(t *testing.T) {
 // is marked stale and every proposed path is left untouched.
 func TestD2DreamHTTPStaleCoversD02(t *testing.T) {
 	fixture := newB1Fixture(t, false)
-	fixture.write(t, "topic.md", "# Topic\n- fact\n")
-	bare := prepareHTTPDreamFixture(t, fixture)
-	installDreamService(t, fixture, stubProvider{})
+	fixture.write(t, "topic.md", "# Topic\n- fact [source: test; added: 2026-01-01]\n")
 
-	proposalID := startDreamProposal(t, fixture)
-	base := gitOutput(t, os.Environ(), fixture.repo, "rev-parse", "HEAD")
-	answerRequestBranch(t, bare, proposalID, base, `topic.md "# Topic\n- organized [source: test; added: 2026-10-19]\n"`)
-	proposal := waitForReadyProposal(t, fixture, proposalID, 30*time.Second)
-	if proposal.Status != "ready" {
+	proposal := proposeLocalHTTP(t, fixture, dream.DreamOperation{
+		Op:             dream.OpAppendEntry,
+		Path:           "topic.md",
+		Fact:           "organized",
+		SessionIndices: []int{0},
+	})
+	if proposal.Status != dream.StatusReady {
 		t.Fatalf("proposal = %+v, want ready", proposal)
 	}
 	// Move the repository after generation.
-	fixture.update(t, "topic.md", "# Topic\n- fact\n- newer fact\n")
+	fixture.update(t, "topic.md", "# Topic\n- fact [source: test; added: 2026-01-01]\n- newer fact\n")
 
 	before := mustReadFile(t, filepath.Join(fixture.repo, "topic.md"))
 	commits := gitOutput(t, os.Environ(), fixture.repo, "rev-list", "--count", "HEAD")
@@ -141,8 +191,9 @@ func TestD2DreamHTTPStaleCoversD02(t *testing.T) {
 	if got := gitOutput(t, os.Environ(), fixture.repo, "rev-list", "--count", "HEAD"); got != commits {
 		t.Fatalf("a stale apply created a commit: %s -> %s", commits, got)
 	}
-	stored := waitForReadyProposal(t, fixture, proposalID, 5*time.Second)
-	if stored.Status != "stale" {
+	var stored dreamProposalJSON
+	fixture.decode(t, fixture.get(t, "/api/v1/dream/"+proposal.ProposalID), &stored)
+	if stored.Status != dream.StatusStale {
 		t.Fatalf("stored proposal status = %q, want stale", stored.Status)
 	}
 }
@@ -157,41 +208,57 @@ func TestD2DreamReadOnlyCoversA03(t *testing.T) {
 	mustCode(t, errorCode(t, blocked), "READ_ONLY")
 }
 
-// TestD2DreamCLIApplyCoversD04 covers the CLI surface: `dream --runner` then
-// `dream --apply ID --patch-hash HASH`, and a repeated apply that returns the
-// same commit. The worker is stubbed by pushing the result branch through the
-// injected provider before the CLI waits for it.
+// TestD2DreamCLIApplyCoversD04 covers the CLI surface: `dream --prepare`,
+// `dream --propose --stdin`, `dream --apply ID --patch-hash HASH`, and a
+// repeated apply that returns the same commit.
 func TestD2DreamCLIApplyCoversD04(t *testing.T) {
-	fixture := newDreamFixture(t)
-	fixture.write(t, "topic.md", "# Topic\n- fact one\n")
-
-	// The CLI blocks until the result exists, so it runs in a goroutine while the
-	// stub worker answers the request branch it publishes.
-	generated := make(chan cliResult, 1)
-	go func() {
-		generated <- runMemctl(t, fixture.bin, fixture.home, fixture.env, "dream", "--runner", "deepseek")
-	}()
-	proposalID, base := waitForRequestBranch(t, fixture)
-	runWorkerInClone(t, fixture, proposalID, base, topicOrganizerStep)
-
-	var preview cliResult
-	select {
-	case preview = <-generated:
-	case <-time.After(60 * time.Second):
-		t.Fatal("dream --runner did not finish")
+	bin := buildMemctlBinary(t)
+	home, repo := h3Home(t)
+	env := h3Env(home)
+	if res := runMemctlStdin(t, bin, home, env, "# Topic\n- fact one [source: test; added: 2026-01-01]\n", "write", "topic.md", "--base", "absent", "--stdin"); res.code != 0 {
+		t.Fatalf("seed topic.md: code=%d stderr=%q", res.code, res.stderr)
 	}
-	if preview.code != 0 {
-		t.Fatalf("dream --runner: code=%d stdout=%q stderr=%q", preview.code, preview.stdout, preview.stderr)
+	project := filepath.Join(t.TempDir(), "memctl")
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	writeH3Digest(t, home, "claude-code", "sess-cli", project, 0, "organize topic")
+
+	prepOut := runMemctl(t, bin, project, env, "dream", "--prepare")
+	if prepOut.code != 0 {
+		t.Fatalf("dream --prepare: code=%d stderr=%q", prepOut.code, prepOut.stderr)
+	}
+	var prep dream.DreamPrepareBundle
+	if err := json.Unmarshal([]byte(prepOut.stdout), &prep); err != nil {
+		t.Fatalf("decode prepare: %v", err)
+	}
+	proposePayload, err := json.Marshal(map[string]any{
+		"bundleId":     prep.BundleID,
+		"baseHead":     prep.BaseHead,
+		"baseRevision": prep.BaseRevision,
+		"operations": []map[string]any{{
+			"op":             "append_entry",
+			"path":           "topic.md",
+			"fact":           "organized",
+			"sessionIndices": []int{0},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposed := runMemctlStdin(t, bin, home, env, string(proposePayload), "dream", "--propose", "--stdin")
+	if proposed.code != 0 {
+		t.Fatalf("dream --propose: code=%d stdout=%q stderr=%q", proposed.code, proposed.stdout, proposed.stderr)
 	}
 	var proposal dreamProposalJSON
-	if err := json.Unmarshal([]byte(preview.stdout), &proposal); err != nil {
-		t.Fatalf("decode proposal: %v\n%s", err, preview.stdout)
+	if err := json.Unmarshal([]byte(proposed.stdout), &proposal); err != nil {
+		t.Fatalf("decode proposal: %v\n%s", err, proposed.stdout)
 	}
-	if proposal.Status != "ready" || proposal.PatchHash == "" {
+	if proposal.Status != dream.StatusReady || proposal.PatchHash == "" {
 		t.Fatalf("proposal = %+v, want ready with a patch hash", proposal)
 	}
 
-	applied := runMemctl(t, fixture.bin, fixture.home, fixture.env, "dream", "--apply", proposal.ProposalID, "--patch-hash", proposal.PatchHash)
+	applied := runMemctl(t, bin, home, env, "dream", "--apply", proposal.ProposalID, "--patch-hash", proposal.PatchHash)
 	if applied.code != 0 {
 		t.Fatalf("dream --apply: code=%d stdout=%q stderr=%q", applied.code, applied.stdout, applied.stderr)
 	}
@@ -201,15 +268,15 @@ func TestD2DreamCLIApplyCoversD04(t *testing.T) {
 	if err := json.Unmarshal([]byte(applied.stdout), &result); err != nil || result.Commit == "" {
 		t.Fatalf("decode apply result: %v\n%s", err, applied.stdout)
 	}
-	if got := mustReadFile(t, filepath.Join(fixture.repo, "topic.md")); !strings.Contains(got, "organized") {
+	if got := mustReadFile(t, filepath.Join(repo, "topic.md")); !strings.Contains(got, "organized") {
 		t.Fatalf("apply did not write the proposal content: %q", got)
 	}
-	if localHead := gitOutput(t, fixture.env, fixture.repo, "rev-parse", "HEAD"); result.Commit != localHead {
+	if localHead := gitOutput(t, env, repo, "rev-parse", "HEAD"); result.Commit != localHead {
 		t.Fatalf("apply commit = %q, HEAD = %q", result.Commit, localHead)
 	}
 
-	commits := gitOutput(t, fixture.env, fixture.repo, "rev-list", "--count", "HEAD")
-	repeated := runMemctl(t, fixture.bin, fixture.home, fixture.env, "dream", "--apply", proposal.ProposalID, "--patch-hash", proposal.PatchHash)
+	commits := gitOutput(t, env, repo, "rev-list", "--count", "HEAD")
+	repeated := runMemctl(t, bin, home, env, "dream", "--apply", proposal.ProposalID, "--patch-hash", proposal.PatchHash)
 	if repeated.code != 0 {
 		t.Fatalf("repeated dream --apply: code=%d stderr=%q", repeated.code, repeated.stderr)
 	}
@@ -222,88 +289,114 @@ func TestD2DreamCLIApplyCoversD04(t *testing.T) {
 	if again.Commit != result.Commit {
 		t.Fatalf("repeated apply commit = %q, want %q", again.Commit, result.Commit)
 	}
-	if got := gitOutput(t, fixture.env, fixture.repo, "rev-list", "--count", "HEAD"); got != commits {
+	if got := gitOutput(t, env, repo, "rev-list", "--count", "HEAD"); got != commits {
 		t.Fatalf("repeated apply created a commit: %s -> %s", commits, got)
 	}
 }
 
-// TestD2DreamPreviewBoundCoversBusy verifies the documented concurrency limit on
-// generation tasks: a second preview while one is still waiting for its worker
-// result is rejected with 503 BUSY.
-func TestD2DreamPreviewBoundCoversBusy(t *testing.T) {
+// TestD2BaselineConsolidationEndToEnd verifies CLI prepare/propose and HTTP
+// inspection/apply for baseline consolidation using replace_entry +
+// targetEntryIds + empty sessionIndices + detailLines with no unconsumed
+// session digests.
+func TestD2BaselineConsolidationEndToEnd(t *testing.T) {
+	bin := buildMemctlBinary(t)
 	fixture := newB1Fixture(t, false)
-	fixture.write(t, "topic.md", "# Topic\n- fact\n")
-	prepareHTTPDreamFixture(t, fixture)
-	// A provider that never publishes a result keeps the first run waiting.
-	service := installDreamService(t, fixture, stubProvider{response: `{"operations":[],"warnings":[]}`})
-	service.Timeout = 5 * time.Second
-
-	first := fixture.send(t, http.MethodPost, "/api/v1/dream:preview", fmt.Sprintf(`{"runner":%q}`, dream.ProviderDeepSeek), nil)
-	mustStatus(t, first.status, http.StatusAccepted)
-	var started struct {
-		ProposalID string `json:"proposalId"`
+	if err := os.MkdirAll(filepath.Join(fixture.repo, "notes"), 0o700); err != nil {
+		t.Fatalf("create notes: %v", err)
 	}
-	if err := json.Unmarshal(first.body, &started); err != nil || started.ProposalID == "" {
-		t.Fatalf("decode preview response: %v (%s)", err, first.body)
+	fixture.update(t, "MEMORY.md", "# Memory\n\n## Index\n- [[notes/alpha]]\n- [[notes/beta]]\n")
+	fixture.write(t, "notes/alpha.md", "# Alpha\n\n- old rule one [source: agent://d1/claude/s1; added: 2026-10-01; kind: procedural]\n  legacy step 1\n")
+	fixture.write(t, "notes/beta.md", "# Beta\n\n- old rule two [source: agent://d1/codex/s2; added: 2026-10-12]\n  legacy beta\n")
+
+	env := a2Env(fixture.home, fixture.repo, true)
+	prep := runMemctl(t, bin, fixture.repo, env, "dream", "--prepare", "--include-all-files")
+	if prep.code != 0 {
+		t.Fatalf("dream --prepare: code=%d stderr=%q", prep.code, prep.stderr)
+	}
+	var bundle dream.DreamPrepareBundle
+	if err := json.Unmarshal([]byte(prep.stdout), &bundle); err != nil {
+		t.Fatalf("decode prepare bundle: %v", err)
+	}
+	if len(bundle.Sessions) != 0 {
+		t.Fatalf("expected 0 sessions for pure baseline consolidation, got %d", len(bundle.Sessions))
 	}
 
-	second := fixture.send(t, http.MethodPost, "/api/v1/dream:preview", fmt.Sprintf(`{"runner":%q}`, dream.ProviderDeepSeek), nil)
-	mustStatus(t, second.status, http.StatusServiceUnavailable)
-	mustCode(t, errorCode(t, second), "BUSY")
-
-	// Drain the first generation so the fixture is not torn down mid-run.
-	if proposal := waitForReadyProposal(t, fixture, started.ProposalID, 30*time.Second); proposal.Status != "failed" {
-		t.Fatalf("first proposal = %+v, want failed after the worker wait timed out", proposal)
-	}
-}
-
-// waitForRequestBranch polls the bare remote for the request branch the CLI
-// pushed and returns the proposal id and its baseline commit.
-func waitForRequestBranch(t *testing.T, fixture *dreamFixture) (string, string) {
-	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		listing := gitOutput(t, fixture.env, fixture.repo, "ls-remote", "--heads", fixture.bare, "refs/heads/dream/req/*")
-		for _, line := range strings.Split(listing, "\n") {
-			fields := strings.Fields(line)
-			if len(fields) != 2 {
-				continue
-			}
-			trimmed := strings.TrimPrefix(fields[1], "refs/heads/dream/req/")
-			parts := strings.Split(trimmed, "/")
-			if len(parts) == 2 {
-				return parts[0], fields[0]
+	var idAlpha, idBeta string
+	for _, bf := range bundle.Files {
+		for _, entry := range vault.ParseFile(bf.Path, bf.Revision, []byte(bf.Content)).Entries {
+			switch entry.FactText {
+			case "old rule one":
+				idAlpha = entry.ID
+			case "old rule two":
+				idBeta = entry.ID
 			}
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatal("the CLI did not publish a request branch")
-	return "", ""
-}
+	if idAlpha == "" || idBeta == "" {
+		t.Fatalf("missing entry ids: alpha=%q beta=%q", idAlpha, idBeta)
+	}
 
-// topicOrganizerStep is the deterministic worker response used by the CLI test.
-const topicOrganizerStep = `{"operations":[{"action":"update","path":"topic.md","content":"# Topic\n- organized [source: test; added: 2026-10-19]\n","rationale":"organize"}],"warnings":[]}`
-
-// runWorkerInClone runs the worker the way GitHub Actions does: in a throwaway
-// clone of the remote, never in the user's working tree.
-func runWorkerInClone(t *testing.T, fixture *dreamFixture, proposalID, base, response string) {
-	t.Helper()
-	clone := filepath.Join(t.TempDir(), "worker")
-	if out, err := gitCommandAt(fixture.home, "clone", "-q", fixture.bare, clone); err != nil {
-		t.Fatalf("clone worker: %v\n%s", err, out)
-	}
-	if out, err := gitCommandAt(clone, "checkout", "-q", base); err != nil {
-		t.Fatalf("checkout baseline: %v\n%s", err, out)
-	}
-	service := dream.NewService(dream.Source{
-		RepoPath: clone,
-		RepoID:   configRepoID(clone),
-		StateDir: filepath.Join(t.TempDir(), "state"),
+	proposeBody, err := json.Marshal(map[string]any{
+		"bundleId":     bundle.BundleID,
+		"baseHead":     bundle.BaseHead,
+		"baseRevision": bundle.BaseRevision,
+		"operations": []map[string]any{{
+			"op":             "replace_entry",
+			"path":           "notes/alpha.md",
+			"targetEntryIds": []string{idAlpha, idBeta},
+			"fact":           "consolidated rule",
+			"detailLines":    []string{"step A", "step B"},
+		}},
 	})
-	service.NewProvider = func(string) (dream.Provider, error) {
-		return stubProvider{response: response}, nil
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := service.Worker(context.Background(), dream.RequestRef(proposalID, dream.ProviderDeepSeek), base); err != nil {
-		t.Fatalf("worker: %v", err)
+	proposed := runMemctlStdin(t, bin, fixture.home, env, string(proposeBody), "dream", "--propose", "--stdin")
+	if proposed.code != 0 {
+		t.Fatalf("dream --propose: code=%d stdout=%q stderr=%q", proposed.code, proposed.stdout, proposed.stderr)
+	}
+	var prop dreamProposalJSON
+	if err := json.Unmarshal([]byte(proposed.stdout), &prop); err != nil {
+		t.Fatalf("decode propose output: %v", err)
+	}
+	if prop.Status != dream.StatusReady || prop.Runner != dream.RunnerLocal || prop.PatchHash == "" {
+		t.Fatalf("unexpected proposal: %+v", prop)
+	}
+
+	// Inspect the proposal through the HTTP API, then apply via HTTP.
+	var shown dreamProposalJSON
+	fixture.decode(t, fixture.get(t, "/api/v1/dream/"+prop.ProposalID), &shown)
+	if shown.Status != dream.StatusReady || !strings.Contains(shown.Diff, "consolidated rule") {
+		t.Fatalf("GET proposal = %+v", shown)
+	}
+
+	subscription := fixture.server.Events().Subscribe()
+	defer subscription.Close()
+
+	applyRes := fixture.send(t, http.MethodPost, "/api/v1/dream:apply",
+		fmt.Sprintf(`{"proposalId":%q,"patchHash":%q}`, prop.ProposalID, prop.PatchHash), nil)
+	mustStatus(t, applyRes.status, http.StatusOK)
+
+	deadline := time.After(5 * time.Second)
+	eventSeen := false
+	for !eventSeen {
+		select {
+		case hint := <-subscription.Hints():
+			if hint.Reason == "dream.updated" && hint.ProposalID == prop.ProposalID && hint.Status == "applied" {
+				eventSeen = true
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for dream.updated SSE event")
+		}
+	}
+
+	alpha := mustReadFile(t, filepath.Join(fixture.repo, "notes/alpha.md"))
+	wantAlpha := "# Alpha\n\n- consolidated rule [source: agent://d1/claude/s1; source: agent://d1/codex/s2; added: 2026-10-12; kind: procedural]\n  step A\n  step B\n"
+	if alpha != wantAlpha {
+		t.Fatalf("notes/alpha.md = %q, want %q", alpha, wantAlpha)
+	}
+	beta := mustReadFile(t, filepath.Join(fixture.repo, "notes/beta.md"))
+	if strings.Contains(beta, "old rule two") || strings.Contains(beta, "legacy beta") {
+		t.Fatalf("notes/beta.md still contains consolidated entry:\n%s", beta)
 	}
 }

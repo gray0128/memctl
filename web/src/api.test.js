@@ -158,31 +158,22 @@ describe('createApi', () => {
     })
   })
 
-  it('sends the Dreaming preview, status and apply requests', async () => {
+  it('sends the Dreaming status and apply requests', async () => {
     const calls = []
     const fetchImpl = async (path, init) => {
       calls.push({ path, init })
-      if (path === '/api/v1/dream:preview') {
-        return { ok: true, status: 202, json: async () => ({ proposalId: 'dp-1' }) }
-      }
       return { ok: true, status: 200, json: async () => ({ proposalId: 'dp-1' }) }
     }
-    const api = createApi({ token: 'secret', dreamSandbox: true, fetchImpl })
-    expect(api.dreamSandbox).toBe(true)
-
-    await api.dreamPreview('claude', '')
-    expect(calls[0].path).toBe('/api/v1/dream:preview')
-    expect(calls[0].init.method).toBe('POST')
-    expect(JSON.parse(calls[0].init.body)).toEqual({ runner: 'claude', baseRevision: '' })
+    const api = createApi({ token: 'secret', fetchImpl })
 
     await api.dreamProposal('dp-1')
-    expect(calls[1].path).toBe('/api/v1/dream/dp-1')
-    expect(calls[1].init.method).toBeUndefined()
+    expect(calls[0].path).toBe('/api/v1/dream/dp-1')
+    expect(calls[0].init.method).toBeUndefined()
 
     await api.dreamApply({ proposalId: 'dp-1', patchHash: 'sha256:patch' })
-    expect(calls[2].path).toBe('/api/v1/dream:apply')
-    expect(calls[2].init.method).toBe('POST')
-    expect(JSON.parse(calls[2].init.body)).toEqual({ proposalId: 'dp-1', patchHash: 'sha256:patch' })
+    expect(calls[1].path).toBe('/api/v1/dream:apply')
+    expect(calls[1].init.method).toBe('POST')
+    expect(JSON.parse(calls[1].init.body)).toEqual({ proposalId: 'dp-1', patchHash: 'sha256:patch' })
   })
 
   it('lists persisted Dreaming proposals with an optional limit', async () => {

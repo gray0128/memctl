@@ -267,8 +267,13 @@ func TestA5HookOutputContractCoversH04(t *testing.T) {
 	if plain.code != 0 {
 		t.Fatalf("start plain: code=%d stderr=%q", plain.code, plain.stderr)
 	}
-	if !strings.HasPrefix(plain.stdout, "[agent-memory] repo=") {
-		t.Fatalf("plain start output = %q", plain.stdout)
+	if !strings.HasPrefix(plain.stdout, "----- INSTRUCTIONS -----") {
+		t.Fatalf("plain start output did not start with static instructions prefix = %q", plain.stdout)
+	}
+	memIdx := strings.Index(plain.stdout, "MEMORY.md -----")
+	repoIdx := strings.Index(plain.stdout, "[agent-memory] repo=")
+	if memIdx < 0 || repoIdx < 0 || repoIdx <= memIdx {
+		t.Fatalf("expected [agent-memory] repo= after static sections (memIdx=%d repoIdx=%d):\n%s", memIdx, repoIdx, plain.stdout)
 	}
 	if strings.Contains(plain.stdout, "fatal:") || strings.Contains(plain.stdout, "From ") {
 		t.Fatalf("Git output leaked into the context:\n%s", plain.stdout)

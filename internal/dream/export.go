@@ -1,9 +1,7 @@
 package dream
 
 import (
-	"bytes"
 	"io/fs"
-	"unicode/utf8"
 
 	"github.com/gray0128/memctl/internal/memerr"
 	"github.com/gray0128/memctl/internal/vault"
@@ -11,8 +9,7 @@ import (
 
 // baselineFile is the fixed pre-image of one exported memory file. Content is
 // held in memory so the proposal diff never re-reads the main repository and no
-// exported copy is left on disk. See
-// docs/11-github-actions-dreaming.md section 2.1 step 1.
+// exported copy is left on disk.
 type baselineFile struct {
 	content  []byte
 	revision string
@@ -88,9 +85,4 @@ func exportBaseline(root *vault.Root) (*baseline, error) {
 		}
 	}
 	return base, nil
-}
-
-// utf8Text reports whether content is valid UTF-8 text without NUL bytes.
-func utf8Text(content []byte) bool {
-	return utf8.Valid(content) && bytes.IndexByte(content, 0) < 0
 }

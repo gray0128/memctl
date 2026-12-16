@@ -40,13 +40,14 @@ func (s *Service) PrepareApply(ctx context.Context, proposalID, expectedHash str
 		return ApplyPlan{}, memerr.New(memerr.InvalidArgument,
 			"the patch hash does not match proposal %s; reread the proposal before applying", proposalID)
 	}
-	if len(value.Changes) == 0 {
+	if len(value.Changes) == 0 && len(value.CorpusDigests) == 0 {
 		return ApplyPlan{}, memerr.New(memerr.InvalidArgument,
 			"proposal %s has no changes to apply", proposalID)
 	}
-	// Recompute the hash from the persisted ordered list so a record that was
-	// modified after generation is rejected instead of applied.
-	if computed := patchHash(value.Changes); computed != value.PatchHash {
+	// Recompute the hash from the persisted ordered list (or reviewed corpus
+	// digests for review-only proposals) so a record that was modified after
+	// generation is rejected instead of applied.
+	if computed := proposalPatchHash(value.Changes, value.CorpusDigests); computed != value.PatchHash {
 		return ApplyPlan{}, memerr.New(memerr.IOFailed,
 			"proposal %s record is inconsistent; generate a new proposal", proposalID)
 	}
@@ -169,6 +170,7 @@ func (s *Service) setStatus(proposalID, status, commit string) error {
 	switch status {
 	case StatusApplied:
 		value.AppliedCommit = commit
+		value.AppliedAt = s.now()
 	case StatusStale:
 		value.Error = "the repository changed since the proposal was generated; generate a new proposal"
 	}

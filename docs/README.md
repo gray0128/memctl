@@ -21,8 +21,8 @@
 | [08. pi 专用插件](./08-pi-plugin.md) | 调研结论、成熟项目对照、事件映射、分发、插件设计与适配器改动 |
 | [09. MCP 记忆工具](./09-mcp-memory-tools.md) | 受沙箱宿主下的写入通道：`memctl mcp` 子命令、工具契约、宿主注册与验收 |
 | [10. 记忆更新与过期](./10-memory-lifecycle.md) | 记忆分类、更新与删除规则、时间线边界、调研结论与后续验收要点 |
-| [11. GitHub Actions Dreaming](./11-github-actions-dreaming.md) | 基于 GitHub Actions 的远端整理架构、分支协议、多步结构化调用、内置提供商与验收 |
-| [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md) | 本地当前 Agent 交互式整理：本地会话确定性蒸馏与脱敏缓存、`dream --prepare`/`--propose` 与 MCP 工具、来源绑定守卫与验收 |
+| [11. GitHub Actions Dreaming](./11-github-actions-dreaming.md) | （已按 Wave 1 退役，移出规范图）原基于 GitHub Actions 的远端整理方案；现行单轨本地方案见 [12](./12-session-corpus-dreaming.md) 与 [20](./20-dream-v2-antirot-and-eval-plan.md) |
+| [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md) | 单轨本地 Dreaming：会话确定性蒸馏与 `PreCompact` 抢救、`dream --prepare`/`--propose`（含静态归并）、MCP 工具与 `scripts/dream-headless.sh` 无头异步调度 |
 | [13. Delta 宿主接入](./13-delta-integration.md) | Delta 的接入面调研、无 Hook 下的接入方案、`DELTA_CURRENT_THREAD_ID` 会话身份、适配器契约与验收 |
 | [14. Delta cwd 可行性](./14-delta-cwd-feasibility.md) | Delta 会话蒸馏的项目归属：cwd 归一化到项目根、实测证据、与现有实现的差距、风险与验收 |
 | [15. Delta 会话蒸馏适配](./15-delta-corpus-adaptation.md) | Delta 采集的读取路径（`thread watch`）、项目归属、回合与限额、采集器契约、失败处置与验收 |
@@ -62,6 +62,6 @@
 3. 原有直接编辑文件的习惯仅在串行场景支持，由显式 `sync --capture` 接收。自动 Hook 不再无条件提交工作树里的全部变化。这是有意的行为调整。
 4. 同步只在干净工作树上运行，不用 autostash 隐藏未提交变化。人工解冲突期间暂停自动写入和同步。
 5. 保留 Go、系统 Git 和内嵌前端方案；「单文件分发」不等于不依赖 Git，也不等于内置 AI 模型。
-6. macOS、Linux、Windows 均为目标平台，后台派生按平台验收；Dreaming 统一在 GitHub Actions 远端运行器中执行，不依赖本地 CLI runner 或平台沙箱。未验证组合标为不支持，不通过放宽安全边界补齐功能。
+6. macOS、Linux、Windows 均为目标平台，后台派生按平台验收；Dreaming 统一在本地单轨执行（由当前活跃 Agent 会话交互运行 `dream --prepare`/`--propose`，或由外部调度器通过 `scripts/dream-headless.sh` 拉起本机非交互 Agent），不依赖内置模型 API 客户端、GitHub Actions 远端运行器或平台沙箱。未验证组合标为不支持，不通过放宽安全边界补齐功能。
 
 这些取舍改变的是实现约束和适配指引，不是记忆文件格式。若后续要求多个 Agent 无改造地同时直接写同一目录，需要重新选择独立工作树等隔离模型，不能仅依靠本方案中的文件锁。

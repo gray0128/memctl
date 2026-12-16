@@ -6,6 +6,9 @@
     "Stop": [
       { "hooks": [{ "type": "command", "command": "\"$HOME/.agent-memory/bin/memctl\" sync --agent claude-code --stdin" }] }
     ],
+    "PreCompact": [
+      { "hooks": [{ "type": "command", "command": "\"$HOME/.agent-memory/bin/memctl\" sync --corpus-only --agent claude-code --stdin", "timeout": 15 }] }
+    ],
     "SessionEnd": [
       { "hooks": [{ "type": "command", "command": "\"$HOME/.agent-memory/bin/memctl\" end --agent claude-code --stdin" }] }
     ]

@@ -268,9 +268,10 @@ func TestBackfillSkipsOtherProjectsCoversD06(t *testing.T) {
 func TestBackfillKeepsConsumedDigestsCoversD06(t *testing.T) {
 	cwd := "/work/memctl"
 	home := t.TempDir()
-	writePiSession(t, home, cwd, "consumed", "旧的会话内容")
+	path := writePiSession(t, home, cwd, "consumed", "旧的会话内容")
 	cache := OpenCache(t.TempDir(), "sha256:repo")
 	now := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
+	stamp(t, path, now.Add(-2*time.Hour))
 	original := Digest{
 		SchemaVersion:    SchemaVersion,
 		Agent:            "pi",
@@ -772,5 +773,275 @@ func TestRealTimePreservesConsumedByAndIncrementalTurnsCoversP0_4(t *testing.T) 
 	}
 	if grown.ConsumedTurns != 1 || len(grown.Turns) != 2 {
 		t.Fatalf("incremental RealTime ConsumedTurns=%d len(Turns)=%d, want 1 and 2", grown.ConsumedTurns, len(grown.Turns))
+	}
+}
+
+// TestBackfillSubdirAndWorktreeCoversWave2 checks that subdirectory-escaped
+// flat directories and linked git worktrees are discovered, normalised to the
+// canonical project root, and memoized per sweep.
+func TestBackfillSubdirAndWorktreeCoversWave2(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("eval temp dir: %v", err)
+	}
+	repoRoot := filepath.Join(base, "memctl")
+	subDir := filepath.Join(repoRoot, "internal", "corpus")
+	wtRoot := filepath.Join(base, "wt-feature")
+	wtSub := filepath.Join(wtRoot, "docs")
+	otherRoot := filepath.Join(base, "memctl-other")
+	for _, dir := range []string{filepath.Join(repoRoot, ".git"), subDir, wtSub, filepath.Join(otherRoot, ".git")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+
+	home := t.TempDir()
+	writeClaudeSession(t, home, subDir, "claude-sub", "记住：Claude 子目录会话")
+	writeCodeBuddySession(t, home, subDir, "cb-sub", "记住：CodeBuddy 子目录会话")
+	writeWorkBuddySession(t, home, subDir, "wb-sub", "记住：WorkBuddy 子目录会话")
+	writePiSession(t, home, subDir, "pi-sub", "记住：Pi 子目录会话")
+	writeOmpSession(t, home, subDir, "omp-sub", "记住：OMP 子目录会话")
+	writeDSHSession(t, home, subDir, "dsh-sub", "记住：DSH 子目录会话")
+	writeClaudeSession(t, home, wtSub, "claude-wt", "记住：linked worktree 会话")
+	writeCodexSession(t, home, subDir, "codex-sub", "记住：Codex 子目录会话")
+	writeAntigravitySession(t, home, wtSub, "agy-wt", "记住：Antigravity worktree 会话")
+	// Sibling repo whose escaped name shares the `<repo>-` prefix must still be rejected.
+	writeClaudeSession(t, home, otherRoot, "other-repo", "不相关仓库")
+
+	gitCalls := make(map[string]int)
+	gitRun := func(_ context.Context, dir string, args ...string) (string, error) {
+		joined := strings.Join(args, " ")
+		gitCalls[dir+"|"+joined]++
+		if joined == "worktree list --porcelain" {
+			return "worktree " + repoRoot + "\nHEAD 1111\n\nworktree " + wtRoot + "\nHEAD 2222\n", nil
+		}
+		if joined == "rev-parse --path-format=absolute --git-common-dir --show-toplevel" {
+			switch {
+			case dir == repoRoot || strings.HasPrefix(dir, repoRoot+string(filepath.Separator)):
+				return filepath.Join(repoRoot, ".git") + "\n" + repoRoot + "\n", nil
+			case dir == wtRoot || strings.HasPrefix(dir, wtRoot+string(filepath.Separator)):
+				return filepath.Join(repoRoot, ".git") + "\n" + wtRoot + "\n", nil
+			case dir == otherRoot || strings.HasPrefix(dir, otherRoot+string(filepath.Separator)):
+				return filepath.Join(otherRoot, ".git") + "\n" + otherRoot + "\n", nil
+			}
+		}
+		return "", fmt.Errorf("unexpected git call in %q: %s", dir, joined)
+	}
+
+	cache := OpenCache(t.TempDir(), "sha256:repo")
+	now := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
+	result := Backfill(cache, BackfillRequest{
+		Cwd:    subDir,
+		Device: "testhost",
+		Home:   home,
+		Now:    func() time.Time { return now },
+		GitRun: gitRun,
+	})
+	if result.Collected != 9 {
+		t.Fatalf("collected = %d, want 9 (%+v)", result.Collected, result)
+	}
+	if result.SkippedProject == 0 {
+		t.Fatalf("expected sibling repo to be skipped, got %+v", result)
+	}
+	wantKey := CwdKey(repoRoot)
+	for _, item := range []struct{ agent, sid string }{
+		{"claude-code", "claude-sub"},
+		{"codebuddy", "cb-sub"},
+		{"workbuddy", "wb-sub"},
+		{"pi", "pi-sub"},
+		{"omp", "omp-sub"},
+		{"dsh", "dsh-sub"},
+		{"claude-code", "claude-wt"},
+		{"codex", "codex-sub"},
+		{"antigravity", "agy-wt"},
+	} {
+		d, ok := cache.Load(item.agent, item.sid)
+		if !ok {
+			t.Fatalf("%s/%s was not collected", item.agent, item.sid)
+		}
+		if d.CwdKey != wantKey || d.CwdBase != "memctl" {
+			t.Fatalf("%s/%s project = %q/%q, want memctl/%q", item.agent, item.sid, d.CwdBase, d.CwdKey, wantKey)
+		}
+	}
+	if _, ok := cache.Load("claude-code", "other-repo"); ok {
+		t.Fatal("sibling repo with prefix collision must not be collected")
+	}
+	if got := gitCalls[subDir+"|rev-parse --path-format=absolute --git-common-dir --show-toplevel"]; got != 1 {
+		t.Fatalf("expected memoized ResolveProjectRoot to call git once for %q, got %d", subDir, got)
+	}
+}
+
+// TestBackfillIncrementalPreservesConsumedTurnsCoversWave2 checks that Backfill
+// re-distills a session only when the file mtime advances past SourceMtime,
+// preserves ConsumedBy/ConsumedRevision/ConsumedTurns/WroteMemoryInSess, and
+// only increments Collected when digest content actually changed.
+func TestBackfillIncrementalPreservesConsumedTurnsCoversWave2(t *testing.T) {
+	cwd := "/work/memctl"
+	home := t.TempDir()
+	sid := "inc-session"
+	path := writeClaudeSession(t, home, cwd, sid, "第一轮：记住只推标签")
+	t0 := time.Date(2026, 10, 20, 10, 0, 0, 0, time.UTC)
+	stamp(t, path, t0)
+
+	cache := OpenCache(t.TempDir(), "sha256:repo")
+	first := Backfill(cache, BackfillRequest{
+		Cwd:    cwd,
+		Device: "testhost",
+		Home:   home,
+		Now:    func() time.Time { return t0.Add(time.Minute) },
+	})
+	if first.Collected != 1 {
+		t.Fatalf("first collected = %d, want 1", first.Collected)
+	}
+
+	d, ok := cache.Load("claude-code", sid)
+	if !ok || d.SourceMtime == "" {
+		t.Fatalf("expected SourceMtime on collected digest: %+v ok=%v", d, ok)
+	}
+	d.ConsumedBy = "dp-inc-1"
+	d.ConsumedRevision = "sha256:rev1"
+	d.WroteMemoryInSess = true
+	if err := cache.Save(d); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	// Touch file mtime without changing turns: re-distill updates SourceMtime,
+	// preserves consumption metadata, and reports Collected == 0.
+	t1 := t0.Add(5 * time.Minute)
+	stamp(t, path, t1)
+	unchanged := Backfill(cache, BackfillRequest{
+		Cwd:    cwd,
+		Device: "testhost",
+		Home:   home,
+		Now:    func() time.Time { return t1.Add(time.Minute) },
+	})
+	if unchanged.Files != 1 || unchanged.Collected != 0 {
+		t.Fatalf("unchanged backfill = %+v, want Files=1 Collected=0", unchanged)
+	}
+	d1, _ := cache.Load("claude-code", sid)
+	if d1.ConsumedBy != "dp-inc-1" || d1.ConsumedRevision != "sha256:rev1" || d1.ConsumedTurns != 1 || !d1.WroteMemoryInSess {
+		t.Fatalf("metadata lost on unchanged re-distill: %+v", d1)
+	}
+	if d1.UpdatedAt != d.UpdatedAt {
+		t.Fatalf("UpdatedAt changed on unchanged re-distill: %q -> %q", d.UpdatedAt, d1.UpdatedAt)
+	}
+
+	// Append a tool outcome to the same turn (tests turnsEqual comparing ToolOutcomes).
+	t2 := t0.Add(10 * time.Minute)
+	withOutcome := strings.Join([]string{
+		`{"type":"user","timestamp":"2026-10-20T01:00:00Z","cwd":"` + cwd + `","sessionId":"` + sid + `","message":{"role":"user","content":"第一轮：记住只推标签"}}`,
+		`{"type":"assistant","timestamp":"2026-10-20T01:00:03Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"make release"}}]}}`,
+		`{"type":"user","timestamp":"2026-10-20T01:00:04Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"error: release disabled"}]}}`,
+		`{"type":"assistant","timestamp":"2026-10-20T01:00:05Z","message":{"role":"assistant","content":[{"type":"text","text":"收到。"}]}}`,
+	}, "\n")
+	writeNested(t, path, withOutcome)
+	stamp(t, path, t2)
+
+	outcomeRes := Backfill(cache, BackfillRequest{
+		Cwd:    cwd,
+		Device: "testhost",
+		Home:   home,
+		Now:    func() time.Time { return t2.Add(time.Minute) },
+	})
+	if outcomeRes.Collected != 1 {
+		t.Fatalf("outcome update collected = %d, want 1 (%+v)", outcomeRes.Collected, outcomeRes)
+	}
+
+	// Append a second turn: ConsumedBy/ConsumedRevision/WroteMemoryInSess remain
+	// and ConsumedTurns stays 1.
+	t3 := t0.Add(15 * time.Minute)
+	twoTurns := withOutcome + "\n" + strings.Join([]string{
+		`{"type":"user","timestamp":"2026-10-20T01:05:00Z","cwd":"` + cwd + `","sessionId":"` + sid + `","message":{"role":"user","content":"第二轮：增量内容"}}`,
+		`{"type":"assistant","timestamp":"2026-10-20T01:05:05Z","message":{"role":"assistant","content":[{"type":"text","text":"明白。"}]}}`,
+	}, "\n")
+	writeNested(t, path, twoTurns)
+	stamp(t, path, t3)
+
+	grownRes := Backfill(cache, BackfillRequest{
+		Cwd:    cwd,
+		Device: "testhost",
+		Home:   home,
+		Now:    func() time.Time { return t3.Add(time.Minute) },
+	})
+	if grownRes.Collected != 1 {
+		t.Fatalf("grown backfill collected = %d, want 1 (%+v)", grownRes.Collected, grownRes)
+	}
+	grown, _ := cache.Load("claude-code", sid)
+	if grown.ConsumedBy != "dp-inc-1" || grown.ConsumedRevision != "sha256:rev1" || !grown.WroteMemoryInSess {
+		t.Fatalf("consumption metadata lost on growth: %+v", grown)
+	}
+	if grown.ConsumedTurns != 1 || len(grown.Turns) != 2 {
+		t.Fatalf("ConsumedTurns=%d len(Turns)=%d, want 1 and 2", grown.ConsumedTurns, len(grown.Turns))
+	}
+}
+
+// TestBackfillCrossProjectFilterCoversWave2 checks that BackfillRequest.Project
+// discovers and backfills another project's logs across flat and sniffed
+// stores, whether targeted by cwdBase or sha256 cwdKey.
+func TestBackfillCrossProjectFilterCoversWave2(t *testing.T) {
+	currentCwd := "/work/memctl"
+	targetA := "/work/alpha"
+	targetB := "/work/beta/api"
+	targetC := "/work/gamma/api"
+
+	home := t.TempDir()
+	now := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
+
+	// Sessions for current project (must not be collected when Project targets another project).
+	stamp(t, writeClaudeSession(t, home, currentCwd, "curr-1", "当前项目"), now.Add(-time.Hour))
+	// Sessions for targetA (alpha) across flat + sniffed stores.
+	stamp(t, writeClaudeSession(t, home, targetA, "alpha-claude", "alpha claude"), now.Add(-time.Hour))
+	stamp(t, writePiSession(t, home, targetA, "alpha-pi", "alpha pi"), now.Add(-time.Hour))
+	stamp(t, writeDSHSession(t, home, targetA, "alpha-dsh", "alpha dsh"), now.Add(-time.Hour))
+	stamp(t, writeCodexSession(t, home, targetA, "alpha-codex", "alpha codex"), now.Add(-time.Hour))
+	stamp(t, writeAntigravitySession(t, home, targetA, "alpha-agy", "alpha agy"), now.Add(-time.Hour))
+	// Sessions for two distinct projects sharing cwdBase "api".
+	stamp(t, writeCodeBuddySession(t, home, targetB, "beta-api", "beta api"), now.Add(-time.Hour))
+	stamp(t, writeWorkBuddySession(t, home, targetC, "gamma-api", "gamma api"), now.Add(-time.Hour))
+
+	// 1. Target by cwdBase ("alpha").
+	cacheA := OpenCache(t.TempDir(), "sha256:repo")
+	resA := Backfill(cacheA, BackfillRequest{
+		Cwd:     currentCwd,
+		Project: "alpha",
+		Device:  "testhost",
+		Home:    home,
+		Now:     func() time.Time { return now },
+	})
+	if resA.Collected != 5 {
+		t.Fatalf("alpha collected = %d, want 5 (%+v)", resA.Collected, resA)
+	}
+	for _, item := range []struct{ agent, sid string }{
+		{"claude-code", "alpha-claude"},
+		{"pi", "alpha-pi"},
+		{"dsh", "alpha-dsh"},
+		{"codex", "alpha-codex"},
+		{"antigravity", "alpha-agy"},
+	} {
+		if _, ok := cacheA.Load(item.agent, item.sid); !ok {
+			t.Fatalf("missing %s/%s in cross-project backfill", item.agent, item.sid)
+		}
+	}
+	if _, ok := cacheA.Load("claude-code", "curr-1"); ok {
+		t.Fatal("current project session should not be collected when Project targets alpha")
+	}
+
+	// 2. Target by sha256 cwdKey (only targetB, not targetC which shares cwdBase "api").
+	cacheB := OpenCache(t.TempDir(), "sha256:repo")
+	resB := Backfill(cacheB, BackfillRequest{
+		Cwd:     currentCwd,
+		Project: CwdKey(targetB),
+		Device:  "testhost",
+		Home:    home,
+		Now:     func() time.Time { return now },
+	})
+	if resB.Collected != 1 {
+		t.Fatalf("targetB collected = %d, want 1 (%+v)", resB.Collected, resB)
+	}
+	if _, ok := cacheB.Load("codebuddy", "beta-api"); !ok {
+		t.Fatal("missing beta-api")
+	}
+	if _, ok := cacheB.Load("workbuddy", "gamma-api"); ok {
+		t.Fatal("gamma-api has a different cwdKey and must not be collected")
 	}
 }

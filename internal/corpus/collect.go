@@ -1,6 +1,7 @@
 package corpus
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"strings"
@@ -29,6 +30,11 @@ type Collector struct {
 	SuspiciousMatcher func(string) bool
 	// Now is the injectable clock.
 	Now func() time.Time
+	// GitRun optionally runs Git commands to normalise subdirectories and
+	// worktrees to the canonical project root.
+	GitRun func(context.Context, string, ...string) (string, error)
+	// resolveRoot optionally memoizes ResolveProjectRoot across a backfill sweep.
+	resolveRoot func(string) string
 }
 
 // parseInput is what one host parser returns before the digest is assembled.
@@ -118,7 +124,18 @@ func (c Collector) digestFrom(agent, fallbackSID string, parsed parseInput) (Dig
 	if IsHostConfigDir(cwd) {
 		return Digest{}, false
 	}
-	cwd = evalSymlinksSafe(cwd)
+	if cwd != "" {
+		if c.resolveRoot != nil {
+			cwd = c.resolveRoot(cwd)
+		} else if c.GitRun != nil {
+			cwd = ResolveProjectRoot(context.Background(), c.GitRun, cwd)
+		} else {
+			cwd = evalSymlinksSafe(cwd)
+		}
+		if IsHostConfigDir(cwd) {
+			return Digest{}, false
+		}
+	}
 	now := c.now()
 	return Digest{
 		SchemaVersion:     SchemaVersion,

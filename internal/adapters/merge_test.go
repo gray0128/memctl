@@ -73,6 +73,7 @@ func TestJSONMergePreservesUserConfigAndIsIdempotent(t *testing.T) {
 		`"PreToolUse"`,
 		`start --agent claude-code --stdin`,
 		`sync --agent claude-code --stdin`,
+		`sync --corpus-only --agent claude-code --stdin`,
 		`end --agent claude-code --stdin`,
 	} {
 		if !strings.Contains(merged, want) {
@@ -109,8 +110,8 @@ func TestJSONMergeCreatesContainerAndReplacesManagedEntry(t *testing.T) {
 	if strings.Contains(merged, "/opt/memctl") {
 		t.Fatalf("the stale managed entry was not removed:\n%s", merged)
 	}
-	if strings.Count(merged, "memctl") != 3 {
-		t.Fatalf("expected exactly three managed commands, got:\n%s", merged)
+	if strings.Count(merged, "memctl") != 4 {
+		t.Fatalf("expected exactly four managed commands, got:\n%s", merged)
 	}
 }
 

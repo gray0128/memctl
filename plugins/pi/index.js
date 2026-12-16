@@ -18,6 +18,7 @@ const SECTION_NAME = 'memctl'
 const START_TIMEOUT_MS = 20_000
 const START_WAIT_MS = 8_000
 const SYNC_TIMEOUT_MS = 15_000
+const PRECOMPACT_TIMEOUT_MS = 3_000
 const END_JOIN_MS = 1_500
 const MAX_START_BYTES = 1024 * 1024
 const MAX_STDERR_BYTES = 8 * 1024
@@ -66,8 +67,8 @@ function executableName(value) {
  * only when pi exposes one, so a pi version without `getSessionFile()` behaves
  * exactly as before and memctl skips local distillation.
  */
-export function syncArgs(state, command = 'sync') {
-  const args = [command, '--agent', state.agent, '--sid', state.id]
+export function syncArgs(state, command = 'sync', extraFlags = []) {
+  const args = [command, ...extraFlags, '--agent', state.agent, '--sid', state.id]
   if (typeof state.transcript === 'string' && state.transcript !== '') {
     args.push('--transcript', state.transcript)
   }
@@ -87,6 +88,7 @@ export function createBridge(options = {}) {
     startTimeoutMs = START_TIMEOUT_MS,
     startWaitMs = START_WAIT_MS,
     syncTimeoutMs = SYNC_TIMEOUT_MS,
+    preCompactTimeoutMs = PRECOMPACT_TIMEOUT_MS,
     endJoinMs = END_JOIN_MS,
     maxStartBytes = MAX_START_BYTES,
   } = options
@@ -205,6 +207,7 @@ export function createBridge(options = {}) {
         startSettled: false,
         controller: new AbortController(),
         syncChild: null,
+        preCompactChild: null,
         syncRunning: false,
         syncPending: false,
         runCovered: false,
@@ -368,6 +371,42 @@ export function createBridge(options = {}) {
       })
   }
 
+  async function onSessionBeforeCompact(_event, ctx) {
+    try {
+      const state = stateFor(ctx)
+      if (state === undefined) return undefined
+      const transcript = sessionTranscript(ctx)
+      if (transcript !== null) state.transcript = transcript
+      const bin = state.bin ?? resolveBinary()
+      if (bin === null) {
+        logMissingBinary()
+        return undefined
+      }
+      state.bin = bin
+      const result = await runCommand(bin, syncArgs(state, 'sync', ['--corpus-only']), {
+        timeoutMs: preCompactTimeoutMs,
+        cwd: state.cwd,
+        capture: false,
+        signal: state.controller.signal,
+        onSpawn: (child) => {
+          state.preCompactChild = child
+        },
+      })
+      state.preCompactChild = null
+      if (state.disposed || disposed) return undefined
+      if (result.error !== undefined) {
+        warn(`session ${state.id} pre-compact snapshot failed`, result.error)
+      } else if (result.timedOut) {
+        warn(`session ${state.id} pre-compact snapshot timed out after ${preCompactTimeoutMs} ms`)
+      } else if (result.code !== 0) {
+        warn(`session ${state.id} pre-compact snapshot exited with ${result.code ?? result.signal}: ${tail(result.stderr)}`)
+      }
+    } catch (error) {
+      warn('session_before_compact listener failed', error)
+    }
+    return undefined
+  }
+
   async function onSessionShutdown(event, ctx) {
     try {
       const id = sessionId(ctx)
@@ -398,6 +437,8 @@ export function createBridge(options = {}) {
     state.startChild = null
     killChild(state.syncChild)
     state.syncChild = null
+    killChild(state.preCompactChild)
+    state.preCompactChild = null
   }
 
   async function dispose() {
@@ -582,6 +623,7 @@ export function createBridge(options = {}) {
     onBeforeAgentStart,
     onAgentEnd,
     onAgentSettled,
+    onSessionBeforeCompact,
     onSessionShutdown,
     dispose,
     resolveBinary,
@@ -601,6 +643,7 @@ export default function memctlPi(pi) {
     ['before_agent_start', bridge.onBeforeAgentStart],
     ['agent_settled', bridge.onAgentSettled],
     ['agent_end', bridge.onAgentEnd],
+    ['session_before_compact', bridge.onSessionBeforeCompact],
     ['session_shutdown', bridge.onSessionShutdown],
   ]
   for (const [event, handler] of listeners) {

@@ -39,17 +39,6 @@ export function createApi(options = {}) {
   const token = options.token !== undefined ? options.token : metaContent('memctl-token')
   const readOnly =
     options.readOnly !== undefined ? options.readOnly : metaContent('memctl-readonly') === 'true'
-  // The Dreaming backend state is injected into the page like the read-only
-  // flag: generation stays disabled until the repository has a confirmed
-  // private remote and a managed Actions workflow pinned to this memctl
-  // version. `dreamSandbox` keeps its historical name because the panel
-  // contract already used it.
-  const dreamSandbox =
-    options.dreamSandbox !== undefined
-      ? options.dreamSandbox
-      : metaContent('memctl-dream-sandbox') === 'available'
-  const dreamReason =
-    options.dreamReason !== undefined ? options.dreamReason : metaContent('memctl-dream-reason')
 
   async function request(path, init = {}) {
     const send = async () => {
@@ -74,8 +63,6 @@ export function createApi(options = {}) {
   return {
     token,
     readOnly,
-    dreamSandbox,
-    dreamReason,
     snapshot: (signal) => request('/api/v1/snapshot', { signal }),
     file: (path, signal) => request(`/api/v1/files/${encodeFilePath(path)}`, { signal }),
     entries: (params, signal) => request(`/api/v1/entries${buildQuery(params)}`, { signal }),
@@ -132,19 +119,16 @@ export function createApi(options = {}) {
     revertCommit: (hash, baseRevision) =>
       writeJSON(`/api/v1/audit/${encodeURIComponent(hash)}/revert`, 'POST', { baseRevision }),
 
-    // Dreaming. Generation returns 202 with a proposal id; the view polls the
-    // proposal until it is ready. Applying quotes the patchHash of the
-    // reviewed proposal so a changed proposal can never be applied under a
+    // Dreaming. Proposals are generated locally via `memctl dream --prepare`
+    // and `memctl dream --propose` (or MCP). Applying quotes the patchHash of
+    // the reviewed proposal so a changed proposal can never be applied under a
     // stale hash. See docs/03-workflows-and-dataflows.md section 6.
     //
     // dreamList backs the proposal table of the 整理 view. It lists every
-    // persisted proposal, including the `local-agent` ones produced by
-    // `memctl dream --propose`, so a proposal from the current agent session is
-    // reviewable without a remote or the Actions workflow. See
+    // persisted proposal so a proposal from the current agent session (or a
+    // historical proposal) can be reviewed and applied. See
     // docs/04-ui-and-cli-specification.md section 4.
     dreamList: (limit, signal) => request(`/api/v1/dream${buildQuery({ limit })}`, { signal }),
-    dreamPreview: (runner, baseRevision) =>
-      writeJSON('/api/v1/dream:preview', 'POST', { runner, baseRevision: baseRevision || '' }),
     dreamProposal: (proposalId, signal) =>
       request(`/api/v1/dream/${encodeURIComponent(proposalId)}`, { signal }),
     dreamApply: (payload) => writeJSON('/api/v1/dream:apply', 'POST', payload),

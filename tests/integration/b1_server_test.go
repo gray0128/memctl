@@ -299,9 +299,10 @@ func TestB1ReadOnlyCoversA03(t *testing.T) {
 		mustStatus(t, res.status, http.StatusForbidden)
 		mustCode(t, errorCode(t, res), "READ_ONLY")
 	}
-	// Unimplemented management routes are still rejected in read-only mode
-	// instead of falling through to a method-not-allowed placeholder.
-	for _, target := range []string{"/api/v1/sync", "/api/v1/doctor:fix", "/api/v1/dream:preview"} {
+	// Unimplemented or write-gated management routes are still rejected in
+	// read-only mode instead of falling through to a method-not-allowed
+	// placeholder.
+	for _, target := range []string{"/api/v1/sync", "/api/v1/doctor:fix", "/api/v1/dream:apply"} {
 		res := fixture.do(t, http.MethodPost, "http://127.0.0.1:18420"+target, b1Token, "127.0.0.1:18420", "")
 		mustStatus(t, res.status, http.StatusForbidden)
 		mustCode(t, errorCode(t, res), "READ_ONLY")

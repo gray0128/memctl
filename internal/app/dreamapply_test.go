@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gray0128/memctl/internal/config"
+	"github.com/gray0128/memctl/internal/corpus"
 	"github.com/gray0128/memctl/internal/dream"
 	"github.com/gray0128/memctl/internal/memerr"
 	"github.com/gray0128/memctl/internal/vault"
@@ -17,136 +18,88 @@ import (
 // This file verifies the explicit Dreaming apply of stage D-2 (T036) at the
 // application layer: an ordered proposal commits through the managed
 // transaction, a repeated apply returns the original commit, a moved baseline
-// is refused and an interrupted apply recovers without committing twice. It
-// uses a pass-through sandbox and a synthetic runner, so no kernel sandbox is
-// required.
+// is refused and an interrupted apply recovers without committing twice.
 
-// appStubProvider answers every worker call with the same structured step.
-type appStubProvider struct{ response string }
-
-func (p appStubProvider) ID() string    { return dream.ProviderDeepSeek }
-func (p appStubProvider) Model() string { return "stub-model" }
-
-func (p appStubProvider) Complete(context.Context, dream.CompletionRequest) (string, error) {
-	return p.response, nil
-}
-
-// withDreamBackend gives the application service a Dreaming backend that can
-// start: a bare origin, a confirmed private remote, the managed workflow and an
-// injected provider. Generation then publishes a request branch and the worker
-// answers it through the same repository, exactly as the Actions job would.
-func withDreamBackend(t *testing.T, service *App) {
+// proposeLocalWithOps prepares a local bundle with one live digest and submits
+// the given structured operations to DreamProposeLocal, returning the stored
+// ready proposal.
+func proposeLocalWithOps(t *testing.T, service *App, now time.Time, ops ...dream.DreamOperation) dream.Proposal {
 	t.Helper()
-	repo := service.cfg.RepoPath
-	bare := filepath.Join(t.TempDir(), "origin.git")
-	runGit(t, filepath.Dir(bare), "init", "-q", "--bare", "-b", "main", bare)
-	runGit(t, repo, "remote", "add", "origin", bare)
-	runGit(t, repo, "push", "-q", "-u", "origin", "main")
-	// The application service records the approval through the same init path
-	// the CLI uses, so the fixture cannot drift from the real precondition.
-	if _, err := service.Init(context.Background(), InitOptions{RemoteURL: bare, ConfirmPrivate: true, Interactive: false}); err != nil {
-		t.Fatalf("confirm remote: %v", err)
-	}
-	if _, err := service.InitDreamWorkflow(context.Background(), "v0.7.0"); err != nil {
-		t.Fatalf("install workflow: %v", err)
-	}
-	runGit(t, repo, "push", "-q", "origin", "main")
-}
-
-// previewWithStubWorker generates one proposal end to end: the application
-// service publishes the request branch and a separate service over the same
-// repository answers it with the deterministic provider, exactly as the Actions
-// job does for a real run.
-func previewWithStubWorker(t *testing.T, service *App) dream.Proposal {
-	t.Helper()
+	t.Setenv("HOME", t.TempDir())
 	ctx := context.Background()
-	started, err := service.DreamBegin(ctx, dream.ProviderDeepSeek, "")
-	if err != nil {
-		t.Fatalf("DreamBegin: %v", err)
-	}
-	// GitHub Actions checks out a throwaway clone. The worker must not run in the
-	// user's work tree, or its result would change the repository between
-	// generation and apply.
-	repositoryPath := service.cfg.RepoPath
-	remoteURL := runGit(t, repositoryPath, "remote", "get-url", "origin")
-	workerDir := filepath.Join(t.TempDir(), "worker")
-	runGit(t, filepath.Dir(workerDir), "clone", "-q", remoteURL, workerDir)
-	workerSvc := dream.NewService(dream.Source{
-		RepoPath: config.Canonical(workerDir),
-		RepoID:   config.RepoID(workerDir),
-		StateDir: filepath.Join(t.TempDir(), "worker-state"),
-	})
-	workerSvc.NewProvider = func(string) (dream.Provider, error) {
-		return appStubProvider{response: dreamOrganizerBody}, nil
-	}
-	if _, err := workerSvc.Worker(ctx, dream.RequestRef(started.ProposalID, dream.ProviderDeepSeek), started.BaseHead); err != nil {
-		t.Fatalf("worker: %v", err)
-	}
-	proposal, err := service.DreamRun(ctx, started.ProposalID)
-	if err != nil {
-		t.Fatalf("DreamRun: %v", err)
-	}
-	return proposal
-}
 
-// withDreamProvider injects the deterministic worker provider.
-func withDreamProvider(t *testing.T, service *App, response string) {
-	t.Helper()
 	dreamSvc := dream.NewService(dream.Source{
 		RepoPath: config.Canonical(service.cfg.RepoPath),
 		RepoID:   config.RepoID(service.cfg.RepoPath),
 		StateDir: service.cfg.StateDir,
 	})
-	dreamSvc.Timeout = 20 * time.Second
-	dreamSvc.PollInterval = 20 * time.Millisecond
-	dreamSvc.NewProvider = func(string) (dream.Provider, error) { return appStubProvider{response: response}, nil }
+	if !now.IsZero() {
+		dreamSvc.Now = func() time.Time { return now }
+	} else {
+		now = time.Now().UTC()
+	}
 	service.SetDreamService(dreamSvc)
-}
 
-// previewWithResponse generates one proposal whose worker answers with the
-// given operations JSON. It mirrors previewWithStubWorker but lets a test choose
-// the file content, which is how the delete-window case is built.
-func previewWithResponse(t *testing.T, service *App, response string) dream.Proposal {
-	t.Helper()
-	ctx := context.Background()
-	started, err := service.DreamBegin(ctx, dream.ProviderDeepSeek, "")
-	if err != nil {
-		t.Fatalf("DreamBegin: %v", err)
+	project := filepath.Join(t.TempDir(), "memctl")
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatalf("create project: %v", err)
 	}
-	repositoryPath := service.cfg.RepoPath
-	remoteURL := runGit(t, repositoryPath, "remote", "get-url", "origin")
-	workerDir := filepath.Join(t.TempDir(), "worker")
-	runGit(t, filepath.Dir(workerDir), "clone", "-q", remoteURL, workerDir)
-	workerSvc := dream.NewService(dream.Source{
-		RepoPath: config.Canonical(workerDir),
-		RepoID:   config.RepoID(workerDir),
-		StateDir: filepath.Join(t.TempDir(), "worker-state"),
+	day := now.UTC().Format("2006-01-02")
+	cache := corpus.OpenCache(service.cfg.StateDir, config.RepoID(service.cfg.RepoPath))
+	if err := cache.Save(corpus.Digest{
+		SchemaVersion: corpus.SchemaVersion,
+		Agent:         "claude-code",
+		SessionID:     "sess-app",
+		SourceTag:     "agent://device-1/claude-code/sess-app",
+		Date:          day,
+		UpdatedAt:     now.UTC().Format(time.RFC3339),
+		CwdBase:       corpus.CwdBase(project),
+		CwdKey:        corpus.CwdKey(project),
+		Turns:         []corpus.Turn{{User: "apply dream test", Assistant: "ok"}},
+	}); err != nil {
+		t.Fatalf("save digest: %v", err)
+	}
+
+	bundle, err := service.DreamPrepareLocal(ctx, dream.PrepareRequest{Cwd: project})
+	if err != nil {
+		t.Fatalf("DreamPrepareLocal: %v", err)
+	}
+	result, err := service.DreamProposeLocal(ctx, dream.DreamProposeInput{
+		BundleID:     bundle.BundleID,
+		BaseHead:     bundle.BaseHead,
+		BaseRevision: bundle.BaseRevision,
+		Operations:   ops,
 	})
-	workerSvc.NewProvider = func(string) (dream.Provider, error) {
-		return appStubProvider{response: response}, nil
-	}
-	if _, err := workerSvc.Worker(ctx, dream.RequestRef(started.ProposalID, dream.ProviderDeepSeek), started.BaseHead); err != nil {
-		t.Fatalf("worker: %v", err)
-	}
-	proposal, err := service.DreamRun(ctx, started.ProposalID)
 	if err != nil {
-		t.Fatalf("DreamRun: %v", err)
+		t.Fatalf("DreamProposeLocal: %v", err)
+	}
+	proposal, err := service.DreamProposal(ctx, result.ProposalID)
+	if err != nil {
+		t.Fatalf("DreamProposal: %v", err)
 	}
 	return proposal
 }
 
-// dreamOrganizerBody is the deterministic worker response of the app tests.
-const dreamOrganizerBody = `{"operations":[{"action":"update","path":"MEMORY.md","content":"# Memory\n\n## Index\n- [[topic]]\n- [[new]]\n","rationale":"index"},{"action":"create","path":"new.md","content":"# New\n- added [source: test; added: 2026-10-19]\n","rationale":"split"}],"warnings":[]}`
+// proposeNewTopic generates one ready local-agent proposal that creates new.md
+// and links it from MEMORY.md.
+func proposeNewTopic(t *testing.T, service *App) dream.Proposal {
+	t.Helper()
+	return proposeLocalWithOps(t, service, time.Time{}, dream.DreamOperation{
+		Op:             dream.OpAppendEntry,
+		Path:           "new.md",
+		Fact:           "added",
+		SessionIndices: []int{0},
+	})
+}
 
 // TestApplyDreamCommitsAndIsIdempotentCoversD04 covers the successful apply and
 // the repeated apply of D04: the second call returns the same commit and does
 // not create a second commit.
 func TestApplyDreamCommitsAndIsIdempotentCoversD04(t *testing.T) {
 	service, repo := newTestService(t)
-	withDreamBackend(t, service)
 	ctx := context.Background()
 
-	proposal := previewWithStubWorker(t, service)
+	proposal := proposeNewTopic(t, service)
 	if proposal.Status != dream.StatusReady || proposal.PatchHash == "" {
 		t.Fatalf("proposal = %+v, want ready with a patch hash", proposal)
 	}
@@ -166,7 +119,7 @@ func TestApplyDreamCommitsAndIsIdempotentCoversD04(t *testing.T) {
 			t.Fatalf("apply commit message %q is missing %q", message, want)
 		}
 	}
-	if got := readTestFile(t, filepath.Join(repo, "new.md")); got != "# New\n- added [source: test; added: 2026-10-19]\n" {
+	if got := readTestFile(t, filepath.Join(repo, "new.md")); !strings.Contains(got, "- added [source: agent://device-1/claude-code/sess-app; added: ") {
 		t.Fatalf("created file content = %q", got)
 	}
 	if got := readTestFile(t, filepath.Join(repo, "MEMORY.md")); got == testInitialMemory {
@@ -201,10 +154,9 @@ func TestApplyDreamCommitsAndIsIdempotentCoversD04(t *testing.T) {
 // proposal stale and leaves every proposed path untouched.
 func TestApplyDreamRefusesStaleBaselineCoversD02(t *testing.T) {
 	service, repo := newTestService(t)
-	withDreamBackend(t, service)
 	ctx := context.Background()
 
-	proposal := previewWithStubWorker(t, service)
+	proposal := proposeNewTopic(t, service)
 	// Move the repository with an unrelated managed commit.
 	if _, err := service.Apply(ctx, MutationRequest{
 		BaseRevision: proposal.BaseRevision,
@@ -246,10 +198,9 @@ func TestApplyDreamRefusesStaleBaselineCoversD02(t *testing.T) {
 // written must not commit the proposal twice.
 func TestApplyDreamRecoversInterruptedApplyCoversD04(t *testing.T) {
 	service, repo := newTestService(t)
-	withDreamBackend(t, service)
 	ctx := context.Background()
 
-	proposal := previewWithStubWorker(t, service)
+	proposal := proposeNewTopic(t, service)
 
 	service.testFault = func(stage string) error {
 		if stage == "after-commit" {
@@ -288,10 +239,9 @@ func TestApplyDreamRecoversInterruptedApplyCoversD04(t *testing.T) {
 // never overwritten, and the retry stops for manual recovery.
 func TestApplyDreamRefusesToOverwriteManualEdit(t *testing.T) {
 	service, repo := newTestService(t)
-	withDreamBackend(t, service)
 	ctx := context.Background()
 
-	proposal := previewWithStubWorker(t, service)
+	proposal := proposeNewTopic(t, service)
 
 	service.testFault = func(stage string) error {
 		if stage == "after-write:0" {
@@ -323,10 +273,9 @@ func TestApplyDreamRefusesToOverwriteManualEdit(t *testing.T) {
 // applied under the exact patch hash it was reviewed with.
 func TestApplyDreamRejectsPatchHashMismatch(t *testing.T) {
 	service, repo := newTestService(t)
-	withDreamBackend(t, service)
 	ctx := context.Background()
 
-	proposal := previewWithStubWorker(t, service)
+	proposal := proposeNewTopic(t, service)
 	commits := commitCount(t, repo)
 	_, applyErr := service.ApplyDream(ctx, proposal.ProposalID, "sha256:not-the-hash")
 	requireContractCode(t, applyErr, memerr.InvalidArgument)
@@ -347,10 +296,9 @@ func TestApplyDreamRejectsPatchHashMismatch(t *testing.T) {
 // stay applyable instead of being turned into a terminal stale record.
 func TestApplyDreamRefusesDirtyTreeWithoutStaling(t *testing.T) {
 	service, repo := newTestService(t)
-	withDreamBackend(t, service)
 	ctx := context.Background()
 
-	proposal := previewWithStubWorker(t, service)
+	proposal := proposeNewTopic(t, service)
 	// An untracked file makes the worktree dirty without moving the revision
 	// digest a clean checkout would report.
 	writeTestFile(t, filepath.Join(repo, "untracked.md"), "# untracked\n", 0o644)
@@ -376,10 +324,9 @@ func TestApplyDreamRefusesDirtyTreeWithoutStaling(t *testing.T) {
 // the only proof and leaving the proposal stale.
 func TestRecoverRollbackRecordsAppliedDream(t *testing.T) {
 	service, repo := newTestService(t)
-	withDreamBackend(t, service)
 	ctx := context.Background()
 
-	proposal := previewWithStubWorker(t, service)
+	proposal := proposeNewTopic(t, service)
 
 	service.testFault = func(stage string) error {
 		if stage == "after-commit" {

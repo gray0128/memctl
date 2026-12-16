@@ -1,17 +1,16 @@
-// Package dream implements the Dreaming pipeline: it fixes a clean repository
-// baseline, publishes it as the GitHub Actions request branch, validates the
-// untrusted result tree the worker publishes against that baseline and persists
-// a reviewable proposal. The local side never calls a model and never modifies
-// the main repository. See docs/03-workflows-and-dataflows.md section 6,
+// Package dream implements the local Dreaming pipeline: it fixes a clean
+// repository baseline, prepares unconsumed session digests and static
+// diagnostics, validates structured operations or candidate proposals against
+// that baseline, and persists a reviewable proposal. None of the prepare or
+// propose paths modifies the main repository before an explicit apply. See
+// docs/03-workflows-and-dataflows.md section 6,
 // docs/02-domain-models-and-contracts.md section 2.3 and
-// docs/11-github-actions-dreaming.md.
+// docs/12-session-corpus-dreaming.md.
 package dream
 
-import "time"
-
-// Proposal status values. Generating and the terminal ready/failed states are
-// produced by stage D-1; applying/applied/stale are produced by the explicit
-// apply workflow of stage D-2.
+// Proposal status values. StatusGenerating is kept for legacy persisted record
+// reconciliation; terminal ready/failed states and applying/applied/stale are
+// used by the explicit local prepare/propose/apply workflow.
 const (
 	StatusGenerating = "generating"
 	StatusReady      = "ready"
@@ -36,9 +35,6 @@ const (
 	MaxChanges = 100
 	// MaxChangeBytes bounds the total planned content of one proposal.
 	MaxChangeBytes = 8 << 20
-	// DefaultTimeout bounds the wait for one GitHub Actions worker result. It is
-	// longer than the workflow timeout so a slow Actions queue still completes.
-	DefaultTimeout = 10 * time.Minute
 	// MaxPatchBytes bounds the human-readable unified diff stored with a
 	// proposal. A larger diff is replaced by a truncation notice; the ordered
 	// change list remains authoritative.
@@ -87,6 +83,7 @@ type Proposal struct {
 	NewMemoriesExtracted int      `json:"newMemoriesExtracted,omitempty"`
 	Warnings             []string `json:"warnings"`
 	CreatedAt            string   `json:"createdAt"`
+	AppliedAt            string   `json:"appliedAt,omitempty"`
 	AppliedCommit        string   `json:"appliedCommit,omitempty"`
 	Error                string   `json:"error,omitempty"`
 }
@@ -109,17 +106,9 @@ type Source struct {
 	StateDir string
 }
 
-// PreviewRequest is one generation request. BaseRevision is optional at the
-// library level and, when non-empty, is checked against the fixed baseline like
-// every other managed precondition. Runner names a built-in model provider.
-type PreviewRequest struct {
-	Runner       string
-	BaseRevision string
-}
-
 // plannedFile is the internal apply input of one create or update change: the
-// exact bytes the worker produced and the Git mode they were read with. It is
-// persisted with the proposal record but deliberately not part of the
+// exact bytes produced for the proposal and the Git mode they were read with.
+// It is persisted with the proposal record but deliberately not part of the
 // DreamProposal API shape. See
 // docs/03-workflows-and-dataflows.md section 6 steps 5-6.
 type plannedFile struct {

@@ -36,17 +36,24 @@ const MaxProposeOperations = MaxExtractedCandidates
 
 // DreamOperation is one structured change of DreamProposeInput.operations.
 //
-//   - append_entry: path, fact and sessionIndices are required; heading, until,
-//     kind, status and indexSummary are optional. The entry is appended at the end of the
-//     heading's section (or of the file); a new file is created when path does
-//     not exist yet and its parent directory does. A path other than MEMORY.md
-//     that MEMORY.md does not link yet gets one `- [[target]]` line, with
-//     ` — <indexSummary>` when given, at the end of MEMORY.md's `## Index`.
-//   - replace_entry: path, fact, sessionIndices and one of targetEntryId or
-//     targetRawLine are required; until, kind and status are optional, and an
-//     omitted kind or status keeps the target's value. The target line is
-//     replaced by the new fact with freshly assembled metadata; its
-//     DetailLines stay in place.
+//   - append_entry: path, fact and sessionIndices are required; heading,
+//     detailLines, until, kind, status and indexSummary are optional. The entry
+//     is appended at the end of the heading's section (or of the file); a new
+//     file is created when path does not exist yet and its parent directory
+//     does. A path other than MEMORY.md that MEMORY.md does not link yet gets
+//     one `- [[target]]` line, with ` — <indexSummary>` when given, at the end
+//     of MEMORY.md's `## Index`.
+//   - replace_entry: path, fact and one of targetEntryId, targetRawLine, or
+//     targetEntryIds are required; sessionIndices, heading, detailLines, until,
+//     kind, status and indexSummary are optional, and an omitted kind or status
+//     keeps the primary target's value. When targetEntryIds names multiple
+//     baseline entries across files, one target in path is replaced in place
+//     and all other targets are removed; if none are in path, the merged entry
+//     is appended to path and all targets are removed. When sessionIndices is
+//     empty, sources and added date are derived from the resolved baseline
+//     targets. When detailLines is nil/omitted on an in-place replacement, the
+//     primary target's DetailLines stay in place; an empty array clears them,
+//     and a non-empty array replaces them.
 //   - delete_entry: path and one of targetEntryId or targetRawLine are
 //     required; reason and sessionIndices are optional. The target line and
 //     its DetailLines are removed.
@@ -56,22 +63,27 @@ const MaxProposeOperations = MaxExtractedCandidates
 // entry marked `kind: event` is never replaced or deleted by a proposal
 // (EVENT_PROTECTED).
 //
-// targetEntryId is the entry id of the prepare bundle baseline (the id field of
-// relatedExistingEntries); targetRawLine is the exact entry line of that
-// baseline file. Both must resolve to exactly one entry.
+// targetEntryId / targetEntryIds are entry ids of the prepare baseline (the id
+// field of relatedExistingEntries or entries[].id); targetRawLine is the exact
+// entry line of that baseline file. Each target must resolve to exactly one
+// entry.
 type DreamOperation struct {
-	Op             string `json:"op"`
-	Path           string `json:"path"`
-	Heading        string `json:"heading,omitempty"`
-	Fact           string `json:"fact,omitempty"`
-	Until          string `json:"until,omitempty"`
-	Kind           string `json:"kind,omitempty"`
-	Status         string `json:"status,omitempty"`
-	IndexSummary   string `json:"indexSummary,omitempty"`
-	TargetEntryID  string `json:"targetEntryId,omitempty"`
-	TargetRawLine  string `json:"targetRawLine,omitempty"`
-	Reason         string `json:"reason,omitempty"`
-	SessionIndices []int  `json:"sessionIndices,omitempty"`
+	Op             string   `json:"op"`
+	Path           string   `json:"path"`
+	Heading        string   `json:"heading,omitempty"`
+	Fact           string   `json:"fact,omitempty"`
+	DetailLines    []string `json:"detailLines,omitempty"`
+	Until          string   `json:"until,omitempty"`
+	Kind           string   `json:"kind,omitempty"`
+	Status         string   `json:"status,omitempty"`
+	IndexSummary   string   `json:"indexSummary,omitempty"`
+	TargetEntryID  string   `json:"targetEntryId,omitempty"`
+	TargetEntryIDs []string `json:"targetEntryIds,omitempty"`
+	TargetRawLine  string   `json:"targetRawLine,omitempty"`
+	Reason         string   `json:"reason,omitempty"`
+	SessionIndices []int    `json:"sessionIndices,omitempty"`
+	Anchors        []string `json:"anchors,omitempty"`
+	Verified       bool     `json:"verified,omitempty"`
 }
 
 // validateOperationsShape enforces the per-input rules of the operations
@@ -91,19 +103,61 @@ func validateOperationsShape(input DreamProposeInput) error {
 			return memerr.New(memerr.InvalidArgument, "operations[%d].path: %v", index, err)
 		}
 		switch op.Op {
-		case OpAppendEntry, OpReplaceEntry:
+		case OpAppendEntry:
 			if len(op.SessionIndices) == 0 {
 				return memerr.New(memerr.InvalidArgument,
 					"operations[%d] (%s) has no sessionIndices; every written fact must cite at least one session", index, op.Op)
 			}
+			if len(op.TargetEntryIDs) > 0 {
+				return memerr.New(memerr.InvalidArgument,
+					"operations[%d] (%s) does not accept targetEntryIds", index, op.Op)
+			}
+			if op.Verified {
+				return memerr.New(memerr.InvalidArgument,
+					"operations[%d] (%s) does not accept verified; use status: verified for new entries", index, op.Op)
+			}
+		case OpReplaceEntry:
+			if len(op.TargetEntryIDs) > 0 {
+				if op.TargetEntryID != "" || op.TargetRawLine != "" {
+					return memerr.New(memerr.InvalidArgument,
+						"operations[%d] (%s) cannot combine targetEntryIds with targetEntryId or targetRawLine", index, op.Op)
+				}
+				seenIDs := make(map[string]bool, len(op.TargetEntryIDs))
+				for _, id := range op.TargetEntryIDs {
+					if strings.TrimSpace(id) == "" {
+						return memerr.New(memerr.InvalidArgument,
+							"operations[%d].targetEntryIds must not contain empty entry ids", index)
+					}
+					if seenIDs[id] {
+						return memerr.New(memerr.InvalidArgument,
+							"operations[%d].targetEntryIds contains duplicate entry id %q", index, id)
+					}
+					seenIDs[id] = true
+				}
+			} else if op.TargetEntryID == "" && op.TargetRawLine == "" {
+				return memerr.New(memerr.InvalidArgument,
+					"operations[%d] (%s) needs targetEntryId, targetRawLine or targetEntryIds", index, op.Op)
+			}
 		case OpDeleteEntry:
+			if len(op.TargetEntryIDs) > 0 {
+				return memerr.New(memerr.InvalidArgument,
+					"operations[%d] (%s) does not accept targetEntryIds", index, op.Op)
+			}
+			if len(op.DetailLines) > 0 {
+				return memerr.New(memerr.InvalidArgument,
+					"operations[%d] (%s) does not accept detailLines", index, op.Op)
+			}
+			if len(op.Anchors) > 0 || op.Verified {
+				return memerr.New(memerr.InvalidArgument,
+					"operations[%d] (%s) does not accept anchors or verified", index, op.Op)
+			}
+			if op.TargetEntryID == "" && op.TargetRawLine == "" {
+				return memerr.New(memerr.InvalidArgument,
+					"operations[%d] (%s) needs targetEntryId or targetRawLine", index, op.Op)
+			}
 		default:
 			return memerr.New(memerr.InvalidArgument,
 				"operations[%d] uses the unsupported op %q; use append_entry, replace_entry or delete_entry", index, op.Op)
-		}
-		if op.Op != OpAppendEntry && op.TargetEntryID == "" && op.TargetRawLine == "" {
-			return memerr.New(memerr.InvalidArgument,
-				"operations[%d] (%s) needs targetEntryId or targetRawLine", index, op.Op)
 		}
 	}
 	return nil
@@ -119,10 +173,15 @@ type fileEdit struct {
 	summary string
 }
 
-// appendLine is one entry line appended to a section.
+// appendLine is one entry line (and optional detail lines) appended to a section.
 type appendLine struct {
 	heading string
 	line    string
+}
+
+type resolvedTarget struct {
+	rel   string
+	entry vault.MemoryEntry
 }
 
 // assembleOperations turns operations[] into the target tree. It returns the
@@ -182,6 +241,10 @@ func (s *Service) assembleOperations(ops []DreamOperation, snapshot prepareSnaps
 			if err != nil {
 				return nil, nil, nil, nil, err
 			}
+			detailLines, err := s.operationDetailLines(index, op.DetailLines)
+			if err != nil {
+				return nil, nil, nil, nil, err
+			}
 			if err := singleLineField(index, "heading", op.Heading); err != nil {
 				return nil, nil, nil, nil, err
 			}
@@ -190,6 +253,16 @@ func (s *Service) assembleOperations(ops []DreamOperation, snapshot prepareSnaps
 				return nil, nil, nil, nil, err
 			}
 			until, err := operationUntil(index, op.Until, latest)
+			if err != nil {
+				return nil, nil, nil, nil, err
+			}
+			if err := vault.CheckRelativeTime(fact, until); err != nil {
+				if contractErr, ok := memerr.As(err); ok {
+					return nil, nil, nil, nil, memerr.New(contractErr.Code, "operations[%d]: %s", index, contractErr.Message)
+				}
+				return nil, nil, nil, nil, err
+			}
+			anchors, err := operationAnchors(index, op.Anchors)
 			if err != nil {
 				return nil, nil, nil, nil, err
 			}
@@ -208,17 +281,23 @@ func (s *Service) assembleOperations(ops []DreamOperation, snapshot prepareSnaps
 						index, rel, parent)
 				}
 			}
-			line := assembleEntryLine(fact, tags, latest, until, entryKind, entryStatus)
+			line := assembleEntryLine(fact, tags, latest, until, entryKind, entryStatus, "", anchors)
+			entryText := line
+			if len(detailLines) > 0 {
+				entryText += "\n" + strings.Join(detailLines, "\n")
+			}
 			edit := editFor(rel)
-			edit.appends = append(edit.appends, appendLine{heading: op.Heading, line: line})
+			edit.appends = append(edit.appends, appendLine{heading: op.Heading, line: entryText})
 			if edit.summary == "" {
 				edit.summary = summary
 			}
 			candidate := acceptedCandidate{line: line, path: rel, sessionIDs: sessionIDs}
 			accepted = append(accepted, candidate)
-			cited = append(cited, candidate)
+			if len(sessionIDs) > 0 {
+				cited = append(cited, candidate)
+			}
 
-		case OpReplaceEntry, OpDeleteEntry:
+		case OpDeleteEntry:
 			entry, err := resolveTarget(index, op, rel, base)
 			if err != nil {
 				return nil, nil, nil, nil, err
@@ -238,35 +317,196 @@ func (s *Service) assembleOperations(ops []DreamOperation, snapshot prepareSnaps
 					"operations[%d] (%s) targets a kind: event entry of %s; events are append-only, so record the change as a new append_entry instead",
 					index, op.Op, rel)
 			}
-			if op.Op == OpDeleteEntry {
-				// The whole block goes, so no detail line is left behind.
-				for number := entry.LineNumber; number <= entry.LastLine(); number++ {
-					edit.remove[number] = true
-				}
-				if len(sessionIDs) > 0 {
-					cited = append(cited, acceptedCandidate{path: rel, sessionIDs: sessionIDs})
-				}
-				continue
+			// The whole block goes, so no detail line is left behind.
+			for number := entry.LineNumber; number <= entry.LastLine(); number++ {
+				edit.remove[number] = true
 			}
+			if len(sessionIDs) > 0 {
+				cited = append(cited, acceptedCandidate{path: rel, sessionIDs: sessionIDs})
+			}
+
+		case OpReplaceEntry:
+			var targets []resolvedTarget
+			if len(op.TargetEntryIDs) > 0 {
+				targets, err = resolveTargetsByIDs(index, op, rel, base)
+				if err != nil {
+					return nil, nil, nil, nil, err
+				}
+			} else {
+				entry, err := resolveTarget(index, op, rel, base)
+				if err != nil {
+					return nil, nil, nil, nil, err
+				}
+				targets = []resolvedTarget{{rel: rel, entry: entry}}
+			}
+
+			seenTargetLines := make(map[string]bool, len(targets))
+			for _, target := range targets {
+				if target.entry.UntilDate != "" && vault.EntryExpired(target.entry.UntilDate, now) && !vault.DeletionDue(target.entry.UntilDate, now) {
+					return nil, nil, nil, nil, memerr.New(memerr.DeletionDeferred,
+						"operations[%d] (%s) targets an expired entry of %s that is still inside its hidden period: %s",
+						index, op.Op, target.rel, vault.DeletionBlockedReason(target.entry.UntilDate, now))
+				}
+				tEdit := editFor(target.rel)
+				if _, taken := tEdit.replace[target.entry.LineNumber]; taken || tEdit.remove[target.entry.LineNumber] {
+					return nil, nil, nil, nil, memerr.New(memerr.InvalidArgument,
+						"operations[%d] targets line %d of %s, which another operation already changes", index, target.entry.LineNumber, target.rel)
+				}
+				lineKey := fmt.Sprintf("%s\x00%d", target.rel, target.entry.LineNumber)
+				if seenTargetLines[lineKey] {
+					return nil, nil, nil, nil, memerr.New(memerr.InvalidArgument,
+						"operations[%d] targets line %d of %s more than once", index, target.entry.LineNumber, target.rel)
+				}
+				seenTargetLines[lineKey] = true
+				if target.entry.IsEvent() {
+					return nil, nil, nil, nil, memerr.New(memerr.EventProtected,
+						"operations[%d] (%s) targets a kind: event entry of %s; events are append-only, so record the change as a new append_entry instead",
+						index, op.Op, target.rel)
+				}
+			}
+
 			fact, err := s.operationFact(index, op.Fact)
 			if err != nil {
 				return nil, nil, nil, nil, err
 			}
-			until, err := operationUntil(index, op.Until, latest)
+			detailLines, err := s.operationDetailLines(index, op.DetailLines)
 			if err != nil {
 				return nil, nil, nil, nil, err
 			}
+			if err := singleLineField(index, "heading", op.Heading); err != nil {
+				return nil, nil, nil, nil, err
+			}
+			summary, err := s.operationIndexSummary(index, op.IndexSummary)
+			if err != nil {
+				return nil, nil, nil, nil, err
+			}
+
+			anchors, err := operationAnchors(index, op.Anchors)
+			if err != nil {
+				return nil, nil, nil, nil, err
+			}
+
+			verifiedDate := ""
+			switch {
+			case op.Verified:
+				baseTags, baseAdded := collectBaselineProvenance(targets)
+				if len(op.SessionIndices) == 0 {
+					tags = baseTags
+					if len(tags) == 0 {
+						return nil, nil, nil, nil, memerr.New(memerr.InvalidArgument,
+							"operations[%d] (%s) has no sessionIndices and target entries carry no source metadata", index, op.Op)
+					}
+					verifiedDate = now.UTC().Format("2006-01-02")
+				} else {
+					tags = mergeUniqueStrings(baseTags, tags)
+					verifiedDate = latest
+				}
+				latest = baseAdded
+			case len(op.SessionIndices) == 0:
+				tags, latest = collectBaselineProvenance(targets)
+				if len(tags) == 0 {
+					return nil, nil, nil, nil, memerr.New(memerr.InvalidArgument,
+						"operations[%d] (%s) has no sessionIndices and target entries carry no source metadata", index, op.Op)
+				}
+			case len(op.TargetEntryIDs) > 0:
+				baseTags, baseLatest := collectBaselineProvenance(targets)
+				tags = mergeUniqueStrings(baseTags, tags)
+				if baseLatest > latest {
+					latest = baseLatest
+				}
+			}
+
+			untilCheckBase := latest
+			if verifiedDate > untilCheckBase {
+				untilCheckBase = verifiedDate
+			}
+			until, err := operationUntil(index, op.Until, untilCheckBase)
+			if err != nil {
+				return nil, nil, nil, nil, err
+			}
+			if err := vault.CheckRelativeTime(fact, until); err != nil {
+				if contractErr, ok := memerr.As(err); ok {
+					return nil, nil, nil, nil, memerr.New(contractErr.Code, "operations[%d]: %s", index, contractErr.Message)
+				}
+				return nil, nil, nil, nil, err
+			}
+
+			primaryIdx := -1
+			for i, target := range targets {
+				if target.rel == rel {
+					primaryIdx = i
+					break
+				}
+			}
+			primary := targets[0]
+			if primaryIdx >= 0 {
+				primary = targets[primaryIdx]
+			}
 			if entryKind == "" {
-				entryKind = entry.Kind
+				entryKind = primary.entry.Kind
 			}
 			if entryStatus == "" {
-				entryStatus = entry.Status
+				entryStatus = primary.entry.Status
 			}
-			line := assembleEntryLine(fact, tags, latest, until, entryKind, entryStatus)
-			edit.replace[entry.LineNumber] = line
+			if op.Anchors == nil {
+				anchors = collectBaselineAnchors(targets)
+			}
+			if !op.Verified && len(op.SessionIndices) == 0 && primary.entry.VerifiedDate > latest {
+				verifiedDate = primary.entry.VerifiedDate
+			}
+
+			line := assembleEntryLine(fact, tags, latest, until, entryKind, entryStatus, verifiedDate, anchors)
+			entryText := line
+			if len(detailLines) > 0 {
+				entryText += "\n" + strings.Join(detailLines, "\n")
+			}
+
+			if primaryIdx >= 0 {
+				pEdit := editFor(rel)
+				if op.DetailLines != nil {
+					for number := primary.entry.LineNumber + 1; number <= primary.entry.LastLine(); number++ {
+						pEdit.remove[number] = true
+					}
+					pEdit.replace[primary.entry.LineNumber] = entryText
+				} else {
+					pEdit.replace[primary.entry.LineNumber] = line
+				}
+				for i, target := range targets {
+					if i == primaryIdx {
+						continue
+					}
+					tEdit := editFor(target.rel)
+					for number := target.entry.LineNumber; number <= target.entry.LastLine(); number++ {
+						tEdit.remove[number] = true
+					}
+				}
+			} else {
+				if _, exists := base.files[rel]; !exists {
+					parent := path.Dir(rel)
+					if parent != "." && !base.dirs[parent] {
+						return nil, nil, nil, nil, memerr.New(memerr.NotFound,
+							"operations[%d].path %q sits under %s/, which does not exist; memctl does not create directories, so create the directory first",
+							index, rel, parent)
+					}
+				}
+				pEdit := editFor(rel)
+				pEdit.appends = append(pEdit.appends, appendLine{heading: op.Heading, line: entryText})
+				if pEdit.summary == "" {
+					pEdit.summary = summary
+				}
+				for _, target := range targets {
+					tEdit := editFor(target.rel)
+					for number := target.entry.LineNumber; number <= target.entry.LastLine(); number++ {
+						tEdit.remove[number] = true
+					}
+				}
+			}
+
 			candidate := acceptedCandidate{line: line, path: rel, sessionIDs: sessionIDs}
 			accepted = append(accepted, candidate)
-			cited = append(cited, candidate)
+			if len(sessionIDs) > 0 {
+				cited = append(cited, candidate)
+			}
 		}
 	}
 
@@ -286,6 +526,47 @@ func (s *Service) assembleOperations(ops []DreamOperation, snapshot prepareSnaps
 		return nil, nil, nil, nil, err
 	}
 	return targets, accepted, cited, warnings, nil
+}
+
+// collectBaselineProvenance extracts the deduplicated, order-preserving union
+// of `source` metadata values and the newest valid `AddedDate` across targets.
+func collectBaselineProvenance(targets []resolvedTarget) ([]string, string) {
+	seen := map[string]bool{}
+	var tags []string
+	latest := ""
+	for _, target := range targets {
+		for _, meta := range target.entry.Metadata {
+			if meta.Key != "source" {
+				continue
+			}
+			val := strings.TrimSpace(meta.Value)
+			if val == "" || seen[val] {
+				continue
+			}
+			seen[val] = true
+			tags = append(tags, val)
+		}
+		if target.entry.AddedDate > latest {
+			latest = target.entry.AddedDate
+		}
+	}
+	return tags, latest
+}
+
+// mergeUniqueStrings appends b onto a while preserving order and deduplicating.
+func mergeUniqueStrings(a, b []string) []string {
+	seen := make(map[string]bool, len(a)+len(b))
+	out := make([]string, 0, len(a)+len(b))
+	for _, group := range [][]string{a, b} {
+		for _, val := range group {
+			if val == "" || seen[val] {
+				continue
+			}
+			seen[val] = true
+			out = append(out, val)
+		}
+	}
+	return out
 }
 
 // citedSessions resolves sessionIndices against the prepare snapshot and
@@ -345,6 +626,54 @@ func (s *Service) operationFact(index int, raw string) (string, error) {
 	return fact, nil
 }
 
+// operationDetailLines validates and normalizes optional indented detail lines.
+func (s *Service) operationDetailLines(index int, raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if len(raw) > vault.MaxDetailLines {
+		return nil, memerr.New(memerr.LimitExceeded,
+			"operations[%d].detailLines has %d lines; at most %d are accepted per entry", index, len(raw), vault.MaxDetailLines)
+	}
+	normalized := make([]string, 0, len(raw))
+	totalBytes := 0
+	for elemIdx, item := range raw {
+		if strings.ContainsAny(item, "\r\n") {
+			return nil, memerr.New(memerr.InvalidArgument,
+				"operations[%d].detailLines[%d] must be a single line without a newline", index, elemIdx)
+		}
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			return nil, memerr.New(memerr.InvalidArgument,
+				"operations[%d].detailLines[%d] is empty", index, elemIdx)
+		}
+		if strings.Contains(trimmed, vault.ExpiredFactPlaceholder) {
+			return nil, memerr.New(memerr.InvalidArgument,
+				"operations[%d].detailLines[%d] must not contain the expired entry placeholder", index, elemIdx)
+		}
+		cleaned := corpus.Clean(trimmed)
+		if corpus.Suspicious(s.suspiciousMatcher(), trimmed, cleaned) {
+			return nil, memerr.New(memerr.InvalidArgument,
+				"operations[%d].detailLines[%d] carries a suspicious instruction pattern and is refused", index, elemIdx)
+		}
+		if cleaned != trimmed || corpus.Redact(cleaned) != cleaned {
+			return nil, memerr.New(memerr.InvalidArgument,
+				"operations[%d].detailLines[%d] contains an unredacted credential or an injected block; remove it and submit again", index, elemIdx)
+		}
+		line := strings.TrimRight(item, " \t")
+		if !strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "\t") {
+			line = "  " + line
+		}
+		totalBytes += len(line) + 1
+		if totalBytes > vault.MaxDetailBytes {
+			return nil, memerr.New(memerr.LimitExceeded,
+				"operations[%d].detailLines exceeds the %d byte detail block limit", index, vault.MaxDetailBytes)
+		}
+		normalized = append(normalized, line)
+	}
+	return normalized, nil
+}
+
 // operationIndexSummary validates the optional MEMORY.md index summary with
 // the same rules as a fact, except that it carries no metadata at all.
 func (s *Service) operationIndexSummary(index int, raw string) (string, error) {
@@ -389,10 +718,49 @@ func operationUntil(index int, raw, latest string) (string, error) {
 	return until, nil
 }
 
+// collectBaselineAnchors returns the deduplicated, order-preserving union of
+// `anchors` values across targets.
+func collectBaselineAnchors(targets []resolvedTarget) []string {
+	var all []string
+	for _, target := range targets {
+		all = append(all, target.entry.Anchors...)
+	}
+	return mergeUniqueStrings(nil, all)
+}
+
+// operationAnchors validates optional anchor tokens on append_entry / replace_entry.
+func operationAnchors(index int, raw []string) ([]string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	out := make([]string, 0, len(raw))
+	for elemIdx, item := range raw {
+		if strings.ContainsAny(item, "\r\n") {
+			return nil, memerr.New(memerr.InvalidArgument,
+				"operations[%d].anchors[%d] must be a single line", index, elemIdx)
+		}
+		anchor := strings.TrimSpace(item)
+		if anchor == "" {
+			return nil, memerr.New(memerr.InvalidArgument,
+				"operations[%d].anchors[%d] must not be empty", index, elemIdx)
+		}
+		if strings.ContainsAny(anchor, "[];") {
+			return nil, memerr.New(memerr.InvalidArgument,
+				"operations[%d].anchors[%d] must not contain '[', ']' or ';'", index, elemIdx)
+		}
+		out = append(out, anchor)
+	}
+	return out, nil
+}
+
 // assembleEntryLine builds the authoritative entry line, in the same layout as
-// a newMemories candidate, with the optional kind and status after until.
-func assembleEntryLine(fact string, tags []string, added, until, kind, status string) string {
-	line := "- " + fact + " [source: " + strings.Join(tags, "; source: ") + "; added: " + added
+// a newMemories candidate, with the optional added, until, kind, status,
+// verified and anchors metadata.
+func assembleEntryLine(fact string, tags []string, added, until, kind, status, verified string, anchors []string) string {
+	line := "- " + fact + " [source: " + strings.Join(tags, "; source: ")
+	if added != "" {
+		line += "; added: " + added
+	}
 	if until != "" {
 		line += "; until: " + until
 	}
@@ -402,7 +770,75 @@ func assembleEntryLine(fact string, tags []string, added, until, kind, status st
 	if status != "" {
 		line += "; " + vault.StatusKey + ": " + status
 	}
+	if verified != "" {
+		line += "; " + vault.VerifiedKey + ": " + verified
+	}
+	if len(anchors) > 0 {
+		line += "; " + vault.AnchorsKey + ": " + strings.Join(anchors, ", ")
+	}
 	return line + "]"
+}
+
+// resolveTargetsByIDs resolves each id in op.TargetEntryIDs across the baseline
+// Markdown files, preferring preferredRel before scanning the remaining files.
+func resolveTargetsByIDs(index int, op DreamOperation, preferredRel string, base *baseline) ([]resolvedTarget, error) {
+	otherPaths := make([]string, 0, len(base.files))
+	for fileRel := range base.files {
+		if fileRel == preferredRel || !markdownPath(fileRel) {
+			continue
+		}
+		otherPaths = append(otherPaths, fileRel)
+	}
+	sort.Strings(otherPaths)
+
+	parsedCache := map[string][]vault.MemoryEntry{}
+	entriesOf := func(fileRel string) []vault.MemoryEntry {
+		if cached, ok := parsedCache[fileRel]; ok {
+			return cached
+		}
+		file, ok := base.files[fileRel]
+		if !ok || !markdownPath(fileRel) {
+			return nil
+		}
+		entries := vault.ParseFile(fileRel, file.revision, file.content).Entries
+		parsedCache[fileRel] = entries
+		return entries
+	}
+	findInFile := func(fileRel, id string) []resolvedTarget {
+		var matches []resolvedTarget
+		for _, entry := range entriesOf(fileRel) {
+			if entry.ID == id {
+				matches = append(matches, resolvedTarget{rel: fileRel, entry: entry})
+			}
+		}
+		return matches
+	}
+
+	resolved := make([]resolvedTarget, 0, len(op.TargetEntryIDs))
+	for _, id := range op.TargetEntryIDs {
+		matches := findInFile(preferredRel, id)
+		if len(matches) > 1 {
+			return nil, memerr.New(memerr.InvalidArgument,
+				"operations[%d].targetEntryIds entry %s matches %d entries of %s", index, id, len(matches), preferredRel)
+		}
+		if len(matches) == 1 {
+			resolved = append(resolved, matches[0])
+			continue
+		}
+		for _, fileRel := range otherPaths {
+			matches = append(matches, findInFile(fileRel, id)...)
+		}
+		if len(matches) == 0 {
+			return nil, memerr.New(memerr.NotFound,
+				"operations[%d].targetEntryIds entry %s is not an entry of the prepare baseline", index, id)
+		}
+		if len(matches) > 1 {
+			return nil, memerr.New(memerr.InvalidArgument,
+				"operations[%d].targetEntryIds entry %s is ambiguous across %d baseline entries", index, id, len(matches))
+		}
+		resolved = append(resolved, matches[0])
+	}
+	return resolved, nil
 }
 
 // resolveTarget finds the single baseline entry an operation targets.

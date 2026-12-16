@@ -648,7 +648,8 @@ func ScoreMultiFieldDocs(docs [][]SearchField, dates []string, query string, now
 
 // RankEntries filters and ranks entries against query using the 4-field
 // weighted BM25 scorer (FilePath=2.0, Heading=1.8, FactText=1.5,
-// DetailLines=1.0), exact substring/phrase bonus, and AddedDate recency boost.
+// DetailLines=1.0), exact substring/phrase bonus, and EffectiveRecencyDate
+// recency boost.
 //
 // Tier 1 entries (FullMatch: 100% of query units matched, i.e. AND) are always
 // ordered ahead of Tier 2 entries (OR partial match with coverage >= 50%);
@@ -662,7 +663,7 @@ func RankEntries(entries []MemoryEntry, query string, now time.Time) []ScoredEnt
 	dates := make([]string, len(entries))
 	for i, entry := range entries {
 		docs[i] = entrySearchFields(entry)
-		dates[i] = entry.AddedDate
+		dates[i] = entry.EffectiveRecencyDate()
 	}
 	rawScores := ScoreMultiFieldDocs(docs, dates, query, now)
 

@@ -124,8 +124,8 @@ func TestC3InstallCLIIdempotentCoversI01(t *testing.T) {
 	if !strings.Contains(first, "user-stop-hook") {
 		t.Fatalf("user hook was lost:\n%s", first)
 	}
-	if count := strings.Count(first, "memctl"); count != 3 {
-		t.Fatalf("expected three managed commands, got %d:\n%s", count, first)
+	if count := strings.Count(first, "memctl"); count != 4 {
+		t.Fatalf("expected four managed commands, got %d:\n%s", count, first)
 	}
 
 	code, stdout, stderr = harness.run("install", "claude-code")
@@ -136,7 +136,7 @@ func TestC3InstallCLIIdempotentCoversI01(t *testing.T) {
 	if second != first {
 		t.Fatalf("second install changed the file:\n--- first ---\n%s\n--- second ---\n%s", first, second)
 	}
-	if count := strings.Count(second, "memctl"); count != 3 {
+	if count := strings.Count(second, "memctl"); count != 4 {
 		t.Fatalf("second install duplicated managed commands: %d", count)
 	}
 }
@@ -281,7 +281,7 @@ func TestC3EmbeddedTemplatesCoverR01(t *testing.T) {
 	for _, want := range []string{
 		"start --agent codex --stdin --json",
 		`"PreCompact"`,
-		"sync --agent codex --stdin",
+		"sync --corpus-only --agent codex --stdin",
 		`"SessionEnd"`,
 		"end --agent codex --stdin",
 	} {

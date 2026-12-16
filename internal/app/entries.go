@@ -75,6 +75,7 @@ type AppendEntryRequest struct {
 	Until         string
 	Kind          string
 	Status        string
+	Anchors       []string
 	IndexSummary  string
 	Agent         string
 	SessionID     string
@@ -138,6 +139,24 @@ func (a *App) AppendEntry(ctx context.Context, req AppendEntryRequest) (AppendEn
 	if err != nil {
 		return AppendEntryResult{}, err
 	}
+	if err := vault.CheckRelativeTime(factText, until); err != nil {
+		return AppendEntryResult{}, err
+	}
+	var cleanAnchors []string
+	for _, rawAnchor := range req.Anchors {
+		if err := requireSingleLine("anchors", rawAnchor); err != nil {
+			return AppendEntryResult{}, err
+		}
+		anchor := strings.TrimSpace(rawAnchor)
+		if anchor == "" {
+			return AppendEntryResult{}, memerr.New(memerr.InvalidArgument, "anchors must not contain empty values")
+		}
+		if strings.ContainsAny(anchor, "[];") {
+			return AppendEntryResult{}, memerr.New(memerr.InvalidArgument,
+				"anchors must not contain '[', ']' or ';'")
+		}
+		cleanAnchors = append(cleanAnchors, anchor)
+	}
 
 	agent := strings.TrimSpace(req.Agent)
 	if agent == "" {
@@ -167,6 +186,9 @@ func (a *App) AppendEntry(ctx context.Context, req AppendEntryRequest) (AppendEn
 	}
 	if entryStatus != "" {
 		metaParts = append(metaParts, vault.StatusKey+": "+entryStatus)
+	}
+	if len(cleanAnchors) > 0 {
+		metaParts = append(metaParts, vault.AnchorsKey+": "+strings.Join(cleanAnchors, ", "))
 	}
 	entryLine := "- " + factText + " [" + strings.Join(metaParts, "; ") + "]"
 

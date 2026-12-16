@@ -1,17 +1,13 @@
 import { useEffect, useState } from 'preact/hooks'
 import {
-  RUNNERS,
   applyPayload,
   canApply,
-  canGenerate,
   changeActionLabel,
   changeSummary,
   isLocalProposal,
   isTerminalProposal,
-  previewFailureDisablesBackend,
   proposalDetail,
   proposalStatusLabel,
-  readyHint,
   runnerLabel,
   summarizeProposal,
 } from '../dreams.js'
@@ -47,14 +43,12 @@ const ACTION_CONFIG = {
 }
 
 export function DreamPanel({ api, refreshKey }) {
-  const [runner, setRunner] = useState(RUNNERS[0].id)
   const [proposalId, setProposalId] = useState('')
   const [lookup, setLookup] = useState('')
   const [proposal, setProposal] = useState(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState(null)
   const [error, setError] = useState(null)
-  const [backendUnavailable, setBackendUnavailable] = useState(false)
   const [reload, setReload] = useState(0)
   const [listed, setListed] = useState([])
   const [listError, setListError] = useState(null)
@@ -62,9 +56,7 @@ export function DreamPanel({ api, refreshKey }) {
 
   // The proposal table lists every persisted proposal, including the
   // `local-agent` ones written by `memctl dream --propose` in the current agent
-  // session. Those are reviewable without a remote or the Actions workflow, so
-  // the list must not depend on the generation readiness flag. See
-  // docs/04-ui-and-cli-specification.md section 4.
+  // session. See docs/04-ui-and-cli-specification.md section 4.
   useEffect(() => {
     let cancelled = false
     api
@@ -127,28 +119,6 @@ export function DreamPanel({ api, refreshKey }) {
     }
   }, [proposal && proposal.proposalId, proposal && proposal.patchHash])
 
-  async function generate() {
-    setBusy(true)
-    setMessage(null)
-    setError(null)
-    setProposal(null)
-    try {
-      const started = await api.dreamPreview(runner, '')
-      setProposalId(started.proposalId)
-    } catch (requestError) {
-      if (previewFailureDisablesBackend(requestError.code, api.dreamSandbox)) {
-        setBackendUnavailable(true)
-        setMessage({ tone: 'warn', text: `生成已禁用：${requestError.message}` })
-      } else if (requestError.code === 'UNSUPPORTED' || requestError.code === 'REMOTE_NOT_APPROVED') {
-        setMessage({ tone: 'warn', text: requestError.message })
-      } else {
-        setMessage({ tone: 'error', text: requestError.message })
-      }
-    } finally {
-      setBusy(false)
-    }
-  }
-
   async function apply() {
     if (!proposal) return
     setBusy(true)
@@ -183,8 +153,6 @@ export function DreamPanel({ api, refreshKey }) {
     setReload((current) => current + 1)
   }
 
-  const backendReady = api.dreamSandbox && !backendUnavailable
-  const generationEnabled = canGenerate(api.readOnly, backendReady)
   const diffFiles = proposalDiffFiles(proposal)
   const diffTotals = proposalDiffTotals(diffFiles)
 
@@ -202,17 +170,15 @@ export function DreamPanel({ api, refreshKey }) {
             <h2 className="text-sm font-bold tracking-tight text-slate-900 dark:text-white">AI 记忆整理提案（Dreaming）</h2>
             <span className="text-[11px] text-slate-500 dark:text-slate-400">
               {api.readOnly
-                ? '只读模式：生成与确认已禁用'
-                : backendReady
-                  ? 'GitHub Actions 远端整理 · 确认前绝不触碰主库'
-                  : readyHint(api.dreamReason)}
+                ? '只读模式：确认应用已禁用'
+                : '本地提案队列 · 逐文件 Diff 审查后手动应用'}
             </span>
           </div>
         </div>
       </div>
 
       <p className="text-xs text-slate-500 dark:text-slate-400">
-        选择模型提供商并发起整理：受管记忆文本将在仓库的 GitHub Actions 中发送给该提供商的 API，整理结果回传到本地并重新校验；必须经操作者人工审查后方可应用。
+        在当前 Agent 会话运行 <code className="font-mono">memctl dream --prepare</code> 与 <code className="font-mono">memctl dream --propose</code>（或通过 MCP 工具）生成本地整理提案；逐文件审查 Diff 后，经人工确认方可应用至记忆库。
       </p>
 
       {/* Persisted proposals, including the local-agent ones */}
@@ -241,7 +207,7 @@ export function DreamPanel({ api, refreshKey }) {
 
         {!listError && listed.length === 0 && (
           <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            尚无提案。可在当前 Agent 会话运行 `memctl dream --prepare` 与 `memctl dream --propose` 生成本地提案，或用上方提供商发起远端整理。
+            尚无提案。可在当前 Agent 会话运行 <code className="font-mono">memctl dream --prepare</code> 与 <code className="font-mono">memctl dream --propose</code>（或通过 MCP 工具）生成本地提案。
           </p>
         )}
 
@@ -289,32 +255,6 @@ export function DreamPanel({ api, refreshKey }) {
       {/* Control Strip */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex items-center gap-1.5">
-          <select
-            aria-label="provider"
-            value={runner}
-            onChange={(event) => setRunner(event.target.value)}
-            disabled={busy || api.readOnly}
-            className="rounded-lg border border-slate-200/80 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 shadow-2xs outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-          >
-            {RUNNERS.map((item) => (
-              <option key={item.id} value={item.id}>
-                提供商: {item.label}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            onClick={generate}
-            disabled={busy || !generationEnabled}
-            className="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs hover:bg-indigo-700 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            {busy ? '等待 Actions 结果…' : '发起整理提案'}
-          </button>
-        </div>
-
-        <span className="text-xs text-slate-400 px-1">或</span>
-
-        <div className="flex items-center gap-1.5">
           <input
             type="text"
             value={lookup}
@@ -344,7 +284,7 @@ export function DreamPanel({ api, refreshKey }) {
           <svg className="h-4 w-4 animate-spin text-indigo-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
           </svg>
-          <span>正在生成或读取提案 {proposalId}…</span>
+          <span>正在读取提案 {proposalId}…</span>
         </div>
       )}
 

@@ -486,8 +486,8 @@ func TestC3AdaptersHTTPRecoversInterruptedInstallCoversI02(t *testing.T) {
 	if !strings.Contains(final, "user-stop-hook") {
 		t.Fatalf("recovery lost the user hook:\n%s", final)
 	}
-	if strings.Count(final, "memctl") != 3 {
-		t.Fatalf("install after recovery should have three managed commands:\n%s", final)
+	if strings.Count(final, "memctl") != 4 {
+		t.Fatalf("install after recovery should have four managed commands:\n%s", final)
 	}
 	if _, err := os.Stat(journalPath); !os.IsNotExist(err) {
 		t.Fatalf("the journal should be cleared after recovery: %v", err)

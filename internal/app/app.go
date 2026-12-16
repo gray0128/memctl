@@ -15,7 +15,9 @@ import (
 	"github.com/gray0128/memctl/internal/config"
 	"github.com/gray0128/memctl/internal/dream"
 	"github.com/gray0128/memctl/internal/git"
+	"github.com/gray0128/memctl/internal/hookio"
 	"github.com/gray0128/memctl/internal/memerr"
+	"github.com/gray0128/memctl/internal/state"
 	"github.com/gray0128/memctl/internal/vault"
 )
 
@@ -55,6 +57,33 @@ type MutationEvent struct {
 // locally. It must not block; the HTTP server publishes it to a bounded queue.
 type MutationObserver func(MutationEvent)
 
+type telemetryContextKey struct{}
+
+// TelemetryMeta carries optional caller channel and session identifier on a
+// context so ReadFile and ListEntries can record anonymized telemetry without
+// changing the ReadFile signature.
+type TelemetryMeta struct {
+	Channel   string
+	SessionID string
+}
+
+// WithTelemetryContext attaches caller channel and session metadata to ctx.
+func WithTelemetryContext(ctx context.Context, channel, sessionID string) context.Context {
+	return context.WithValue(ctx, telemetryContextKey{}, TelemetryMeta{
+		Channel:   channel,
+		SessionID: sessionID,
+	})
+}
+
+// TelemetryFromContext extracts TelemetryMeta attached via WithTelemetryContext.
+func TelemetryFromContext(ctx context.Context) (TelemetryMeta, bool) {
+	if ctx == nil {
+		return TelemetryMeta{}, false
+	}
+	meta, ok := ctx.Value(telemetryContextKey{}).(TelemetryMeta)
+	return meta, ok
+}
+
 // App binds the process to one repository and one state root.
 type App struct {
 	cfg config.Config
@@ -78,12 +107,9 @@ type App struct {
 	// request.
 	dreamMu  sync.Mutex
 	dreamSvc *dream.Service
-	// version is the running binary version, used to check the Dreaming
-	// workflow pin. See App.SetVersion.
-	version string
 	// commitSource is the provenance memctl records for the commits it performs
-	// itself: initialization, the Dreaming workflow and apply, and reverts. See
-	// App.SetCommitSource.
+	// itself: initialization, an applied Dreaming proposal and an audit revert.
+	// See App.SetCommitSource.
 	commitSource git.Source
 	// now returns the wall clock used by read-time projections. Tests replace
 	// it to make an `until` boundary deterministic; production leaves it nil.
@@ -198,7 +224,11 @@ func (a *App) ReadFile(ctx context.Context, relPath string) (vault.FileRead, err
 	session, err := a.beginRead(ctx)
 	if err != nil {
 		if code, ok := memerr.As(err); ok && code.Code == memerr.Busy {
-			return a.readSnapshotFile(ctx, relPath)
+			projected, snapErr := a.readSnapshotFile(ctx, relPath)
+			if snapErr == nil {
+				a.recordReadTelemetry(ctx, projected.RelPath)
+			}
+			return projected, snapErr
 		}
 		return vault.FileRead{}, err
 	}
@@ -219,7 +249,39 @@ func (a *App) ReadFile(ctx context.Context, relPath string) (vault.FileRead, err
 			)
 		}
 	}
+	a.recordReadTelemetry(ctx, projected.RelPath)
 	return projected, nil
+}
+
+// TelemetrySummary returns the anonymized search/read telemetry summary for
+// the configured repository over the given lookback window in days.
+func (a *App) TelemetrySummary(days int) state.TelemetrySummary {
+	if a == nil {
+		return state.SummarizeTelemetry("", "", time.Now(), days)
+	}
+	return state.SummarizeTelemetry(a.cfg.StateDir, config.RepoID(a.cfg.RepoPath), a.clock(), days)
+}
+
+func (a *App) recordReadTelemetry(ctx context.Context, relPath string) {
+	if a == nil || a.cfg.StateDir == "" || relPath == "" {
+		return
+	}
+	channel := "app"
+	sessionID := ""
+	if meta, ok := TelemetryFromContext(ctx); ok {
+		if meta.Channel != "" {
+			channel = meta.Channel
+		}
+		sessionID = meta.SessionID
+	} else {
+		sessionID = hookio.ResolveSID("", os.Getenv, hookio.Input{})
+	}
+	state.RecordRead(a.cfg.StateDir, config.RepoID(a.cfg.RepoPath), state.ReadTelemetryInput{
+		Channel:   channel,
+		SessionID: sessionID,
+		Path:      relPath,
+		Now:       a.clock(),
+	})
 }
 
 // projectRead applies the hide projection to one file read. A non-Markdown or

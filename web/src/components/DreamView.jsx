@@ -11,11 +11,11 @@ export function DreamView({ api, refreshKey }) {
         <div>
           <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">记忆整理</h1>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            两个后端的提案在此汇总：GitHub Actions 远端整理，或当前 Agent 会话内的本地交互式整理；人工审查后确认应用
+            汇总当前 Agent 会话通过 <code className="font-mono">memctl dream --prepare</code> / <code className="font-mono">--propose</code> 或 MCP 生成的本地提案；逐文件审查 Diff 后人工确认应用
           </p>
         </div>
         <span className="text-xs text-slate-500 dark:text-slate-400">
-          {api.readOnly ? '只读模式：生成与确认已禁用' : '确认前绝不触碰主库'}
+          {api.readOnly ? '只读模式：确认应用已禁用' : '确认前绝不触碰主库'}
         </span>
       </div>
 

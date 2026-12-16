@@ -1,10 +1,9 @@
 // Dreaming proposal helpers for the 整理 view.
 //
-// docs/04-ui-and-cli-specification.md section 4 requires the view to generate a
-// proposal, preview the fixed diff, query its status and only apply an
+// docs/04-ui-and-cli-specification.md section 4 requires the view to list
+// persisted proposals, preview the fixed diff, query status and only apply an
 // already-reviewed proposal whose patchHash is quoted. A stale proposal can
-// never be applied and generation stays disabled until the repository is ready
-// for the GitHub Actions backend.
+// never be applied.
 // This module keeps that decision logic free of request-shape details so it can
 // be unit tested without a DOM.
 
@@ -23,15 +22,6 @@ export const CHANGE_ACTION_LABELS = {
   delete: '删除',
 }
 
-// The four built-in model providers of the GitHub Actions worker. The label is
-// the provider name; the id is the `--runner` value the API accepts.
-export const RUNNERS = [
-  { id: 'deepseek', label: 'DeepSeek' },
-  { id: 'minimax', label: 'MiniMax' },
-  { id: 'openai', label: 'OpenAI' },
-  { id: 'anthropic', label: 'Anthropic' },
-]
-
 export function proposalStatusLabel(status) {
   return PROPOSAL_STATUS_LABELS[status] || status || '未知'
 }
@@ -43,28 +33,6 @@ export function changeActionLabel(action) {
 // isTerminalProposal reports whether polling can stop.
 export function isTerminalProposal(status) {
   return status === 'ready' || status === 'applied' || status === 'stale' || status === 'failed'
-}
-
-// readyHint explains why generation is disabled and names the one action the
-// operator can take. The server reports the machine-readable cause.
-export function readyHint(reason) {
-  if (!reason) return '未配置 Actions 远端或工作流，生成能力已禁用'
-  return `生成已禁用：${reason}`
-}
-
-// canGenerate disables generation in read-only mode and when the repository is
-// not ready for the GitHub Actions backend (missing confirmed remote or missing
-// workflow file), both of which the server would reject.
-export function canGenerate(readOnly, backendReady) {
-  return Boolean(!readOnly && backendReady)
-}
-
-// previewFailureDisablesBackend reports whether a preview rejection should latch
-// generation off for the session. Only a missing backend prerequisite means the
-// capability is unavailable; a provider failure or another UNSUPPORTED cause
-// must not make the panel claim the repository is not ready.
-export function previewFailureDisablesBackend(errorCode, backendReady) {
-  return (errorCode === 'UNSUPPORTED' || errorCode === 'REMOTE_NOT_APPROVED') && !backendReady
 }
 
 // canApply reports whether a proposal is ready to confirm. A stale, failed or
@@ -102,10 +70,10 @@ export function summarizeProposal(proposal) {
   return parts.join(' · ')
 }
 
-// RUNNER_LABELS names the backend that produced a proposal. The four remote
-// providers are the `--runner` values of the GitHub Actions path;
-// `local-agent` is the proposal produced by `memctl dream --propose` inside the
-// current agent session. See docs/12-session-corpus-dreaming.md section 2.3.
+// RUNNER_LABELS names the backend that produced a proposal. `local-agent` is
+// produced by `memctl dream --propose` inside the current agent session; the
+// legacy remote provider names are kept read-only so historical proposals still
+// render readable labels. See docs/12-session-corpus-dreaming.md section 2.3.
 export const RUNNER_LABELS = {
   'local-agent': '本地 Agent',
   deepseek: 'DeepSeek',

@@ -7,33 +7,25 @@ import (
 	"io"
 	"os"
 	"strconv"
-	"strings"
 
 	"github.com/gray0128/memctl/internal/app"
-	"github.com/gray0128/memctl/internal/config"
 	"github.com/gray0128/memctl/internal/dream"
 	"github.com/gray0128/memctl/internal/hookio"
-	"github.com/gray0128/memctl/internal/memerr"
 )
 
-// runDream implements the eight mutually exclusive modes of
-// docs/04-ui-and-cli-specification.md section 1: generate (--runner), show,
-// apply, install the Actions workflow (--init-workflow), the internal Actions
-// entry point (--worker), and the local current-agent path (--prepare,
-// --propose, --list) of docs/12-session-corpus-dreaming.md section 2.3. None of
-// them writes the main repository before an explicit apply.
-func runDream(args []string, stdin io.Reader, stdout, stderr io.Writer, version string) int {
-	runner := ""
+// runDream implements the five mutually exclusive local Dreaming modes of
+// docs/04-ui-and-cli-specification.md section 1 and
+// docs/12-session-corpus-dreaming.md section 2.3: --prepare, --propose,
+// --list, --show and --apply. None of them writes the main repository before an
+// explicit apply.
+func runDream(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	show := ""
 	apply := ""
 	patchHash := ""
-	initWorkflow := false
-	worker := false
-	workerRef := ""
-	baseHead := ""
 	prepare := false
 	propose := false
 	list := false
+	includeAllFiles := false
 	project := ""
 	maxBytes := 0
 	listLimit := 0
@@ -50,12 +42,6 @@ func runDream(args []string, stdin io.Reader, stdout, stderr io.Writer, version 
 			return args[index], true
 		}
 		switch {
-		case arg == "--runner":
-			value, ok := next("--runner")
-			if !ok {
-				return ExitUsageError
-			}
-			runner = value
 		case arg == "--show":
 			value, ok := next("--show")
 			if !ok {
@@ -74,22 +60,6 @@ func runDream(args []string, stdin io.Reader, stdout, stderr io.Writer, version 
 				return ExitUsageError
 			}
 			patchHash = value
-		case arg == "--init-workflow":
-			initWorkflow = true
-		case arg == "--worker":
-			worker = true
-		case arg == "--ref":
-			value, ok := next("--ref")
-			if !ok {
-				return ExitUsageError
-			}
-			workerRef = value
-		case arg == "--base-head":
-			value, ok := next("--base-head")
-			if !ok {
-				return ExitUsageError
-			}
-			baseHead = value
 		case arg == "--prepare":
 			prepare = true
 		case arg == "--propose":
@@ -116,6 +86,8 @@ func runDream(args []string, stdin io.Reader, stdout, stderr io.Writer, version 
 				return usageError(stderr, "dream", "--max-bytes requires a positive integer")
 			}
 			maxBytes = parsed
+		case arg == "--include-all-files":
+			includeAllFiles = true
 		case arg == "--agent":
 			value, ok := next("--agent")
 			if !ok {
@@ -146,25 +118,22 @@ func runDream(args []string, stdin io.Reader, stdout, stderr io.Writer, version 
 	}
 
 	modes := 0
-	for _, value := range []string{runner, show, apply} {
+	for _, value := range []string{show, apply} {
 		if value != "" {
 			modes++
 		}
 	}
-	for _, value := range []bool{initWorkflow, worker, prepare, propose, list} {
+	for _, value := range []bool{prepare, propose, list} {
 		if value {
 			modes++
 		}
 	}
 	if modes != 1 {
 		return usageError(stderr, "dream",
-			"exactly one of --runner, --show, --apply, --init-workflow, --worker, --prepare, --propose or --list is required")
+			"exactly one of --prepare, --propose, --list, --show or --apply is required")
 	}
 	if patchHash != "" && apply == "" {
 		return usageError(stderr, "dream", "--patch-hash requires --apply")
-	}
-	if (workerRef != "" || baseHead != "") && !worker {
-		return usageError(stderr, "dream", "--ref and --base-head are only valid with --worker")
 	}
 	if (project != "" || maxBytes != 0 || agentFlag != "" || sidFlag != "") && !prepare && !propose {
 		return usageError(stderr, "dream",
@@ -172,6 +141,9 @@ func runDream(args []string, stdin io.Reader, stdout, stderr io.Writer, version 
 	}
 	if project != "" && propose {
 		return usageError(stderr, "dream", "--project is only valid with --prepare")
+	}
+	if includeAllFiles && !prepare {
+		return usageError(stderr, "dream", "--include-all-files is only valid with --prepare")
 	}
 	if listLimit != 0 && !list {
 		return usageError(stderr, "dream", "--limit is only valid with --list")
@@ -182,10 +154,8 @@ func runDream(args []string, stdin io.Reader, stdout, stderr io.Writer, version 
 		return fail(stderr, "dream", err)
 	}
 	service := app.New(cfg)
-	service.SetVersion(version)
-	// Every commit a Dreaming mode creates (the workflow install and an applied
-	// proposal) records the same provenance as a managed write, so the audit
-	// view never shows it as unattributed.
+	// Every commit an applied proposal creates records the same provenance as a
+	// managed write, so the audit view never shows it as unattributed.
 	service.SetCommitSource(app.CommitSource(os.Getenv))
 	if cfg.BackgroundSync {
 		service.EnableBackgroundSync()
@@ -193,35 +163,14 @@ func runDream(args []string, stdin io.Reader, stdout, stderr io.Writer, version 
 	ctx := context.Background()
 
 	switch {
-	case worker:
-		// The worker runs inside GitHub Actions against the checked-out job
-		// workspace, not the user's memory repository. Without pinning the
-		// repository, the service resolves the default ~/memory, fails to find
-		// it and reports a misleading Git error.
-		if workerRef == "" {
-			workerRef = os.Getenv("GITHUB_REF_NAME")
-		}
-		workspace, workspaceErr := workerRepository(os.Getenv, cfg)
-		if workspaceErr != nil {
-			return fail(stderr, "dream", workspaceErr)
-		}
-		service = app.New(workspace)
-		service.SetVersion(version)
-		result, err := service.DreamWorker(ctx, workerRequestRef(workerRef), baseHead)
-		if err != nil {
-			return fail(stderr, "dream", err)
-		}
-		if err := encodeJSON(stdout, result); err != nil {
-			return fail(stderr, "dream", err)
-		}
-		return ExitOK
 	case prepare:
 		bundle, err := service.DreamPrepareLocal(ctx, dream.PrepareRequest{
-			Project:  project,
-			Device:   hookio.ResolveDevice(os.Getenv),
-			Agent:    hookio.ResolveAgent(agentFlag, os.Getenv),
-			SID:      hookio.ResolveSID(sidFlag, os.Getenv, hookio.Input{}),
-			MaxBytes: maxBytes,
+			Project:         project,
+			Device:          hookio.ResolveDevice(os.Getenv),
+			Agent:           hookio.ResolveAgent(agentFlag, os.Getenv),
+			SID:             hookio.ResolveSID(sidFlag, os.Getenv, hookio.Input{}),
+			MaxBytes:        maxBytes,
+			IncludeAllFiles: includeAllFiles,
 		})
 		if err != nil {
 			return fail(stderr, "dream", err)
@@ -257,15 +206,6 @@ func runDream(args []string, stdin io.Reader, stdout, stderr io.Writer, version 
 			return fail(stderr, "dream", err)
 		}
 		return ExitOK
-	case initWorkflow:
-		result, err := service.InitDreamWorkflow(ctx, version)
-		if err != nil {
-			return fail(stderr, "dream", err)
-		}
-		if err := encodeJSON(stdout, result); err != nil {
-			return fail(stderr, "dream", err)
-		}
-		return ExitOK
 	case apply != "":
 		if patchHash == "" {
 			return usageError(stderr, "dream", "--apply requires --patch-hash HASH")
@@ -278,30 +218,9 @@ func runDream(args []string, stdin io.Reader, stdout, stderr io.Writer, version 
 			return fail(stderr, "dream", err)
 		}
 		return ExitOK
-	case show != "":
+	default:
 		proposal, err := service.DreamProposal(ctx, show)
 		if err != nil {
-			return fail(stderr, "dream", err)
-		}
-		if err := encodeJSON(stdout, proposal); err != nil {
-			return fail(stderr, "dream", err)
-		}
-		return ExitOK
-	default:
-		if !dream.KnownProvider(runner) {
-			return usageError(stderr, "dream", fmt.Sprintf(
-				"unknown model provider %q; supported providers are %s", runner, dream.ProviderIDsList()))
-		}
-		proposal, err := service.DreamPreview(ctx, runner, "")
-		if err != nil {
-			// A persisted failed proposal is still reported on stdout so the
-			// operator can inspect its error and warnings; a request rejected
-			// before persistence has nothing to report.
-			if proposal.ProposalID != "" {
-				if encodeErr := encodeJSON(stdout, proposal); encodeErr != nil {
-					return fail(stderr, "dream", encodeErr)
-				}
-			}
 			return fail(stderr, "dream", err)
 		}
 		if err := encodeJSON(stdout, proposal); err != nil {
@@ -315,33 +234,3 @@ func runDream(args []string, stdin io.Reader, stdout, stderr io.Writer, version 
 // documented request limit is 8 MiB; the proposal carries whole memory files,
 // so it uses the same bound as every other JSON request.
 const proposeInputBytes = 8 << 20
-
-// workerRepository resolves the repository the Actions worker must operate on.
-// The worker is pointed at the checked-out workspace via GITHUB_WORKSPACE, and
-// an explicit AGENT_MEMORY_DIR still wins. Falling back to the configured
-// default would make the worker read the runner's empty home directory.
-func workerRepository(getenv func(string) string, cfg config.Config) (config.Config, error) {
-	if strings.TrimSpace(getenv("AGENT_MEMORY_DIR")) != "" {
-		return cfg, nil
-	}
-	workspace := strings.TrimSpace(getenv("GITHUB_WORKSPACE"))
-	if workspace == "" {
-		return config.Config{}, memerr.New(memerr.InvalidArgument,
-			"the worker needs a checked-out repository; set GITHUB_WORKSPACE or AGENT_MEMORY_DIR")
-	}
-	info, err := os.Stat(workspace)
-	if err != nil || !info.IsDir() {
-		return config.Config{}, memerr.New(memerr.NoRepo,
-			"the worker workspace %s is not a directory", workspace)
-	}
-	cfg.RepoPath = config.Canonical(workspace)
-	return cfg, nil
-}
-
-// workerRequestRef normalizes the branch name the workflow was triggered by.
-func workerRequestRef(value string) string {
-	if value == "" || len(value) >= len("refs/") && value[:5] == "refs/" {
-		return value
-	}
-	return "refs/heads/" + value
-}

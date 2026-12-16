@@ -16,10 +16,9 @@ func (a *App) localSource() git.Source {
 }
 
 // CommitSource is the caller provenance for the commits memctl performs itself
-// rather than on behalf of one hook session: repository initialization, the
-// managed Dreaming workflow, an applied Dreaming proposal and an audit revert.
-// `localSource` substitutes the memctl agent, so a bare library call still
-// produces an attributable commit.
+// rather than on behalf of one hook session: repository initialization, an
+// applied Dreaming proposal and an audit revert. `localSource` substitutes the
+// memctl agent, so a bare library call still produces an attributable commit.
 func CommitSource(getenv func(string) string) git.Source {
 	return git.Source{Agent: git.LocalAgent, Device: hookio.ResolveDevice(getenv)}
 }

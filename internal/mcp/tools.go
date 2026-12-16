@@ -150,6 +150,10 @@ func (s *Server) Tools() []Tool {
 						"type":        "integer",
 						"description": "Total digest budget in bytes, at most 98304. Defaults to 98304.",
 					},
+					"includeAllFiles": map[string]any{
+						"type":        "boolean",
+						"description": "When true, return full content for every memory file instead of summarizing non-project topic files.",
+					},
 					"sid": map[string]any{
 						"type":        "string",
 						"description": "Session id of the calling agent session, copied from the source tag the host injected. Used to refresh that session's digest before the sweep only when the server started without --sid; a stdio MCP server cannot observe the session otherwise.",
@@ -238,48 +242,58 @@ func (s *Server) Tools() []Tool {
 					},
 					"operations": map[string]any{
 						"type":        "array",
-						"description": "Structured changes, at most 30, applied by memctl to the prepare baseline. Cannot be combined with files[] or newMemories[]. replace_entry and delete_entry target one baseline entry by targetEntryId (the id from relatedExistingEntries) or by its exact targetRawLine.",
+						"description": "Structured changes, at most 30, applied by memctl to the prepare baseline. Cannot be combined with files[] or newMemories[]. replace_entry targets one baseline entry by targetEntryId/targetRawLine or consolidates one or more entries across files by targetEntryIds; delete_entry targets one baseline entry by targetEntryId or targetRawLine.",
 						"items": map[string]any{
 							"type": "object",
 							"properties": map[string]any{
 								"op": map[string]any{
 									"type":        "string",
 									"enum":        []string{"append_entry", "replace_entry", "delete_entry"},
-									"description": "append_entry adds one entry; replace_entry rewrites one entry with new metadata; delete_entry removes one entry.",
+									"description": "append_entry adds one entry; replace_entry rewrites or consolidates one or more entries; delete_entry removes one entry.",
 								},
 								"path": map[string]any{
 									"type":        "string",
-									"description": "Repository-relative Markdown file. append_entry may name a new file whose parent directory exists.",
+									"description": "Repository-relative Markdown file. append_entry (and cross-file replace_entry via targetEntryIds when no target is in path) may name a new file whose parent directory exists.",
 								},
 								"heading": map[string]any{
 									"type":        "string",
-									"description": "append_entry only: section heading to append under; a missing section is created at the end of the file.",
+									"description": "append_entry (and cross-file replace_entry appending to path): section heading to append under; a missing section is created at the end of the file.",
 								},
 								"fact": map[string]any{
 									"type":        "string",
 									"description": "append_entry and replace_entry: one line, without a leading bullet or any [source:]/[added:] metadata.",
 								},
+								"detailLines": map[string]any{
+									"type":        "array",
+									"description": "append_entry and replace_entry: optional indented detail lines (up to 20 lines, 2048 bytes total). On replace_entry, omitting/null preserves the primary target's existing detail lines, [] clears them, and a non-empty list replaces them.",
+									"items":       map[string]any{"type": "string"},
+								},
 								"until": map[string]any{
 									"type":        "string",
-									"description": "Optional YYYY-MM-DD expiry, not earlier than the cited sessions.",
+									"description": "Optional YYYY-MM-DD expiry, not earlier than the cited sessions or baseline added dates.",
 								},
 								"kind": map[string]any{
 									"type":        "string",
 									"enum":        []string{"state", "event", "procedural"},
-									"description": "append_entry and replace_entry: optional lifecycle kind written as `kind: <kind>`. replace_entry keeps the target's kind when omitted. An existing kind: event entry cannot be replaced or deleted (EVENT_PROTECTED).",
+									"description": "append_entry and replace_entry: optional lifecycle kind written as `kind: <kind>`. replace_entry keeps the primary target's kind when omitted. An existing kind: event entry cannot be replaced or deleted (EVENT_PROTECTED).",
 								},
 								"status": map[string]any{
 									"type":        "string",
 									"enum":        []string{"verified", "hypothesis"},
-									"description": "append_entry and replace_entry: optional verification status written as `status: <status>`; use hypothesis for an unconfirmed conclusion and replace it with verified once a session proves it. replace_entry keeps the target's status when omitted.",
+									"description": "append_entry and replace_entry: optional verification status written as `status: <status>`; use hypothesis for an unconfirmed conclusion and replace it with verified once a session proves it. replace_entry keeps the primary target's status when omitted.",
 								},
 								"indexSummary": map[string]any{
 									"type":        "string",
-									"description": "append_entry only: summary written after the MEMORY.md index link when memctl adds one.",
+									"description": "append_entry (and cross-file replace_entry appending to a new file): summary written after the MEMORY.md index link when memctl adds one.",
 								},
 								"targetEntryId": map[string]any{
 									"type":        "string",
-									"description": "replace_entry and delete_entry: entry id from relatedExistingEntries.",
+									"description": "replace_entry and delete_entry: single entry id from relatedExistingEntries or entries[].id.",
+								},
+								"targetEntryIds": map[string]any{
+									"type":        "array",
+									"description": "replace_entry only: one or more baseline entry ids (resolved across baseline Markdown files, preferring path) to consolidate or rewrite. Cannot be combined with targetEntryId or targetRawLine.",
+									"items":       map[string]any{"type": "string"},
 								},
 								"targetRawLine": map[string]any{
 									"type":        "string",
@@ -291,13 +305,27 @@ func (s *Server) Tools() []Tool {
 								},
 								"sessionIndices": map[string]any{
 									"type":        "array",
-									"description": "Indices into the prepare bundle sessions. Required for append_entry and replace_entry; optional for delete_entry.",
+									"description": "Indices into the prepare bundle sessions. Required for append_entry; optional for replace_entry (when omitted, sources and added date are inherited from the resolved baseline targets) and delete_entry.",
 									"items":       map[string]any{"type": "integer"},
+								},
+								"anchors": map[string]any{
+									"type":        "array",
+									"description": "append_entry and replace_entry: optional workspace-relative code anchors (<relPath>[#<symbol>][@<commit>]). On replace_entry, omitting preserves baseline anchors, [] clears them, and a non-empty list replaces them.",
+									"items":       map[string]any{"type": "string"},
+								},
+								"verified": map[string]any{
+									"type":        "boolean",
+									"description": "replace_entry only: when true, preserves the baseline added date and stamps `verified: YYYY-MM-DD` from the cited session date or today.",
 								},
 							},
 							"required":             []string{"op", "path"},
 							"additionalProperties": false,
 						},
+					},
+					"reviewedSessionIndices": map[string]any{
+						"type":        "array",
+						"description": "Indices into the prepare bundle sessions that were reviewed and confirmed to have no durable memories to extract; marks them consumed on apply (can be combined with operations[]/files[] or submitted alone as a review-only proposal).",
+						"items":       map[string]any{"type": "integer"},
 					},
 					"warnings": map[string]any{
 						"type":        "array",
@@ -368,6 +396,11 @@ func (s *Server) Tools() []Tool {
 						"enum":        []string{"verified", "hypothesis"},
 						"description": "Optional verification status written as `status: <status>`; use hypothesis for a conclusion that is not proven yet so doctor and dream prepare remind later sessions to verify or remove it.",
 					},
+					"anchors": map[string]any{
+						"type":        "array",
+						"description": "Optional workspace-relative code anchors (<relPath>[#<symbol>][@<commit>]) written as `anchors: ...` for drift checking.",
+						"items":       map[string]any{"type": "string"},
+					},
 					"indexSummary": map[string]any{
 						"type":        "string",
 						"description": "Optional one-line summary appended as '— <indexSummary>' when adding a new [[link]] to MEMORY.md ## Index.",
@@ -413,14 +446,15 @@ type writeArgs struct {
 
 // appendArgs is the memory_append argument object.
 type appendArgs struct {
-	Path         string `json:"path"`
-	Fact         string `json:"fact"`
-	Heading      string `json:"heading"`
-	Until        string `json:"until"`
-	Kind         string `json:"kind"`
-	Status       string `json:"status"`
-	IndexSummary string `json:"indexSummary"`
-	SID          string `json:"sid"`
+	Path         string   `json:"path"`
+	Fact         string   `json:"fact"`
+	Heading      string   `json:"heading"`
+	Until        string   `json:"until"`
+	Kind         string   `json:"kind"`
+	Status       string   `json:"status"`
+	Anchors      []string `json:"anchors"`
+	IndexSummary string   `json:"indexSummary"`
+	SID          string   `json:"sid"`
 }
 
 // maxSessionArgumentBytes bounds a per-call session id. Every documented host
@@ -502,6 +536,7 @@ func (s *Server) memoryRead(ctx context.Context, params json.RawMessage) (CallTo
 		path = DefaultEntryPoint
 	}
 
+	ctx = app.WithTelemetryContext(ctx, "mcp", s.session.SessionID)
 	file, err := s.service.ReadFile(ctx, path)
 	if err != nil {
 		return textResult(errorText(err), true), nil
@@ -538,6 +573,7 @@ func (s *Server) memoryEntries(ctx context.Context, params json.RawMessage) (Cal
 	if args.Limit < 0 || args.Offset < 0 {
 		return textResult("INVALID_ARGUMENT: limit and offset must not be negative", true), nil
 	}
+	ctx = app.WithTelemetryContext(ctx, "mcp", s.session.SessionID)
 	page, err := s.service.ListEntries(ctx, app.EntryQuery{
 		Q:                  args.Q,
 		Agent:              args.Agent,
@@ -646,6 +682,7 @@ func (s *Server) memoryAppend(ctx context.Context, params json.RawMessage) (Call
 			Until:         args.Until,
 			Kind:          args.Kind,
 			Status:        args.Status,
+			Anchors:       args.Anchors,
 			IndexSummary:  args.IndexSummary,
 			Agent:         s.session.Agent,
 			SessionID:     sessionID,
@@ -684,21 +721,23 @@ func (s *Server) memoryAppend(ctx context.Context, params json.RawMessage) (Call
 
 // dreamPrepareArgs is the memory_dream_prepare argument object.
 type dreamPrepareArgs struct {
-	Project  string `json:"project"`
-	MaxBytes int    `json:"maxBytes"`
-	SID      string `json:"sid"`
+	Project         string `json:"project"`
+	MaxBytes        int    `json:"maxBytes"`
+	IncludeAllFiles bool   `json:"includeAllFiles"`
+	SID             string `json:"sid"`
 }
 
 // dreamProposeArgs is the memory_dream_propose argument object. The candidate
 // and file shapes are the documented DreamProposeInput members.
 type dreamProposeArgs struct {
-	BundleID     string                 `json:"bundleId"`
-	BaseHead     string                 `json:"baseHead"`
-	BaseRevision string                 `json:"baseRevision"`
-	NewMemories  []dream.NewCandidate   `json:"newMemories"`
-	Files        []dream.ProposeFile    `json:"files"`
-	Operations   []dream.DreamOperation `json:"operations"`
-	Warnings     []string               `json:"warnings"`
+	BundleID               string                 `json:"bundleId"`
+	BaseHead               string                 `json:"baseHead"`
+	BaseRevision           string                 `json:"baseRevision"`
+	NewMemories            []dream.NewCandidate   `json:"newMemories"`
+	Files                  []dream.ProposeFile    `json:"files"`
+	Operations             []dream.DreamOperation `json:"operations"`
+	ReviewedSessionIndices []int                  `json:"reviewedSessionIndices"`
+	Warnings               []string               `json:"warnings"`
 }
 
 // dreamPrepare returns the bundle the current agent organizes from. The session
@@ -721,11 +760,12 @@ func (s *Server) dreamPrepare(ctx context.Context, params json.RawMessage) (Call
 		return textResult(errorText(err), true), nil
 	}
 	bundle, err := s.service.DreamPrepareLocal(ctx, dream.PrepareRequest{
-		Project:  args.Project,
-		Device:   s.session.Device,
-		Agent:    s.session.Agent,
-		SID:      sessionID,
-		MaxBytes: args.MaxBytes,
+		Project:         args.Project,
+		Device:          s.session.Device,
+		Agent:           s.session.Agent,
+		SID:             sessionID,
+		MaxBytes:        args.MaxBytes,
+		IncludeAllFiles: args.IncludeAllFiles,
 	})
 	if err != nil {
 		return textResult(errorText(err), true), nil
@@ -747,13 +787,14 @@ func (s *Server) dreamPropose(ctx context.Context, params json.RawMessage) (Call
 		return textResult("INVALID_ARGUMENT: baseHead and baseRevision are required (from memory_dream_prepare)", true), nil
 	}
 	result, err := s.service.DreamProposeLocal(ctx, dream.DreamProposeInput{
-		BundleID:     args.BundleID,
-		BaseHead:     args.BaseHead,
-		BaseRevision: args.BaseRevision,
-		NewMemories:  args.NewMemories,
-		Files:        args.Files,
-		Operations:   args.Operations,
-		Warnings:     args.Warnings,
+		BundleID:               args.BundleID,
+		BaseHead:               args.BaseHead,
+		BaseRevision:           args.BaseRevision,
+		NewMemories:            args.NewMemories,
+		Files:                  args.Files,
+		Operations:             args.Operations,
+		ReviewedSessionIndices: args.ReviewedSessionIndices,
+		Warnings:               args.Warnings,
 	})
 	if err != nil {
 		return textResult(errorText(err), true), nil

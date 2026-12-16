@@ -59,6 +59,9 @@ type RealTimeRequest struct {
 	SuspiciousMatcher func(string) bool
 	// Now is the injectable clock.
 	Now func() time.Time
+	// GitRun optionally normalises subdirectories and worktrees to the
+	// canonical project root.
+	GitRun func(context.Context, string, ...string) (string, error)
 }
 
 // RealTime distills one session log and writes its digest. It reports ok=false
@@ -84,6 +87,7 @@ func RealTime(ctx context.Context, cache *Cache, req RealTimeRequest) (Digest, b
 		OverrideCwd:       req.OverrideCwd,
 		SuspiciousMatcher: req.SuspiciousMatcher,
 		Now:               req.Now,
+		GitRun:            req.GitRun,
 	}
 	digest, ok := collector.Collect(req.Agent, req.SID, stream.reader)
 	if !ok {
@@ -91,6 +95,9 @@ func RealTime(ctx context.Context, cache *Cache, req RealTimeRequest) (Digest, b
 	}
 	if stream.Truncated() {
 		digest.Truncated = true
+	}
+	if !stream.mtime.IsZero() {
+		digest.SourceMtime = stream.mtime.UTC().Format(time.RFC3339Nano)
 	}
 	if existing, found := cache.Load(digest.Agent, digest.SessionID); found {
 		digest = mergeExistingDigest(existing, digest)
@@ -101,16 +108,13 @@ func RealTime(ctx context.Context, cache *Cache, req RealTimeRequest) (Digest, b
 	return digest, true, nil
 }
 
-// mergeExistingDigest preserves consumption metadata across real-time refreshes.
-// When an already-consumed session is re-collected without new turns, its
-// ConsumedBy, ConsumedRevision and UpdatedAt remain untouched; when new turns
-// are appended after consumption, ConsumedBy and ConsumedRevision are retained
-// alongside the consumed-turn watermark so only the unconsumed suffix is exposed
-// to subsequent dream --prepare runs.
+// mergeExistingDigest preserves consumption metadata across real-time refreshes,
+// and retains unconsumed pre-compact turns and tool outcomes when a later refresh
+// yields fewer turns or omits earlier outcomes due to host compaction/rollover.
 func mergeExistingDigest(existing, next Digest) Digest {
 	next.WroteMemoryInSess = next.WroteMemoryInSess || existing.WroteMemoryInSess
 	if existing.ConsumedBy == "" {
-		return next
+		return mergeUnconsumedDigest(existing, next)
 	}
 	consumedTurns := existing.ConsumedTurns
 	if consumedTurns <= 0 || consumedTurns > len(existing.Turns) {
@@ -124,6 +128,137 @@ func mergeExistingDigest(existing, next Digest) Digest {
 		next.Date = existing.Date
 	}
 	return next
+}
+
+func mergeUnconsumedDigest(existing, next Digest) Digest {
+	if len(existing.Turns) == 0 {
+		return next
+	}
+	if next.CwdKey == "" && existing.CwdKey != "" {
+		next.CwdKey = existing.CwdKey
+		next.CwdBase = existing.CwdBase
+	}
+	if len(next.Turns) >= len(existing.Turns) && turnsEqual(existing.Turns, next.Turns[:len(existing.Turns)]) {
+		return next
+	}
+	merged := boundTurns(mergeUnconsumedTurns(existing.Turns, next.Turns))
+	if turnsEqual(merged, next.Turns) {
+		return next
+	}
+	next.Turns = merged
+	next.Truncated = next.Truncated || existing.Truncated
+	if next.Date == "" {
+		next.Date = existing.Date
+	}
+	if next.UpdatedAt == "" {
+		next.UpdatedAt = existing.UpdatedAt
+	}
+	return next
+}
+
+func mergeUnconsumedTurns(existing, next []Turn) []Turn {
+	if len(next) == 0 {
+		return append([]Turn(nil), existing...)
+	}
+	m, n := len(existing), len(next)
+	dp := make([][]int, m+1)
+	for i := range dp {
+		dp[i] = make([]int, n+1)
+	}
+	for i := m - 1; i >= 0; i-- {
+		for j := n - 1; j >= 0; j-- {
+			if sameTurnSlot(existing[i], next[j], i == m-1) {
+				dp[i][j] = dp[i+1][j+1] + 1
+			} else if dp[i+1][j] >= dp[i][j+1] {
+				dp[i][j] = dp[i+1][j]
+			} else {
+				dp[i][j] = dp[i][j+1]
+			}
+		}
+	}
+	var out []Turn
+	i, j := 0, 0
+	for i < m && j < n {
+		if sameTurnSlot(existing[i], next[j], i == m-1) {
+			out = append(out, mergeTurn(existing[i], next[j]))
+			i++
+			j++
+		} else if dp[i+1][j] >= dp[i][j+1] {
+			out = append(out, existing[i])
+			i++
+		} else {
+			out = append(out, next[j])
+			j++
+		}
+	}
+	for ; i < m; i++ {
+		out = append(out, existing[i])
+	}
+	for ; j < n; j++ {
+		out = append(out, next[j])
+	}
+	return out
+}
+
+func sameTurnSlot(existing, next Turn, isLastExisting bool) bool {
+	if turnEqual(existing, next) {
+		return true
+	}
+	if existing.User != next.User {
+		return false
+	}
+	if existing.Assistant == next.Assistant {
+		return existing.User != "" || existing.Assistant != ""
+	}
+	return isLastExisting && existing.Assistant == "" && next.Assistant != ""
+}
+
+func mergeTurn(existing, next Turn) Turn {
+	merged := next
+	if len(merged.Tools) == 0 && len(existing.Tools) > 0 {
+		merged.Tools = append([]string(nil), existing.Tools...)
+	}
+	merged.ToolOutcomes = mergeToolOutcomes(existing.ToolOutcomes, next.ToolOutcomes, existing.Assistant == "" && next.Assistant != "")
+	return merged
+}
+
+func mergeToolOutcomes(existing, next []string, completedInProgress bool) []string {
+	if len(existing) == 0 {
+		return next
+	}
+	if len(next) == 0 {
+		return append([]string(nil), existing...)
+	}
+	seen := make(map[string]bool, len(next))
+	nextHasVerify := false
+	for _, item := range next {
+		seen[item] = true
+		if isVerifyOutcomeSummary(item) {
+			nextHasVerify = true
+		}
+	}
+	var retained []string
+	for _, item := range existing {
+		if seen[item] {
+			continue
+		}
+		if completedInProgress && nextHasVerify && isVerifyOutcomeSummary(item) {
+			continue
+		}
+		retained = append(retained, item)
+	}
+	if len(retained) == 0 {
+		return next
+	}
+	combined := append(retained, next...)
+	if len(combined) > MaxToolOutcomesPerTurn {
+		combined = combined[len(combined)-MaxToolOutcomesPerTurn:]
+	}
+	return combined
+}
+
+func isVerifyOutcomeSummary(summary string) bool {
+	return strings.HasSuffix(summary, " -> ok") || strings.Contains(summary, " -> ok: ")
 }
 
 func consumedPrefixLen(consumed, current []Turn) int {
@@ -149,16 +284,31 @@ func turnsEqual(left, right []Turn) bool {
 		return false
 	}
 	for i := range left {
-		if left[i].User != right[i].User || left[i].Assistant != right[i].Assistant {
+		if !turnEqual(left[i], right[i]) {
 			return false
 		}
-		if len(left[i].Tools) != len(right[i].Tools) {
+	}
+	return true
+}
+
+func turnEqual(left, right Turn) bool {
+	if left.User != right.User || left.Assistant != right.Assistant {
+		return false
+	}
+	if len(left.Tools) != len(right.Tools) {
+		return false
+	}
+	for i := range left.Tools {
+		if left.Tools[i] != right.Tools[i] {
 			return false
 		}
-		for j := range left[i].Tools {
-			if left[i].Tools[j] != right[i].Tools[j] {
-				return false
-			}
+	}
+	if len(left.ToolOutcomes) != len(right.ToolOutcomes) {
+		return false
+	}
+	for i := range left.ToolOutcomes {
+		if left.ToolOutcomes[i] != right.ToolOutcomes[i] {
+			return false
 		}
 	}
 	return true

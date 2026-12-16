@@ -29,11 +29,7 @@ func collectCorpus(cfg config.Config, agent, sid, transcript, cwd string) {
 }
 
 func collectCorpusWithOverride(cfg config.Config, agent, sid, transcript, cwd string, overrideCwd bool) {
-	if !corpus.Enabled(os.Getenv) || transcript == "" {
-		return
-	}
-	path := corpus.ResolveTranscript(transcript, cwd)
-	if path == "" {
+	if !corpus.Enabled(os.Getenv) || (transcript == "" && sid == "") {
 		return
 	}
 	if cwd == "" {
@@ -47,6 +43,13 @@ func collectCorpusWithOverride(cfg config.Config, agent, sid, transcript, cwd st
 			cwd = ""
 			overrideCwd = false
 		}
+	}
+	if transcript == "" && sid != "" {
+		transcript = corpus.LocateSession(agent, sid, cwd, "")
+	}
+	path := corpus.ResolveTranscript(transcript, cwd)
+	if path == "" {
+		return
 	}
 	cache := corpus.OpenCache(cfg.StateDir, config.RepoID(cfg.RepoPath))
 	// The TTL cleanup runs on every collection so an abandoned cache cannot
@@ -65,6 +68,7 @@ func collectCorpusWithOverride(cfg config.Config, agent, sid, transcript, cwd st
 		OverrideCwd:       overrideCwd,
 		Device:            hookio.ResolveDevice(os.Getenv),
 		SuspiciousMatcher: doctor.ContainsSuspiciousInstruction,
+		GitRun:            git.Run,
 	})
 	if !ok || digest.WroteMemoryInSess {
 		return

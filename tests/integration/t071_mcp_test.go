@@ -597,3 +597,11 @@ func TestT140AddAndMemoryAppend(t *testing.T) {
 		t.Fatalf("doctor failed: code=%d stderr=%s stdout=%s", doc.code, doc.stderr, doc.stdout)
 	}
 }
+
+// gitCommandAt runs one Git command in dir with the current environment.
+func gitCommandAt(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}

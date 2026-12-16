@@ -74,6 +74,7 @@ type Digest struct {
 	SourceTag         string `json:"sourceTag"`
 	Date              string `json:"date"`
 	UpdatedAt         string `json:"updatedAt"`
+	SourceMtime       string `json:"sourceMtime,omitempty"`
 	CwdBase           string `json:"cwdBase"`
 	CwdKey            string `json:"cwdKey"`
 	Truncated         bool   `json:"truncated"`

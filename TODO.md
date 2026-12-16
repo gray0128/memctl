@@ -9,7 +9,7 @@
 
 ## Doing
 
-- 暂无。
+- **Dreaming 去远端化、记忆防腐与检索评测四波次改造**：按 [docs/20-dream-v2-antirot-and-eval-plan.md](docs/20-dream-v2-antirot-and-eval-plan.md) 已在本地工作树完成 Wave 1–4 代码实现及配套文档同步（尚未提交，待维护者审阅与全量收尾确认）。
 
 ## Done
 

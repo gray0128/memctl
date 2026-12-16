@@ -87,11 +87,6 @@ type Server struct {
 	adapters        adapters.Env
 	mcpStatus       func(context.Context) (mcp.Status, error)
 	mux             *http.ServeMux
-	// dreamRun bounds concurrent Dreaming generations started by the API, as
-	// docs/04-ui-and-cli-specification.md section 5 requires. A preview that
-	// cannot take a slot is rejected with BUSY instead of spawning an unbounded
-	// number of sandboxed runners.
-	dreamRun chan struct{}
 	// uiFS is the embedded compiled frontend; indexHTML already carries the
 	// session token and the read-only flag. uiErr records a build without the
 	// frontend so the API still works and `memctl ui` can fail fast.
@@ -99,10 +94,6 @@ type Server struct {
 	indexHTML []byte
 	uiErr     error
 }
-
-// DefaultMaxConcurrentDreams bounds concurrent generation tasks accepted by
-// POST /api/v1/dream:preview.
-const DefaultMaxConcurrentDreams = 1
 
 // New builds a Server and registers every route. It does not listen.
 func New(opts Options) (*Server, error) {
@@ -157,7 +148,6 @@ func New(opts Options) (*Server, error) {
 		sseHeartbeat:    sseHeartbeat,
 		adapters:        adapterEnv,
 		mcpStatus:       mcpStatus,
-		dreamRun:        make(chan struct{}, DefaultMaxConcurrentDreams),
 	}
 	for _, name := range []string{"127.0.0.1", "localhost"} {
 		server.allowedHosts[net.JoinHostPort(name, port)] = struct{}{}
@@ -235,7 +225,6 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/adapters", s.handleAdapters)
 	s.mux.HandleFunc("POST /api/v1/adapters/{agent}/install", s.handleAdapterInstall)
 	s.mux.HandleFunc("GET /api/v1/mcp", s.handleMCPStatus)
-	s.mux.HandleFunc("POST /api/v1/dream:preview", s.handleDreamPreview)
 	s.mux.HandleFunc("POST /api/v1/dream:apply", s.handleDreamApply)
 	s.mux.HandleFunc("GET /api/v1/dream", s.handleDreamList)
 	s.mux.HandleFunc("GET /api/v1/dream/{proposalId}", s.handleDreamProposal)

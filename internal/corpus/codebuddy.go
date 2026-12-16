@@ -19,12 +19,13 @@ import (
 // ignored for the dialogue and only contributes the session id.
 
 // parseCodeBuddy reads one CodeBuddy or WorkBuddy transcript. User text,
-// assistant text and one tool signature per call are kept; reasoning events,
-// tool results and host echoes are dropped.
+// assistant text, tool signatures and bounded tool outcomes are kept;
+// reasoning events and host echoes are dropped.
 func parseCodeBuddy(c Collector, r io.Reader) (parseInput, bool) {
 	out := parseInput{}
 	scanner := newLineScanner(r)
 	var pending *Turn
+	signatures := map[string]string{}
 	for scanner.scan() {
 		value, ok := decodeLine(scanner.text())
 		if !ok {
@@ -61,7 +62,26 @@ func parseCodeBuddy(c Collector, r io.Reader) (parseInput, bool) {
 			}
 			if signature := codeBuddyToolSignature(value); signature != "" {
 				pending.Tools = append(pending.Tools, signature)
+				if callID := stringField(value, "callId"); callID != "" {
+					signatures[callID] = signature
+				}
 			}
+		case "function_call_result":
+			if pending == nil {
+				continue
+			}
+			label := signatures[stringField(value, "callId")]
+			if label == "" {
+				label = stringField(value, "name")
+			}
+			if label == "" {
+				label = lastToolSignature(pending)
+			}
+			output := toolResultText(value["output"])
+			status := strings.ToLower(stringField(value, "status"))
+			failed := status == "failed" || status == "error" || status == "incomplete" ||
+				isTrue(value, "isError") || isTrue(value, "is_error") || exitCodeFailed(output)
+			recordOutcome(pending, label, output, failed)
 		case "summary":
 			// A summary line means the host compacted the context, so the
 			// transcript no longer holds the session's earlier turns.

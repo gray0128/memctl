@@ -273,3 +273,82 @@ func TestOversizedCodexKeepsSessionMetaCoversT143(t *testing.T) {
 		t.Fatalf("turns = %+v", digest.Turns)
 	}
 }
+
+// TestAntigravityAndCodeBuddyToolOutcomesCoversWave2 verifies tool outcome
+// extraction for Antigravity (FIFO queue, Path signature, RUNNING skip,
+// header stripping, GENERIC exit_code, status ERROR, and multi-line bottom
+// Exit Code) and CodeBuddy/WorkBuddy (single-object output, callId matching,
+// status/isError/exitCodeFailed).
+func TestAntigravityAndCodeBuddyToolOutcomesCoversWave2(t *testing.T) {
+	multiOut := "Created At: 2026-10-20T04:00:01Z\nCompleted At: 2026-10-20T04:00:02Z\n" +
+		strings.Repeat("step output line\n", 10) +
+		"Exit Code: 1"
+	multiOutJSON, _ := json.Marshal(multiOut)
+
+	agy := []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-10-20T04:00:00Z","content":"<USER_REQUEST>\n检查失败工具\n</USER_REQUEST>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-10-20T04:00:01Z","content":"先执行并检查文件。","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"make check\"","Cwd":"\"/work/memctl\""}},{"name":"read_file","args":{"Path":"\"/work/memctl/missing.go\""}},{"name":"run_command","args":{"CommandLine":"\"./scripts/lint.sh\""}},{"name":"run_command","args":{"CommandLine":"\"go test ./internal/corpus/...\""}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"RUN_COMMAND","status":"RUNNING","created_at":"2026-10-20T04:00:01Z","content":"Created At: 2026-10-20T04:00:01Z"}`,
+		`{"step_index":3,"source":"MODEL","type":"RUN_COMMAND","status":"DONE","created_at":"2026-10-20T04:00:02Z","content":` + string(multiOutJSON) + `}`,
+		`{"step_index":4,"source":"MODEL","type":"VIEW_FILE","status":"ERROR","created_at":"2026-10-20T04:00:03Z","error":"file does not exist","content":"Created At: 2026-10-20T04:00:03Z\nCompleted At: 2026-10-20T04:00:03Z"}`,
+		`{"step_index":5,"source":"MODEL","type":"GENERIC","status":"DONE","exit_code":2,"created_at":"2026-10-20T04:00:04Z","content":"Created At: 2026-10-20T04:00:04Z\nCompleted At: 2026-10-20T04:00:04Z\nlint failed on main.go"}`,
+		`{"step_index":6,"source":"MODEL","type":"RUN_COMMAND","status":"DONE","exit_code":0,"created_at":"2026-10-20T04:00:05Z","content":"Created At: 2026-10-20T04:00:05Z\nCompleted At: 2026-10-20T04:00:05Z\nok  github.com/gray0128/memctl/internal/corpus\t0.1s"}`,
+	}
+	digest, ok := testCollector(t).Collect("antigravity", "agy-outcomes", strings.NewReader(strings.Join(agy, "\n")))
+	if !ok || len(digest.Turns) != 1 {
+		t.Fatalf("antigravity digest = %+v, ok=%v", digest, ok)
+	}
+	turn := digest.Turns[0]
+	if len(turn.Tools) < 2 || turn.Tools[1] != "read_file: /work/memctl/missing.go" {
+		t.Fatalf("expected Path signature in Tools, got %v", turn.Tools)
+	}
+	if len(turn.ToolOutcomes) != 4 {
+		t.Fatalf("antigravity toolOutcomes = %q, want 4", turn.ToolOutcomes)
+	}
+	if !strings.Contains(turn.ToolOutcomes[0], "run_command: make check -> failed:") || !strings.Contains(turn.ToolOutcomes[0], "Exit Code: 1") {
+		t.Fatalf("outcome[0] = %q", turn.ToolOutcomes[0])
+	}
+	if !strings.Contains(turn.ToolOutcomes[1], "read_file: /work/memctl/missing.go -> failed: file does not exist") {
+		t.Fatalf("outcome[1] = %q", turn.ToolOutcomes[1])
+	}
+	if !strings.Contains(turn.ToolOutcomes[2], "run_command: ./scripts/lint.sh -> failed: lint failed on main.go") {
+		t.Fatalf("outcome[2] = %q", turn.ToolOutcomes[2])
+	}
+	if !strings.Contains(turn.ToolOutcomes[3], "run_command: go test ./internal/corpus/... -> ok:") {
+		t.Fatalf("outcome[3] = %q", turn.ToolOutcomes[3])
+	}
+	for _, outcome := range turn.ToolOutcomes {
+		if strings.Contains(outcome, "Created At:") || strings.Contains(outcome, "Completed At:") {
+			t.Fatalf("header lines leaked into outcome: %q", outcome)
+		}
+	}
+
+	cb := []string{
+		`{"type":"session-meta","sessionId":"cb-outcomes","timestamp":1792371600000}`,
+		`{"type":"message","role":"user","timestamp":1792371600000,"sessionId":"cb-outcomes","cwd":"/work/memctl","content":[{"type":"input_text","text":"排查构建错误"}]}`,
+		`{"type":"function_call","name":"Bash","callId":"c1","arguments":"{\"command\":\"make build\"}"}`,
+		`{"type":"function_call_result","name":"Bash","callId":"c1","status":"failed","output":{"type":"text","text":"build error: undefined foo"}}`,
+		`{"type":"function_call","name":"Bash","callId":"c2","arguments":"{\"command\":\"./check.sh\"}"}`,
+		`{"type":"function_call_result","name":"Bash","callId":"c2","status":"completed","output":{"text":"` + strings.Repeat("line\\n", 10) + `The command failed with exit code: 3"}}`,
+		`{"type":"function_call","name":"Bash","callId":"c3","arguments":"{\"command\":\"go test ./...\"}"}`,
+		`{"type":"function_call_result","name":"Bash","callId":"c3","status":"completed","output":{"type":"text","text":"ok  ./..."}}`,
+		`{"type":"message","role":"assistant","timestamp":1792371605000,"content":[{"type":"output_text","text":"已定位并修复。"}]}`,
+	}
+	cbDigest, ok := testCollector(t).Collect("codebuddy", "", strings.NewReader(strings.Join(cb, "\n")))
+	if !ok || len(cbDigest.Turns) != 1 {
+		t.Fatalf("codebuddy digest = %+v, ok=%v", cbDigest, ok)
+	}
+	cbOutcomes := cbDigest.Turns[0].ToolOutcomes
+	if len(cbOutcomes) != 3 {
+		t.Fatalf("codebuddy toolOutcomes = %q, want 3", cbOutcomes)
+	}
+	if !strings.Contains(cbOutcomes[0], "Bash: make build -> failed: build error: undefined foo") {
+		t.Fatalf("cb outcome[0] = %q", cbOutcomes[0])
+	}
+	if !strings.Contains(cbOutcomes[1], "Bash: ./check.sh -> failed:") || !strings.Contains(cbOutcomes[1], "exit code: 3") {
+		t.Fatalf("cb outcome[1] = %q", cbOutcomes[1])
+	}
+	if !strings.Contains(cbOutcomes[2], "Bash: go test ./... -> ok: ok  ./...") {
+		t.Fatalf("cb outcome[2] = %q", cbOutcomes[2])
+	}
+}

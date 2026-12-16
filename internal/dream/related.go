@@ -1,7 +1,8 @@
 package dream
 
 import (
-	"path"
+	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -37,14 +38,20 @@ const (
 // id is the entry ID of the baseline file revision, so a replace_entry or
 // delete_entry operation can target it by targetEntryId or targetRawLine.
 type RelatedExistingEntry struct {
-	ID         string `json:"id"`
-	FilePath   string `json:"filePath"`
-	LineNumber int    `json:"lineNumber"`
-	Heading    string `json:"heading,omitempty"`
-	FactText   string `json:"factText"`
-	RawLine    string `json:"rawLine"`
-	AddedDate  string `json:"addedDate,omitempty"`
-	UntilDate  string `json:"untilDate,omitempty"`
+	ID           string   `json:"id"`
+	FilePath     string   `json:"filePath"`
+	LineNumber   int      `json:"lineNumber"`
+	Heading      string   `json:"heading,omitempty"`
+	FactText     string   `json:"factText"`
+	DetailLines  []string `json:"detailLines,omitempty"`
+	RawLine      string   `json:"rawLine"`
+	AddedDate    string   `json:"addedDate,omitempty"`
+	VerifiedDate string   `json:"verifiedDate,omitempty"`
+	UntilDate    string   `json:"untilDate,omitempty"`
+	Kind         string   `json:"kind,omitempty"`
+	Status       string   `json:"status,omitempty"`
+	Anchors      []string `json:"anchors,omitempty"`
+	StaleAnchors []string `json:"staleAnchors,omitempty"`
 }
 
 // relatedStopwords are frequent English function words that say nothing about
@@ -65,23 +72,22 @@ var relatedStopwords = map[string]bool{
 // sessions' project names and their most frequent user, assistant and tool
 // outcome terms; each query is scored with the vault BM25 scorer and the
 // scores are summed. Entries of a project-associated topic file get a bonus,
-// and unexpired `status: hypothesis` entries are listed first.
+// and unexpired `status: hypothesis` and stale-anchor entries are listed first.
 func relatedExistingEntries(base *baseline, sessions []BundleSession, now time.Time) []RelatedExistingEntry {
-	if base == nil || len(sessions) == 0 {
+	return relatedExistingEntriesWithStale(base, sessions, now, nil)
+}
+
+func relatedExistingEntriesWithStale(base *baseline, sessions []BundleSession, now time.Time, staleFindings []doctor.StaleAnchorFinding) []RelatedExistingEntry {
+	if base == nil {
 		return nil
 	}
 	projects := map[string]bool{}
-	var texts []string
 	for _, session := range sessions {
 		if session.CwdBase != "" {
 			projects[strings.ToLower(session.CwdBase)] = true
 		}
-		for _, turn := range session.Turns {
-			texts = append(texts, turn.User, turn.Assistant)
-			texts = append(texts, turn.ToolOutcomes...)
-		}
 	}
-	terms := frequentTerms(texts, relatedQueryTerms)
+	terms := frequentSessionTerms(sessions, relatedQueryTerms)
 
 	entries := recallableEntries(base, now)
 	if len(entries) == 0 {
@@ -96,7 +102,7 @@ func relatedExistingEntries(base *baseline, sessions []BundleSession, now time.T
 			{Text: entry.FactText, Weight: vault.WeightFactText},
 			{Text: strings.Join(entry.DetailLines, "\n"), Weight: vault.WeightDetailLines},
 		}
-		dates[index] = entry.AddedDate
+		dates[index] = entry.EffectiveRecencyDate()
 	}
 	scores := make([]float64, len(entries))
 	addQuery := func(query string, weight float64) {
@@ -117,30 +123,49 @@ func relatedExistingEntries(base *baseline, sessions []BundleSession, now time.T
 	for _, term := range terms {
 		addQuery(term, 1.0)
 	}
+	var projectFiles map[string]map[string]bool
+	if len(projectNames) > 0 {
+		paths := make([]string, 0, len(base.files))
+		for rel := range base.files {
+			paths = append(paths, rel)
+		}
+		sort.Strings(paths)
+		linkIdx := vault.NewLinkIndex(paths)
+		memoryRaw := string(base.files[vault.EntryPointName].content)
+		projectFiles = make(map[string]map[string]bool, len(projectNames))
+		for _, name := range projectNames {
+			projectFiles[name] = vault.ProjectIndexFiles(memoryRaw, name, linkIdx)
+		}
+	}
 	for index, entry := range entries {
 		for _, name := range projectNames {
-			if entryInProject(entry, name) {
+			if entryInProject(entry, name, projectFiles[name]) {
 				scores[index] += relatedProjectFileBonus
 				break
 			}
 		}
 	}
 
-	// Unexpired `status: hypothesis` entries come first whatever their score
-	// (docs/18 section 4.4.2): the sessions are the evidence that confirms or
-	// disproves them. Inside each group the BM25 order applies.
-	hypothesis := make([]bool, len(entries))
+	staleByEntry := mapStaleAnchorsByEntry(staleFindings)
+
+	// Unexpired `status: hypothesis` and stale-anchor entries come first
+	// whatever their score (docs/18 section 4.4.2 and Wave 3): the sessions and
+	// current workspace state are the evidence that confirms or updates them.
+	// Inside each group the BM25 order applies.
+	pinned := make([]bool, len(entries))
 	order := make([]int, 0, len(entries))
 	for index, entry := range entries {
-		hypothesis[index] = doctor.UnconfirmedHypothesis(entry, now)
-		if scores[index] > 0 || hypothesis[index] {
+		isHyp := doctor.UnconfirmedHypothesis(entry, now)
+		hasStale := len(staleByEntry[staleEntryKey(entry.FilePath, entry.LineNumber)]) > 0
+		pinned[index] = isHyp || hasStale
+		if scores[index] > 0 || pinned[index] {
 			order = append(order, index)
 		}
 	}
 	sort.SliceStable(order, func(i, j int) bool {
 		a, b := order[i], order[j]
-		if hypothesis[a] != hypothesis[b] {
-			return hypothesis[a]
+		if pinned[a] != pinned[b] {
+			return pinned[a]
 		}
 		if scores[a] != scores[b] {
 			return scores[a] > scores[b]
@@ -159,16 +184,51 @@ func relatedExistingEntries(base *baseline, sessions []BundleSession, now time.T
 	out := make([]RelatedExistingEntry, 0, len(order))
 	for _, index := range order {
 		entry := entries[index]
+		stale := staleByEntry[staleEntryKey(entry.FilePath, entry.LineNumber)]
+		var anchorsCopy []string
+		if len(entry.Anchors) > 0 {
+			anchorsCopy = append([]string(nil), entry.Anchors...)
+		}
 		out = append(out, RelatedExistingEntry{
-			ID:         entry.ID,
-			FilePath:   entry.FilePath,
-			LineNumber: entry.LineNumber,
-			Heading:    entry.Heading,
-			FactText:   entry.FactText,
-			RawLine:    entry.RawLine,
-			AddedDate:  entry.AddedDate,
-			UntilDate:  entry.UntilDate,
+			ID:           entry.ID,
+			FilePath:     entry.FilePath,
+			LineNumber:   entry.LineNumber,
+			Heading:      entry.Heading,
+			FactText:     entry.FactText,
+			DetailLines:  entry.DetailLines,
+			RawLine:      entry.RawLine,
+			AddedDate:    entry.AddedDate,
+			VerifiedDate: entry.VerifiedDate,
+			UntilDate:    entry.UntilDate,
+			Kind:         entry.Kind,
+			Status:       entry.Status,
+			Anchors:      anchorsCopy,
+			StaleAnchors: stale,
 		})
+	}
+	return out
+}
+
+func staleEntryKey(filePath string, lineNumber int) string {
+	return fmt.Sprintf("%s\x00%d", filePath, lineNumber)
+}
+
+func mapStaleAnchorsByEntry(findings []doctor.StaleAnchorFinding) map[string][]string {
+	if len(findings) == 0 {
+		return nil
+	}
+	out := make(map[string][]string, len(findings))
+	seen := make(map[string]map[string]bool, len(findings))
+	for _, f := range findings {
+		key := staleEntryKey(f.FilePath, f.LineNumber)
+		if seen[key] == nil {
+			seen[key] = make(map[string]bool)
+		}
+		if seen[key][f.Anchor] {
+			continue
+		}
+		seen[key][f.Anchor] = true
+		out[key] = append(out[key], f.Anchor)
 	}
 	return out
 }
@@ -221,18 +281,15 @@ func recallableEntries(base *baseline, now time.Time) []vault.MemoryEntry {
 }
 
 // entryInProject reports whether an entry belongs to a project-associated
-// topic file (notes/<project>.md or notes/<project>-*.md) or carries a
-// `project: <name>` metadata field. name is lower case.
-func entryInProject(entry vault.MemoryEntry, name string) bool {
+// topic file (via MEMORY.md ## Index [project: <name>] mapping or
+// notes/<project>.md / notes/<project>-*.md) or carries a `project: <name>`
+// metadata field. name is lower case.
+func entryInProject(entry vault.MemoryEntry, name string, indexFiles map[string]bool) bool {
 	if name == "" {
 		return false
 	}
-	lower := strings.ToLower(entry.FilePath)
-	if strings.HasPrefix(lower, "notes/") {
-		stem := strings.TrimSuffix(strings.TrimPrefix(lower, "notes/"), path.Ext(lower))
-		if stem == name || strings.HasPrefix(stem, name+"-") {
-			return true
-		}
+	if indexFiles[entry.FilePath] || vault.IsProjectNotePath(entry.FilePath, name) {
+		return true
 	}
 	for _, meta := range entry.Metadata {
 		if strings.EqualFold(strings.TrimSpace(meta.Key), "project") && strings.EqualFold(strings.TrimSpace(meta.Value), name) {
@@ -242,30 +299,69 @@ func entryInProject(entry vault.MemoryEntry, name string) bool {
 	return false
 }
 
-// frequentTerms returns the limit most frequent informative tokens of texts:
-// ASCII words of at least three characters that are neither numbers nor
-// stopwords, and CJK bigrams. Ties are broken by the token itself, so the
-// result is deterministic.
-func frequentTerms(texts []string, limit int) []string {
-	counts := map[string]int{}
-	for _, text := range texts {
-		if text == "" {
-			continue
-		}
-		freqs, _ := vault.TokenFreqs(text)
-		for token, count := range freqs {
-			if informativeTerm(token) {
-				counts[token] += count
+// frequentSessionTerms returns the limit highest-weighted informative tokens
+// across sessions. Each session normalizes its own log-TF vector with L2 norm
+// before pooling so a single verbose multi-turn session cannot drown a brief
+// correction session, and turn.Tools tokens are included alongside user,
+// assistant and toolOutcomes. Ties are broken by the token itself.
+func frequentSessionTerms(sessions []BundleSession, limit int) []string {
+	if len(sessions) == 0 || limit <= 0 {
+		return nil
+	}
+	pooled := map[string]float64{}
+	for _, session := range sessions {
+		counts := map[string]int{}
+		addText := func(text string) {
+			if text == "" {
+				return
+			}
+			freqs, _ := vault.TokenFreqs(text)
+			for token, count := range freqs {
+				if informativeTerm(token) {
+					counts[token] += count
+				}
 			}
 		}
+		for _, turn := range session.Turns {
+			addText(turn.User)
+			addText(turn.Assistant)
+			for _, tool := range turn.Tools {
+				addText(tool)
+			}
+			for _, outcome := range turn.ToolOutcomes {
+				addText(outcome)
+			}
+		}
+		if len(counts) == 0 {
+			continue
+		}
+		tokens := make([]string, 0, len(counts))
+		for token := range counts {
+			tokens = append(tokens, token)
+		}
+		sort.Strings(tokens)
+		logTF := make(map[string]float64, len(tokens))
+		normSq := 0.0
+		for _, token := range tokens {
+			tf := 1.0 + math.Log(float64(counts[token]))
+			logTF[token] = tf
+			normSq += tf * tf
+		}
+		norm := math.Sqrt(normSq)
+		if norm == 0 {
+			continue
+		}
+		for _, token := range tokens {
+			pooled[token] += logTF[token] / norm
+		}
 	}
-	terms := make([]string, 0, len(counts))
-	for token := range counts {
+	terms := make([]string, 0, len(pooled))
+	for token := range pooled {
 		terms = append(terms, token)
 	}
 	sort.Slice(terms, func(i, j int) bool {
-		if counts[terms[i]] != counts[terms[j]] {
-			return counts[terms[i]] > counts[terms[j]]
+		if pooled[terms[i]] != pooled[terms[j]] {
+			return pooled[terms[i]] > pooled[terms[j]]
 		}
 		return terms[i] < terms[j]
 	})

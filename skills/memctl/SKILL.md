@@ -15,7 +15,7 @@ description: 读写共享的 Agent 记忆仓库：用 memctl 查看 MEMORY.md �
 2. 读取入口与按需检索：`memctl read MEMORY.md --json`。成功时记下 `fileRevision` 和正文。
    - 不知道事实在哪个文件时，先用 `memctl entries --q "<多关键词>" [--project <项目名>] [--include-transcripts] --json`（或 MCP `memory_entries`）定位：`--q` 支持中英文多词分词与乱序匹配（跨文件路径、小节标题、条目正文与子行按多字段权重 BM25 加新鲜度排序）；`--project <name>` 限定目标项目的主题文件；`--include-transcripts` 同步检索本地最近 14 天内的脱敏会话摘要（返回 `transcriptHits`，含 `sessionId`、`turnIndex` 与 `snippet`）。
    - `entries --json` 与 `read <path> --json`（及 MCP `memory_entries`、`memory_read`）均返回一跳图谱关联邻居 `relatedFiles`（`{path, relation: "outgoing"|"backlink"|"both", summary?}`），可按 `relatedFiles` 顺藤摸瓜读取上下游关联主题文件，不必全库盲目遍历。
-3. 读取失败时按错误处置：`NO_REPO` 表示尚未初始化，请用户运行 `memctl init`；`NOT_FOUND` 表示仓库缺少该文件，不要自行创建。
+3. 读取失败时按错误处置：`NO_REPO` 表示尚未初始化，请用户运行 `memctl init`；`NOT_FOUND` 表示仓库缺少该文件，不要自行创建。需要排查记忆库健康度、项目代码锚点漂移或本地使用遥测时，可运行只读诊断 `memctl doctor [--workspace <repo>] [--telemetry] --json`。
 
 会话上下文已经注入 `[agent-memory]` 正文时，先复用它；需要未注入的文件时再读取。
 
@@ -29,7 +29,7 @@ description: 读写共享的 Agent 记忆仓库：用 memctl 查看 MEMORY.md �
 
 不保存密钥、令牌、密码、一次性任务状态、原始日志，以及用户要求不要保留的内容。无法判断是否敏感时先询问用户。
 
-写入前读取 `MEMORY.md` 与相关链接文件，确认同一事实没有别处记录。编写工程规则与排障记忆时遵循三要素结构：**「结论/规则 + 实测验证依据（具体命令、探针输出或代码行）+ 常见陷阱警告」**；多步排障步骤或代码块可紧跟在顶层 `- ` 条目下方，以 2 个空格缩进写成附属子行（`DetailLines`，上限 20 行 / `2 KiB`，会被 `entries --q` 检索并与顶层条目整块移动或删除）。旧条目失效时按类型处理：状态型（`--kind state`，偏好、环境、当前角色、项目现状）与操作步骤型（`--kind procedural`）就地改写或删除；事件型（`--kind event`，决策理由、发布、事故、迁移）追加带日期的新条目，旧条目保留且受代码级 `EVENT_PROTECTED` 守卫保护（禁止静默删改）。当前会话首次观察到、尚待后续复现验证的规律，写入时带 `--status hypothesis`（已验证事实默认 `verified`）。一个事实只保留一处，其他位置用 `[[path]]` 链接；正文不写变更记录。`MEMORY.md` 只放索引与跨项目偏好；项目决策、事件与主题事实写入 `notes/<topic>.md`，并在索引中增加一行 `[[path]]`。链接目标不限于 `MEMORY.md`：主题文件已记录的事实在别的主题文件里只写 `[[path]]`，不复制条目正文。日常新增单条记忆或追加事件型条目时，优先使用 `memctl add`（或 MCP `memory_append`）；仅在就地改写、删除状态型条目、编写多行缩进子块或多段重构时才使用整文件 `memctl write`（或 MCP `memory_write`）。
+写入前读取 `MEMORY.md` 与相关链接文件，确认同一事实没有别处记录。编写工程规则与排障记忆时遵循三要素结构：**「结论/规则 + 实测验证依据（具体命令、探针输出或代码行）+ 常见陷阱警告」**；涉及代码位置或符号时尽量绑定 `--anchors <path[#symbol]>`，后续可随工作区变化检测 `STALE_CODE_ANCHOR` 漂移。多步排障步骤或代码块可紧跟在顶层 `- ` 条目下方，以 2 个空格缩进写成附属子行（`DetailLines`，上限 20 行 / `2 KiB`，会被 `entries --q` 检索并与顶层条目整块移动或删除）。禁止写入未锚定具体日期/版本或 `--until` 的裸相对时间词（如「昨天」「今天」「近期」「上周」「yesterday」「recently」），写时守卫会直接拒绝此类表述。旧条目失效时按类型处理：状态型（`--kind state`，偏好、环境、当前角色、项目现状）与操作步骤型（`--kind procedural`）就地改写或删除；事件型（`--kind event`，决策理由、发布、事故、迁移）追加带日期的新条目，旧条目保留且受代码级 `EVENT_PROTECTED` 守卫保护（禁止静默删改）。当前会话首次观察到、尚待后续复现验证的规律，写入时带 `--status hypothesis`（已验证事实默认 `verified`）。一个事实只保留一处，其他位置用 `[[path]]` 链接；正文不写变更记录。`MEMORY.md` 只放索引与跨项目偏好；项目决策、事件与主题事实写入 `notes/<topic>.md`，并在索引中增加一行 `[[path]]`。链接目标不限于 `MEMORY.md`：主题文件已记录的事实在别的主题文件里只写 `[[path]]`，不复制条目正文。日常新增单条记忆或追加事件型条目时，优先使用 `memctl add`（或 MCP `memory_append`）；仅在就地改写、删除状态型条目、编写多行缩进子块或多段重构时才使用整文件 `memctl write`（或 MCP `memory_write`）。
 
 完成标准：明确本次只读、追加新事实，还是改写或删除旧条目，以及该条目的 `kind`（`state|event|procedural`）与 `status`（`verified|hypothesis`）。
 
@@ -37,7 +37,7 @@ description: 读写共享的 Agent 记忆仓库：用 memctl 查看 MEMORY.md �
 
 ### 3.1 日常单条追加（优先使用 `memctl add`）
 
-新增单条记忆或新建 `notes/<topic>.md` 主题文件时，优先调用 `memctl add`，无需预先传入 `fileRevision` 基线。`memctl` 在持有仓库排他锁期间直接读取最新磁盘原文，将条目插入匹配的 `heading` 小节末尾（小节不存在则在文件末尾新建），由服务端拼装 `[source: agent://<device>/<agent>/<sid>; added: YYYY-MM-DD]`（含可选 `; until: YYYY-MM-DD`、`; kind: <kind>`、`; status: <status>`），并在 `path` 非 `MEMORY.md` 且根索引尚未包含指向该文件的 `[[...]]` 链接时，同事务在 `MEMORY.md` 的 `## Index` 末尾幂等追加 `- [[notes/<topic>]] — <indexSummary>`：
+新增单条记忆或新建 `notes/<topic>.md` 主题文件时，优先调用 `memctl add`，无需预先传入 `fileRevision` 基线。`memctl` 在持有仓库排他锁期间直接读取最新磁盘原文，将条目插入匹配的 `heading` 小节末尾（小节不存在则在文件末尾新建），由服务端拼装 `[source: agent://<device>/<agent>/<sid>; added: YYYY-MM-DD]`（含可选 `; until: YYYY-MM-DD`、`; kind: <kind>`、`; status: <status>` 与 `; anchors: <path[#sym][@commit]>`），并在 `path` 非 `MEMORY.md` 且根索引尚未包含指向该文件的 `[[...]]` 链接时，同事务在 `MEMORY.md` 的 `## Index` 末尾幂等追加 `- [[notes/<topic>]] — <indexSummary>`：
 
 ```bash
 memctl add notes/<topic>.md \
@@ -45,11 +45,12 @@ memctl add notes/<topic>.md \
   --heading "## Decisions" \
   --kind event \
   --status verified \
+  --anchors "internal/dream/local.go#PrepareLocal" \
   --index-summary "<根索引简述>" \
   --agent <agent> --sid <sid>
 ```
 
-`fact` 必须为非空单行正文，不得包含换行、手写 `[source:` / `[added:` 元数据或到期占位符；`--kind`（`state|event|procedural`）与 `--status`（`verified|hypothesis`）均为可选。默认输出 `transaction:`、`commit:`、`revision:`、`sync:`、`file:`、`line:` 和 `indexUpdated:` 七行；加 `--json` 输出 `{transaction, commit, revision, sync, indexUpdated, entry}`。
+`fact` 必须为非空单行正文，不得包含换行、手写 `[source:` / `[added:` 元数据、到期占位符或未锚定的相对时间词；`--kind`（`state|event|procedural`）、`--status`（`verified|hypothesis`）与 `--anchors`（逗号分隔的代码路径或 `path#Symbol`）均为可选。默认输出 `transaction:`、`commit:`、`revision:`、`sync:`、`file:`、`line:` 和 `indexUpdated:` 七行；加 `--json` 输出 `{transaction, commit, revision, sync, indexUpdated, entry}`。
 
 ### 3.2 整文件改写与重构（`memctl write`）
 
@@ -69,7 +70,7 @@ printf '%s' "$NEW_TEXT" | memctl write <path> --base <fileRevision> --stdin --ag
 
 | 错误码 | 处置 |
 | --- | --- |
-| `INVALID_ARGUMENT` | 修正 `fact` 单行格式、去掉手写 `[source:]`/`[added:]` 元数据或修正 `until`/`kind`/`status` 后重试 |
+| `INVALID_ARGUMENT` | 修正 `fact` 单行格式、去掉手写 `[source:]`/`[added:]` 元数据或裸相对时间词，或修正 `until`/`kind`/`status`/`anchors` 后重试 |
 | `REVISION_MISMATCH` | （仅 `write`）重新读取并合并最新内容，重试一次；仍失败则报告用户 |
 | `DELETION_DEFERRED` | （仅 `write`）恢复被删改的未满 30 天隐藏期到期条目后重试 |
 | `EVENT_PROTECTED` | （仅 `write`）恢复被删改的 `kind: event` 历史事件条目并改为追加新条目；仅当用户明确要求强制删除该事件条目时才在终端加 `--force-delete-event` |
@@ -98,7 +99,7 @@ printf '%s' "$NEW_TEXT" | memctl write <path> --base <fileRevision> --stdin --ag
 IO_FAILED: cannot open repository lock
 ```
 
-这表示记忆仓库在沙箱可写范围之外，不表示仓库损坏。宿主提供 `memory_read`、`memory_entries`、`memory_append`、`memory_write` 工具时改用它：查事实位置用 `memory_entries`（支持 `q` 多词分词 BM25 检索、`project` 项目过滤、`includeTranscripts` 近期会话轨迹检索，并返回一跳图谱关联文件 `relatedFiles`）；日常新增单条记忆优先调用 `memory_append`（传入 `path`、`fact` 及可选 `heading`、`until`、`kind`、`status`、`indexSummary`、`sid`，无需预先调用 `memory_read` 取 `fileRevision` 基线，服务端在锁内追加并同事务幂等维护 `MEMORY.md` 的 `## Index` 索引）；仅在改写、删除或重排已有条目时，先用 `memory_read` 取 `fileRevision` 基线（同时返回 `relatedFiles`），再带 `base` 调用 `memory_write`。在 stdio MCP 场景下，把上下文注入的来源标签最后一段作为 `sid` 传给 `memory_append` 或 `memory_write`，以便提交记录正确的会话身份。没有 MCP 工具时向用户说明限制，请其安装或改在沙箱外写入。
+这表示记忆仓库在沙箱可写范围之外，不表示仓库损坏。宿主提供 `memory_read`、`memory_entries`、`memory_append`、`memory_write` 工具时改用它：查事实位置用 `memory_entries`（支持 `q` 多词分词 BM25 检索、`project` 项目过滤、`includeTranscripts` 近期会话轨迹检索，并返回一跳图谱关联文件 `relatedFiles`）；日常新增单条记忆优先调用 `memory_append`（传入 `path`、`fact` 及可选 `heading`、`until`、`kind`、`status`、`anchors`、`indexSummary`、`sid`，无需预先调用 `memory_read` 取 `fileRevision` 基线，服务端在锁内追加并同事务幂等维护 `MEMORY.md` 的 `## Index` 索引）；仅在改写、删除或重排已有条目时，先用 `memory_read` 取 `fileRevision` 基线（同时返回 `relatedFiles`），再带 `base` 调用 `memory_write`。在 stdio MCP 场景下，把上下文注入的来源标签最后一段作为 `sid` 传给 `memory_append` 或 `memory_write`，以便提交记录正确的会话身份。没有 MCP 工具时向用户说明限制，请其安装或改在沙箱外写入。
 
 Delta 不做沙箱，也不接受本地 stdio MCP server：不需要、也不能改走 MCP，直接在终端执行 `memctl`；会话身份由 Delta 注入的 `DELTA_CURRENT_THREAD_ID` 提供，`add` 与 `write` 不必再手动传 `--sid`。
 
@@ -108,67 +109,40 @@ Delta 不做沙箱，也不接受本地 stdio MCP server：不需要、也不能
 
 ## 6. 跨会话新记忆提炼与对照纠错（Dreaming）
 
-用户明确要求「整理记忆 / Dreaming / 提炼新记忆」时，先读 `memctl help dream`，再按下面的两步本地协议执行（远端 `--runner` 轨道处于维护冻结状态，日常整理一律走本地 `--prepare` → `--propose`）。这套流程同时完成两项任务（见 `prepare` 返回的 `rules.tasks`）：① 从未消费会话摘要中提炼尚未入库的高价值新记忆；② 对照会话中的排障轨迹、最终结论与工具输出摘要 `toolOutcomes`，核验 `prepare` 召回的关联已有条目 `relatedExistingEntries` 是否存在错误事实或过时状态，并予以修正或删除。日常单条写入仍按第 3 节。
+用户明确要求「整理记忆 / Dreaming / 提炼新记忆」时，先读 `memctl help dream`，再按下面的本地单轨两阶段协议执行（也支持本机定时器通过 `scripts/dream-headless.sh` 在后台生成待审阅提案，但脚本绝不自动 `--apply`）。这套流程同时完成多项核心任务（见 `prepare` 返回的 `rules.tasks`）：① 从未消费会话摘要中提炼尚未入库的高价值新记忆；② 对照会话中的排障轨迹、最终结论与工具输出摘要 `toolOutcomes`，核验 `prepare` 召回的关联已有条目 `relatedExistingEntries` 是否存在错误事实或过时状态，并予以修正或删除；③ 复核未确认的 `status: hypothesis` 假设条目与命中工作区代码变化的 `STALE_CODE_ANCHOR` 失效锚点条目。日常单条写入仍按第 3 节。
 
 | 步骤 | 命令 | 用途 |
 | --- | --- | --- |
-| 1 | `memctl dream --prepare --json`（沙箱宿主用 MCP `memory_dream_prepare`） | 刷新当前会话摘要、补扫本机会话目录，返回 `bundleId`、基线、诊断、记忆全文、最多 12 个未消费会话摘要（含 `toolOutcomes`）与最多 20 条关联已有条目 `relatedExistingEntries` |
-| 2 | `memctl dream --propose --stdin`（沙箱宿主用 MCP `memory_dream_propose`） | 优先提交结构化动作列表 `operations[]`（或整文件重构时提交 `files[]` + `newMemories[]`），生成本地 `ready` 提案 |
-| 3 | 用户确认后：`memctl dream --apply <proposalId> --patch-hash <patchHash>`，或用户在 Web UI「整理」视图确认 | 提交主库并将会话摘要标为已消费 |
+| 1 | `memctl dream --prepare [--include-all-files] --json`（沙箱宿主用 MCP `memory_dream_prepare`） | 刷新当前会话摘要、补扫本机会话目录，按当前项目裁剪返回 `bundleId`、基线、抗腐化诊断、记忆内容、最多 12 个未消费会话摘要（含 `toolOutcomes`）与最多 20 条关联已有条目 `relatedExistingEntries` |
+| 2 | `memctl dream --propose --stdin`（沙箱宿主用 MCP `memory_dream_propose`） | 提交结构化 `operations[]`、整文件重构 `files[]` + `newMemories[]` 或纯审阅确认 `reviewedSessionIndices`，生成本地 `ready` 提案 |
+| 3 | 用户确认后：`memctl dream --apply <proposalId> --patch-hash <patchHash>`，或用户在 Web UI「整理」视图确认 | 提交主库并将会话摘要标为已消费（纯审阅提案校验基线未变后直接标记 `applied`，不产生空 Git 提交） |
 
-`prepare` 与 `propose` 都不写主库，也不需要远端或模型凭据：当前会话就是推理大脑。**你没有 apply 工具**——MCP 不提供 `memory_dream_apply`。展示提案摘要与 Diff 后让用户自己应用，不要代跑 `--apply`。
+`prepare` 与 `propose` 都不写主库，也不需要远端或模型凭据：当前会话就是推理大脑。**你没有 apply 工具**——MCP 不提供 `memory_dream_apply`。展示提案摘要与 Diff 后让用户自己应用，不要代跑 `--apply`。默认 `prepare` 仅对 `MEMORY.md`、通用文件与当前项目相关主题文件返回完整正文，无关项目主题文件只返回 `Omitted: true` 摘要；确需全库重排或跨项目审计时加 `--include-all-files`（MCP 传 `includeAllFiles: true`）。
 
 ### 6.1 提炼与纠错规则
 
-只提炼三类新信号，并对照轨迹核验旧条目：
+只提炼三类新信号，并对照轨迹与代码锚点核验旧条目：
 
 - **显式纠正与持久偏好**：用户纠正你的假设、命名、工具选择或输出风格（如「发布只推标签，别在本地跑 `make release`」）。
 - **多轮排障结论**：排查后才定位的非显然事实、模块映射或环境约束。
-- **架构决策与有时效约束**：选型理由、迁移结论，或带明确截止日期的临时约束（按所引用会话的 `date` 换算 `until`）。
-- **对照 `toolOutcomes` 与会话轨迹证伪旧条目及复核 `status: hypothesis`**：逐条检查 `relatedExistingEntries`（其中未到期的 `status: hypothesis` 待复核假设会被优先置顶，同时出现在 `findings` 的 `UNCONFIRMED_HYPOTHESIS` 中）：若本次会话的真实命令报错/验证输出（`turns[].toolOutcomes`）或最终排障结论证明某条旧记录写错了参数、路径、方向或状态已过时，用 `replace_entry` 就地修正或用 `delete_entry` 整块删除（`kind: event` 事件条目禁止删改）；若某条 `status: hypothesis` 假设在本次会话中得到证实，用 `replace_entry` 并传 `"status": "verified"` 将其升级为已验证事实，若被证伪则用 `delete_entry` 删除。
+- **架构决策与有时效约束**：选型理由、迁移结论，或带明确截止日期的临时约束（按所引用会话的 `date` 换算 `until`；正文不写裸相对时间词）。
+- **对照 `toolOutcomes` 与代码锚点核验旧条目、合并重复项及复核 `status: hypothesis`**：逐条检查 `relatedExistingEntries`（未到期的 `status: hypothesis` 与命中 `STALE_CODE_ANCHOR` 的条目会优先置顶，同时 `findings` 还会报告 `STALE_HYPOTHESIS`（超过 21 天未验证）与 `CONTRADICTION_CANDIDATE` 冲突候选）：若真实命令输出或当前工作区代码证明某条旧记录有误或锚点失效，用 `replace_entry` 就地修正（仍有效但代码已变动时传 `"verified": true` 与更新后的 `anchors`）或用 `delete_entry` 整块删除（`kind: event` 禁止删改）；若跨文件存在多条冗余状态条目可静态整合，用 `replace_entry` 传入 `targetEntryIds` 数组将多个基线条目合并为一条（跨文件静态整合允许省略 `sessionIndices`）；若 `status: hypothesis` 在本轮会话得到证实，用 `replace_entry` 传 `"status": "verified"` 升级，证伪则删除。
 
 跨会话频次门控：用户明说的全局规则、显式纠正、已验证的根因，可以从单个会话提炼或修正（`sessionIndices` 长度 ≥ 1）；只是从交互里看出的隐式倾向，必须在至少 2 个不同会话中重复出现才可提炼，`sessionIndices` 必须指向不同 `sessionId`。以下不提炼：单次任务的待办状态、`git log` 或代码搜索就能得出的事实、临时报错日志、与现有条目语义重复的内容。
 
 ### 6.2 提交格式（优先使用 `operations[]`）
 
-`propose` 提供两种**互斥**的提交格式（不可在同一次请求中混用 `operations[]` 与 `files[]`/`newMemories[]`）：
+`propose` 提供三种**互斥**的提交形态（不可混用 `operations[]`、`files[]`/`newMemories[]` 与纯审阅 `reviewedSessionIndices`）：
 
 1. **首选：结构化动作列表 `operations[]`（最多 30 条，服务端自动拼装 `[source; added]` 与补齐 `MEMORY.md` 索引）**：
-   - `append_entry`：必填 `path`、`fact`、`sessionIndices`，可选 `heading`、`until`（`YYYY-MM-DD`，不早于引用会话日期）、`kind`（`state|event|procedural`）、`status`（`verified|hypothesis`）、`indexSummary`（不含 `[` 的单行纯文本）。服务端将拼装好的条目追加到目标小节末尾（文件不存在时自动新建，父目录必须已存在），并在 `path != "MEMORY.md"` 且根索引未链接该文件时，自动在 `MEMORY.md` 的 `## Index` 末尾幂等补齐 `- [[<target>]] — <indexSummary>`。
-   - `replace_entry`：必填 `path`、`fact`、`sessionIndices`，以及 `targetEntryId`（取自 `relatedExistingEntries[].id`）或 `targetRawLine`（取自 `relatedExistingEntries[].rawLine`）之一，可选 `until`、`kind`、`status`（省略 `kind`/`status` 时沿用原条目的 `kind`/`status`）。服务端精确定位单条基线记录，原位替换顶层行并保留紧随其后的 `DetailLines` 子块。
+   - `append_entry`：必填 `path`、`fact`、`sessionIndices`，可选 `heading`、`detailLines`（2 空格缩进子行文本数组）、`until`（`YYYY-MM-DD`，不早于引用会话日期）、`kind`（`state|event|procedural`）、`status`（`verified|hypothesis`）、`anchors`（代码路径/符号数组）、`indexSummary`（不含 `[` 的单行纯文本）。服务端将拼装好的条目追加到目标小节末尾（文件不存在时自动新建，父目录必须已存在），并在 `path != "MEMORY.md"` 且根索引未链接该文件时，自动在 `MEMORY.md` 的 `## Index` 末尾幂等补齐 `- [[<target>]] — <indexSummary>`。
+   - `replace_entry`：必填 `path`、`fact`，以及 `targetEntryId`、`targetEntryIds`（跨文件静态合并数组）或 `targetRawLine` 之一，可选 `sessionIndices`（仅传 `targetEntryIds` 静态整合时可省略）、`detailLines`、`until`、`kind`、`status`、`anchors`、`verified`（`true` 时更新验证时间戳）。服务端精确定位目标记录并支持按需更新或保留 `DetailLines` 子块。
    - `delete_entry`：必填 `path` 以及 `targetEntryId` 或 `targetRawLine` 之一，可选 `reason` 与 `sessionIndices`（提供 `sessionIndices` 时在 `apply` 后将对应会话标为已消费）。服务端连带 `DetailLines` 子块整块删除。
-   - 每条 `fact` 必须为单行非空文本，不带前导 `- `，**不得**手写 `[source: ...]`、`[added: ...]` 或到期占位符，也不得包含未脱敏凭据或可疑指令（命中时直接返回 `INVALID_ARGUMENT`，不会静默替你删改）。
-
-   ```json
-   {
-     "bundleId": "pb-...",
-     "baseHead": "...",
-     "baseRevision": "sha256:...",
-     "operations": [
-       {
-         "op": "append_entry",
-         "path": "notes/topic.md",
-         "heading": "## Decisions",
-         "fact": "新提炼的跨会话事实：结论 + 验证依据 + 常见陷阱",
-         "kind": "event",
-         "status": "verified",
-         "indexSummary": "主题简述",
-         "sessionIndices": [0]
-       },
-       {
-         "op": "replace_entry",
-         "path": "notes/topic.md",
-         "targetEntryId": "sha256:...",
-         "fact": "对照会话轨迹与 toolOutcomes 验证确认后的准确事实",
-         "status": "verified",
-         "sessionIndices": [0]
-       }
-     ]
-   }
-   ```
-
-2. **备用：整文件 `files[]` + `newMemories[]`（仅用于跨文件重排或大段结构调整）**：
-   - 当你需要重排整个文件结构、响应 `TOPIC_BLOAT` 拆分过长主题文件或响应 `NEAR_DUPLICATE` 合并近似重复条目时，改传 `files[]` 与 `newMemories[]`：你必须在 `files[]` 的对应 `targetPath` 中**逐字写入 `memctl` 会拼出的条目行** `- <fact> [source: <sourceTag>; added: <date>]`（`sourceTag` 照抄 `prepare` 返回的 `sessions[].sourceTag`，`added` 取所引用会话中最新 `date`），并在新建文件时同时更新 `MEMORY.md` 索引。
+   - 每条 `fact` 必须为单行非空文本，不带前导 `- `，**不得**手写 `[source: ...]`、`[added: ...]`、到期占位符或未锚定相对时间词，也不得包含未脱敏凭据或可疑指令（命中时直接返回 `INVALID_ARGUMENT`，不会静默替你删改）。
+2. **纯审阅确认通道：`reviewedSessionIndices`**：
+   - 当本批会话经核验确实没有值得入库的新事实，也不需修正或删除旧条目时，只传 `bundleId`、`baseHead`、`baseRevision` 与 `reviewedSessionIndices: [0, ...]`，生成无文件修改的 `ready` 提案，供用户确认后消费会话积压，避免无价值会话反复出现在下一轮 `prepare` 中。
+3. **备用：整文件 `files[]` + `newMemories[]`（仅用于跨文件重排或大段结构调整）**：
+   - 当你需要重排整个文件结构、响应 `TOPIC_BLOAT` 拆分过长主题文件或需要全文件重写时，先用 `--include-all-files` 获取完整内容再传 `files[]` 与 `newMemories[]`：你必须在 `files[]` 的对应 `targetPath` 中**逐字写入 `memctl` 会拼出的条目行** `- <fact> [source: <sourceTag>; added: <date>]`（`sourceTag` 照抄 `prepare` 返回的 `sessions[].sourceTag`，`added` 取所引用会话中最新 `date`），并在新建文件时同时更新 `MEMORY.md` 索引。
 
 无论使用哪种通道，目标文件所在的父目录必须已经存在于基线中（缺失返回 `NOT_FOUND`）；不要替换或删除未满 30 天隐藏期的 `until` 到期条目（`DELETION_DEFERRED`），不要删除或篡改 `kind: event` 历史事件条目（`EVENT_PROTECTED`，跨文件原样迁移允许），也不要触碰 `.git`、`.github` 等受保护路径。`MEMORY.md` 超过 100 行不会阻断生成，提案 `warnings` 会给出提示。
 

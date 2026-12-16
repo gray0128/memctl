@@ -1,15 +1,8 @@
----
-id: memctl-dream-remote
-type: module-design
-title: GitHub Actions Dreaming
-status: active
-parent: memctl-architecture
-depends-on: [memctl-workflows, memctl-memory-lifecycle]
----
+# 11. 基于 GitHub Actions 的 Dreaming 远端整理方案（已退役）
 
-# 11. 基于 GitHub Actions 的 Dreaming 远端整理方案
+> 图位置：本文档原为 GitHub Actions 远端 Dreaming 轨道的模块设计；自 Wave 1 起（当前工作区已本地实施、尚未提交，待维护者审阅），远端 `--runner` / `--init-workflow` / `--worker`、`POST /api/v1/dream:preview` 与内嵌 `.github/workflows/memctl-dream.yml` 已整体退役并移出规范图（`spec graph`），`.github` 目录读写禁区仍予保留。现行唯一 Dreaming 轨道与本地无头异步调度契约见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md)，四波次去远端化、防腐与评测演进依据见 [20. Dreaming 去远端化、记忆防腐与检索评测演进方案](./20-dream-v2-antirot-and-eval-plan.md)。下文历史章节仅作既有归档链接（如 `stage-g.md`）解析保留，不再作为生效契约。
 
-> 状态：`G-1`–`G-4` 已实现（2026-10-19，`T082`、`T083`、`T086`），自阶段 I 的 `I-3b`（2026-11-11，`T143`）起进入**维护冻结（maintenance-frozen）**状态：保留全部既有命令行、HTTP 接口与 `D01`–`D05` 兼容性，不再扩充新特性；由于远端运行器无法访问本机 `SessionDigest` 会话轨迹与工具输出摘要，日常跨会话提炼与对照轨迹纠错首选 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md) 的本地 `--prepare` / `--propose` 交互式整理轨道。真实 GitHub Actions 与 DeepSeek 端点已完成一次端到端运行（运行 39226384745）；带实际文件变更的提案应用与其余三家提供商尚未在真实环境验证。本文档定义基于 GitHub Actions 的 Dreaming 远端整理架构、Git 分支触发与回传协议、代码控制的多步结构化调用流程、内置模型提供商配置与验收矩阵。基础模型、写入事务与生命周期规则引用 [02](./02-domain-models-and-contracts.md)、[03](./03-workflows-and-dataflows.md) 与 [10](./10-memory-lifecycle.md)。
+> 状态：已按 Wave 1 退役（未提交，待维护者审阅）。历史实现曾于 `G-1`–`G-4` 落地（`T082`、`T083`、`T086`），并于 `I-3b`（`T143`）进入维护冻结；Wave 1 已移除远端分支触发、多步结构化 worker 与内置模型客户端代码，日常整理与无头异步调度全部收敛至 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md)。基础模型、写入事务与生命周期规则引用 [02](./02-domain-models-and-contracts.md)、[03](./03-workflows-and-dataflows.md) 与 [10](./10-memory-lifecycle.md)。
 
 ## 1. 结论
 

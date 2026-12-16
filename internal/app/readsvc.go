@@ -67,8 +67,10 @@ type MemoryEntryDTO struct {
 	Metadata     []MetadataFieldDTO `json:"metadata"`
 	Heading      string             `json:"heading,omitempty"`
 	AddedDate    string             `json:"addedDate,omitempty"`
+	VerifiedDate string             `json:"verifiedDate,omitempty"`
 	Kind         string             `json:"kind,omitempty"`
 	Status       string             `json:"status,omitempty"`
+	Anchors      []string           `json:"anchors,omitempty"`
 	InlineLinks  []WikiLinkDTO      `json:"inlineLinks,omitempty"`
 }
 
@@ -201,6 +203,8 @@ type EntryQuery struct {
 	IncludeTranscripts bool
 	Limit              int
 	Offset             int
+	Channel            string
+	SessionID          string
 }
 
 // EntryPage is the paged entry result. Total counts every matching entry, not
@@ -354,6 +358,7 @@ func (a *App) ListEntries(ctx context.Context, query EntryQuery) (EntryPage, err
 			"unsupported sort %q; expected %q", query.Sort, EntrySortAddedDesc)
 	}
 
+	startTime := time.Now()
 	now := a.clock()
 	var scan *vaultScan
 	var repoPath string
@@ -406,6 +411,43 @@ func (a *App) ListEntries(ctx context.Context, query EntryQuery) (EntryPage, err
 	var transcriptHits []TranscriptHitDTO
 	if query.IncludeTranscripts && strings.TrimSpace(query.Q) != "" && repoPath != "" {
 		transcriptHits = a.searchTranscripts(repoPath, query, now)
+	}
+
+	if trimmedQ := strings.TrimSpace(query.Q); a.cfg.StateDir != "" && trimmedQ != "" {
+		channel := strings.TrimSpace(query.Channel)
+		sessionID := strings.TrimSpace(query.SessionID)
+		if meta, ok := TelemetryFromContext(ctx); ok {
+			if channel == "" {
+				channel = strings.TrimSpace(meta.Channel)
+			}
+			if sessionID == "" {
+				sessionID = strings.TrimSpace(meta.SessionID)
+			}
+		}
+		if channel == "" {
+			channel = "app"
+		}
+		topFiles := hitFiles
+		if len(topFiles) > 5 {
+			topFiles = topFiles[:5]
+		}
+		targetRepo := repoPath
+		if targetRepo == "" {
+			targetRepo = a.cfg.RepoPath
+		}
+		state.RecordSearch(a.cfg.StateDir, config.RepoID(targetRepo), state.SearchTelemetryInput{
+			Channel:            channel,
+			SessionID:          sessionID,
+			Query:              trimmedQ,
+			QTokenCount:        len(vault.Tokenize(trimmedQ)),
+			ProjectFiltered:    strings.TrimSpace(query.Project) != "",
+			IncludeTranscripts: query.IncludeTranscripts,
+			Total:              total,
+			ZeroHit:            total == 0 && len(transcriptHits) == 0,
+			TopFiles:           topFiles,
+			LatencyMs:          time.Since(startTime).Milliseconds(),
+			Now:                now,
+		})
 	}
 
 	return EntryPage{
@@ -777,7 +819,7 @@ func filterAndRankEntries(scan *vaultScan, query EntryQuery, now time.Time) []Me
 	project := strings.TrimSpace(query.Project)
 	var projectFiles map[string]bool
 	if project != "" {
-		projectFiles = collectProjectIndexTargets(scan.memoryRaw, project, scan.linkIndex)
+		projectFiles = vault.ProjectIndexFiles(scan.memoryRaw, project, scan.linkIndex)
 	}
 
 	var dtoCandidates []MemoryEntryDTO
@@ -815,6 +857,8 @@ func filterAndRankEntries(scan *vaultScan, query EntryQuery, now time.Time) []Me
 				DetailLines:  entry.DetailLines,
 				Heading:      entry.Heading,
 				AddedDate:    entry.AddedDate,
+				VerifiedDate: entry.VerifiedDate,
+				Anchors:      entry.Anchors,
 			})
 		}
 	}
@@ -859,38 +903,8 @@ func sortEntriesAddedDesc(entries []MemoryEntryDTO) {
 	})
 }
 
-func collectProjectIndexTargets(memoryRaw, project string, linkIdx *vault.LinkIndex) map[string]bool {
-	targets := make(map[string]bool)
-	if memoryRaw == "" || project == "" {
-		return targets
-	}
-	normalized := strings.ReplaceAll(memoryRaw, "\r\n", "\n")
-	lines := strings.Split(normalized, "\n")
-	inIndex := false
-	for _, line := range lines {
-		clean := strings.TrimSpace(line)
-		if strings.HasPrefix(clean, "# ") || strings.HasPrefix(clean, "## ") {
-			inIndex = strings.EqualFold(clean, "## index")
-			continue
-		}
-		if !inIndex {
-			continue
-		}
-		if strings.HasPrefix(clean, "- ") || strings.HasPrefix(clean, "* ") || strings.HasPrefix(clean, "+ ") {
-			if matched, resolved := matchIndexLine(line, project, linkIdx); matched {
-				for _, rel := range resolved {
-					if validated, err := vault.ValidateRelPath(rel); err == nil && !vault.IsEntryPoint(validated) {
-						targets[validated] = true
-					}
-				}
-			}
-		}
-	}
-	return targets
-}
-
 func entryMatchesProject(entry MemoryEntryDTO, project string, projectFiles map[string]bool) bool {
-	if isProjectNotePath(entry.FilePath, project) {
+	if vault.IsProjectNotePath(entry.FilePath, project) {
 		return true
 	}
 	if projectFiles[entry.FilePath] {
@@ -937,8 +951,12 @@ func toEntryDTO(entry vault.MemoryEntry) MemoryEntryDTO {
 		Metadata:     []MetadataFieldDTO{},
 		Heading:      entry.Heading,
 		AddedDate:    entry.AddedDate,
+		VerifiedDate: entry.VerifiedDate,
 		Kind:         entry.Kind,
 		Status:       entry.Status,
+	}
+	if len(entry.Anchors) > 0 {
+		dto.Anchors = append([]string(nil), entry.Anchors...)
 	}
 	if len(entry.DetailLines) > 0 {
 		dto.DetailLines = append([]string(nil), entry.DetailLines...)

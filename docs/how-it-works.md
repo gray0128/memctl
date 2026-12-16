@@ -19,15 +19,15 @@
 - **修订号与基线校验（Revision & Base Verification: `fileRevision`, `RepoRevision`, `REVISION_MISMATCH`）**  
   针对全量修改（`write`）的乐观并发版本校验机制。`fileRevision` 基于文件当前内容的 SHA-256 哈希派生；写入时必须携带读取时获取的基线修订号，若锁内检测到底层文件已变更，则立即抛出 `REVISION_MISMATCH`，强制调用方重新拉取合并。
 - **行级无损 Markdown 解析器（Line-Level Markdown Parser: [`ParsedFile`](../internal/vault/parse.go), [`MemoryEntry`](../internal/vault/parse.go)）**  
-  物理行级无损解析器。在严格保护原始文件换行符、空行、代码块边界与标题层级的前提下，结构化提取 `- ` 事实条目、多行缩进详情块（`DetailLines`）以及尾部元数据（`[source: ...; added: ...; until: ...; kind: ...; status: ...]`），并在同事务内保证 `MEMORY.md ## Index` 的 Wiki-Link 索引幂等一致。
+  物理行级无损解析器。在严格保护原始文件换行符、空行、代码块边界与标题层级的前提下，结构化提取 `- ` 事实条目、多行缩进详情块（`DetailLines`）以及尾部元数据（`[source: ...; added: ...; until: ...; kind: ...; status: ...; anchors: ...; verified: ...]`），并在同事务内保证 `MEMORY.md ## Index` 的 Wiki-Link 索引幂等一致。
 - **内核文件描述锁与描述符继承（Kernel Open File Description Lock: [`Lock`](../internal/lock/lock.go) & Descriptor Inheritance）**  
   基于 `.git/memctl.lock` 的内核级仓库排他锁。在 Unix 下采用 `flock`、Windows 下采用 `LockFileEx` 绑定 open file description；利用 `cmd.ExtraFiles` 将文件描述符透传给 Git 子进程，父进程退出或崩溃时锁依然随子进程生存，避免提早释放引发仓库损坏。
-- **溯源与事件守卫（Provenance & Event Guards: `agent://...`, `kind: event`, 30-day deferred deletion）**  
-  不可伪造的事实证据链与代码级保护。所有事实条目绑定来源标记（`agent://<device>/<agent>/<sid>`）；标记为 `kind: event` 的历史决策受防篡改守卫（`EVENT_PROTECTED`）保护；过期条目（`until: YYYY-MM-DD`）在读取时转换为 `[expired entry hidden...]` 占位符并在 30 天宽限期内延迟物理删除（`DELETION_DEFERRED`）。
+- **溯源、防篡改与纵深防腐守卫（Provenance, Event & Anti-Rot Guards: `agent://...`, `kind: event`, `timeguard`, `anchors`, `verified`）**
+  不可伪造的事实证据链与代码级保护。所有事实条目绑定来源标记（`agent://<device>/<agent>/<sid>`）；标记为 `kind: event` 的历史决策受防篡改守卫（`EVENT_PROTECTED`）保护；过期条目（`until: YYYY-MM-DD`）在读取时转换为 `[已过期：…]` 占位符并在 30 天宽限期内延迟物理删除（`DELETION_DEFERRED`）；`add` / `memory_append` / `dream --propose` 在写时拦截未锚定相对时间词；`doctor --workspace` 与 `dream --prepare` 检查代码锚点漂移（`STALE_CODE_ANCHOR`）、21 天假设老化（`STALE_HYPOTHESIS`）与高 IDF 矛盾聚类（`CONTRADICTION_CANDIDATE`）。
 - **确定性会话蒸馏（Deterministic Corpus Distillation: [`Collector`](../internal/corpus/collect.go), `SessionDigest`）**  
-  纯规则驱动、零模型调用的会话日志蒸馏引擎。原生适配 9 类宿主日志格式，自动滤除系统级注入指令、截断冗长代码与工具输出、掩码敏感凭据与 API Key，并在 4 秒预算内对 Delta 等流式日志做硬截断保护。
-- **双通道记忆整理（Dual Dreaming Pipelines: [`Service`](../internal/dream/service.go)）**  
-  记忆提炼与深度整理的双通道架构。包含**远端零 Token 通道**（通过专用 Git ref 协议 `refs/heads/dream/req/...` 与 GitHub Actions 驱动无状态 worker，本地无需常驻 LLM 资源）与**本地交互式通道**（提供 `prepare`/`propose` 标准接口，严密校验 Provenance 归属，支持安全原子操作集 `operations[]`）。
+  纯规则驱动、零模型调用的会话日志蒸馏引擎。原生适配 9 类宿主日志格式（含 Antigravity、CodeBuddy 与 WorkBuddy 的 `toolOutcomes` 提取），支持 `PreCompact`（`sync --corpus-only`）抢救压缩前轨迹、`Backfill` 经 `ResolveProjectRoot` 归一化目录并按文件修改时间增量刷新、自动滤除系统级注入指令、截断冗长代码与工具输出、掩码敏感凭据与 API Key，并在预算内对 Delta 等流式日志做保护。
+- **单轨本地记忆整理（Single-Track Local Dreaming: [`Service`](../internal/dream/service.go)）**
+  原 GitHub Actions 远端轨道已于 Wave 1 退役，全部整理收敛至本地 `prepare` / `propose` / `apply` 单一轨道：支持当前活跃 Agent 会话交互运行，以及通过 [`scripts/dream-headless.sh`](../scripts/dream-headless.sh) 以 `AGENT_MEMORY_CORPUS=0` 拉起本机非交互 Agent CLI 进行无头异步调度；支持 `operations[]`（含 `targetEntryIds` 无会话存量静态归并、`detailLines`、`anchors`、`verified: true`）与 `reviewedSessionIndices`（含纯审阅提案）。
 
 ---
 
@@ -48,7 +48,7 @@ flowchart TD
 
     subgraph Core["核心协调层 (internal/app)"]
         AppCoord["App 应用服务<br/>(会话编排、事务规划、防篡改守卫)"]
-        DreamSvc["Dreaming 整理服务<br/>(远端 Action 调度 / 本地 Propose 校验)"]
+        DreamSvc["Dreaming 整理服务<br/>(单轨本地 Prepare / Propose / Apply)"]
     end
 
     subgraph Subsystems["基础能力子系统"]
@@ -120,7 +120,7 @@ sequenceDiagram
 
 1. **输入防御与解析**：[`hookio.ReadInput`](../internal/hookio/hookio.go) 从 `os.Stdin` 读取输入，实施硬性 1MB 截断防御，提取会话 ID、当前工作区 `cwd` 及设备标签。
 2. **8 秒无阻塞同步探测**：启动流程绝不因为断网或锁等待而无限期卡死 Agent。`memctl` 分配 8 秒快速同步预算；若锁被占用或网络无响应，立即跳过网络同步，直接回退读取本地既有记忆。
-3. **上下文动态折叠**：[`app.buildSessionBody`](../internal/app/session.go) 加载全局索引 `MEMORY.md`，执行 200 行 / 25KB 阈值折叠；提取匹配当前工作目录的专属笔记（如 `notes/<project>.md`），合并状态横幅与防御性 Instructions。
+3. **前缀缓存稳定注入布局（`Static-First, Volatile-Last`）**：[`app.buildSessionBody`](../internal/app/session.go) 先输出固定内嵌 `INSTRUCTIONS.md`、可选 `$STATE/INSTRUCTIONS.md`、经 `200` 行 / `25 KiB` 预算折叠的 `MEMORY.md`、以及匹配当前项目根并排除 `kind: event` 后按 `EffectiveRecencyDate()` 倒序预加载的 `CURRENT PROJECT MEMORY`，最后再拼接易变的仓库/同步横幅、`source tag` 与单行 Dreaming 提示，保障跨会话 Prefix KV-Cache 稳定。
 4. **宿主多态输出**：对 Antigravity 编码为 `injectSteps` 引导结构，对 Claude Code 编码为 `hookSpecificOutput` 结构，实现免感知的精准记忆注入。
 
 ---
@@ -227,39 +227,32 @@ flowchart TD
 
 ---
 
-### 3.6 两套记忆整理（Dreaming）与安全守卫
+### 3.6 单轨本地记忆整理（Dreaming）与安全守卫
 
-长期积累的碎片化记忆需要被抽象、去重并归档为专题笔记。`memctl` 提供了远端 Actions 与本地交互式两套提炼体系。
+原 GitHub Actions 远端整理轨道已于 Wave 1 退役。`memctl` 将全部整理收敛至**本地 `prepare` / `propose` / `apply` 单一轨道**，同时支持当前活跃 Agent 会话交互调用与外部调度器通过 [`scripts/dream-headless.sh`](../scripts/dream-headless.sh) 进行无头异步调度。
 
 ```mermaid
 flowchart TB
-    subgraph RemoteStream["通道 A: GitHub Actions 远端零 Token 提炼"]
-        ReqRef["推送空提交分支: refs/heads/dream/req/<id>"]
-        GHAction["GitHub Actions 运行远端轻量 Docker/CLI Worker"]
-        ResRef["Actions 计算提炼提案并推回: refs/heads/dream/res/<id>"]
-        LocalFetch["本地检测到结果，拉取并校验 SHA256SUMS 与工作流版本"]
-    end
-
-    subgraph LocalStream["通道 B: 本地交互式提炼 (prepare / propose)"]
-        Prep["调用 prepare: 纯规则蒸馏生成近期 SessionDigest 事实集"]
-        AgentModel["智能体分析提炼 (纯文本处理，严禁自造 source 尾注)"]
-        Prop["调用 propose: 提交 operations[] (append/replace/delete)"]
+    subgraph LocalStream["本地单轨提炼 (交互式或 dream-headless.sh 无头调度)"]
+        Prep["调用 prepare: 补扫本机 SessionDigest + 检查工作区锚点<br/>默认折叠非当前项目文件摘要，召回 relatedExistingEntries"]
+        AgentModel["当前会话或 AGENT_MEMORY_CORPUS=0 的非交互 Agent<br/>提炼新记忆 / 对照 toolOutcomes 纠错 / 存量静态归并"]
+        Prop["调用 propose: 提交 operations[] / files[] / reviewedSessionIndices"]
     end
 
     subgraph SecurityGate["提炼安全校验闸门 (internal/dream)"]
-        ProvGuard["Provenance Guard: 根据 sessionIndices 确定性拼装真实尾注<br/>逐字校验提交行是否与后端计算完全一致"]
+        TimeGuard["Time Guard: 拦截未锚定相对时间词"]
+        ProvGuard["Provenance Guard: 按 sessionIndices 或基线目标拼装 source"]
         EventGuard["Event Guard: 拦截对 kind: event 条目的修改或删除"]
         DeferredGate["Deferred Deletion Gate: 拦截 30 天内仍处于隐藏期的条目删除"]
-        CommitTrans["接入 App.writeSession 受管事务完成本地提交"]
+        CommitTrans["人工确认后经 App.ApplyDream 受管提交并写回 consumedBy"]
     end
 
-    ReqRef --> GHAction --> ResRef --> LocalFetch --> SecurityGate
     Prep --> AgentModel --> Prop --> SecurityGate
-    SecurityGate --> CommitTrans
+    TimeGuard --> ProvGuard --> EventGuard --> DeferredGate --> CommitTrans
 ```
 
-- **远端 Git Ref 协议**：开发者无需在本地承担提炼的高额上下文 Token 开销。`memctl dream --init-workflow` 生成 GitHub Actions 工作流，客户端只需通过 Git 推送专用请求引用即可触发云端处理，两端通信完全依赖 Git 协议，不暴露任何私有 HTTP 端口。
-- **Provenance 强校验守卫**：在本地 `propose` 流程中，Agent 仅允许提交蒸馏后的事实文本与会话索引号（`sessionIndices`），**严禁自填 `[source: ...]` 尾注**。后端 Go 代码根据权威的真实会话摘要，确定性拼装时间戳与 `agent://` 标识，并要求组装后的完整行在 Agent 提交的文件内容中逐字存在。
+- **无内置模型密钥与无头异步隔离**：`memctl` 不内置模型客户端，也不配置远端 Actions Secret。外部定时调度（如 `launchd` / `systemd --user`）运行 `scripts/dream-headless.sh` 时，先获取每项目原子锁并校验 `>= 5` 个未消费会话且距上次 `apply >= 24` 小时（或存在 `STALE_CODE_ANCHOR`）门限，再以 `AGENT_MEMORY_CORPUS=0` 调用 `--agent-cmd` 生成本地 `ready` 提案；脚本永不运行 `--apply`。
+- **Provenance 强校验与无会话静态归并**：Agent 提交新记忆时严禁自填 `[source: ...]` 尾注，须传入 `sessionIndices` 由 Go 代码确定性拼装；在无新会话做存量整理时，`replace_entry` 支持传入多个 `targetEntryIds` 并省略 `sessionIndices`，由服务端自动继承目标条目的 `Sources` 并集与最新 `added` 日期。
 - **30 天延迟删除闸门**：当某条记忆被标记为过期（`until`）时，系统并不立即将其从物理磁盘抹除，而是转换并在 30 天内拦截物理删除，防止 LLM 在幻觉状态下误删珍贵经验。
 
 ---
@@ -305,16 +298,17 @@ flowchart TD
 | 模块 / 路径 | 核心类型与入口 | 架构职能与关键实现 |
 | :--- | :--- | :--- |
 | [`internal/app`](../internal/app/) | [`App`](../internal/app/app.go), [`writeSession`](../internal/app/mutation.go) | 应用层核心。主导会话编排、排他锁申请、WAL 事务生命周期、防篡改守卫比对与写入协调。 |
-| [`internal/vault`](../internal/vault/) | [`Root`](../internal/vault/read.go), [`ParsedFile`](../internal/vault/parse.go) | 基于 Go 1.24 `os.Root` 的安全目录访问器。实现行级无损 Markdown 解析、`DetailLines` 提取与占位符还原。 |
+| [`internal/vault`](../internal/vault/) | [`Root`](../internal/vault/read.go), [`ParsedFile`](../internal/vault/parse.go), [`timeguard.go`](../internal/vault/timeguard.go) | 基于 Go 1.24 `os.Root` 的安全目录访问器。实现行级无损 Markdown 解析、`DetailLines` 与 `anchors`/`verified` 解析、相对时间守卫、纯 Go 分词 BM25 检索与占位符还原。 |
 | [`internal/lock`](../internal/lock/) | [`Lock`](../internal/lock/lock.go), `Acquire` | 仓库级互斥锁。跨平台封装内核 OFD `flock` / `LockFileEx`，支持重试轮询与文件句柄继承传递。 |
-| [`internal/state`](../internal/state/) | [`Store`](../internal/state/state.go), [`Transaction`](../internal/state/state.go) | 运行时状态持久化。管理 `.git/memctl/` 下的 WAL 事务记录、冲突恢复快照（`Conflict`）及运行中操作。 |
+| [`internal/state`](../internal/state/) | [`Store`](../internal/state/state.go), [`telemetry.go`](../internal/state/telemetry.go) | 运行时状态持久化。管理 `.git/memctl/` 下的 WAL 事务记录、冲突恢复快照（`Conflict`）及 `$STATE/repos/<repoId>/telemetry/` 本地脱敏检索遥测。 |
+| [`internal/doctor`](../internal/doctor/) | [`doctor.go`](../internal/doctor/doctor.go), [`antirot.go`](../internal/doctor/antirot.go) | 只读诊断与确定性修复。检查死链、孤立文件、膨胀与 `--workspace` 代码锚点漂移（`STALE_CODE_ANCHOR`）、21 天假设老化（`STALE_HYPOTHESIS`）及高 IDF 矛盾聚类（`CONTRADICTION_CANDIDATE`）。 |
 | [`internal/git`](../internal/git/) | `Inspect`, `WithInheritedFile` | 受限 Git 调度执行器。强制 `GIT_LITERAL_PATHSPECS=1`，执行环境白名单过滤，实现子进程句柄继承。 |
 | [`internal/syncer`](../internal/syncer/) | `Run`, `Spawn`, `CaptureStopped` | Git 同步引擎。前台变基/快进合流，跨平台非阻塞后台脱机孤儿进程派生，三方冲突捕获与立即可逆中止。 |
 | [`internal/mcp`](../internal/mcp/) | [`Server`](../internal/mcp/server.go), `Serve` | 标准 Stdio JSON-RPC 2.0 服务端。向沙箱内 Agent 暴露 6 项核心记忆工具，处理免审提示注解。 |
 | [`internal/hookio`](../internal/hookio/) | `ReadInput`, `ResolveSIDWithOrigin` | 宿主生命周期 Hook 编解码。执行 1MB 截断防爆，裁决会话标识来源（`host-flag` / `env` / `model`）。 |
 | [`internal/adapters`](../internal/adapters/) | `Registry`, [`mergeJSONContent`](../internal/adapters/mergejson.go) | 宿主安装适配器。使用字符偏移词法分析器定点合并配置，完整保护用户原文件中的注释与格式。 |
-| [`internal/corpus`](../internal/corpus/) | [`Collector`](../internal/corpus/collect.go), `CollectDelta` | 零模型会话提炼器。纯规则统一解析 9 类宿主日志，掩码凭据、消除系统注入、超时硬截断保护。 |
-| [`internal/dream`](../internal/dream/) | [`Service`](../internal/dream/service.go), `Prepare`, `Propose` | 记忆整理核心。管控 GitHub Actions 远端 Git Ref 协议、本地 Propose 提案校验、来源绑定守卫与延迟删除闸门。 |
+| [`internal/corpus`](../internal/corpus/) | [`Collector`](../internal/corpus/collect.go), `CollectDelta` | 零模型会话提炼器。纯规则统一解析 9 类宿主日志（含 Antigravity/CodeBuddy/WorkBuddy `toolOutcomes`）、掩码凭据、消除系统注入、`PreCompact` 增量抢救与 `ResolveProjectRoot` 补扫归一化。 |
+| [`internal/dream`](../internal/dream/) | [`Service`](../internal/dream/service.go), `PrepareLocal`, `ProposeLocal`, [`static.go`](../internal/dream/static.go) | 单轨本地记忆整理核心。管控本地 Prepare 上下文折叠与工作区锚点扫描、Propose 结构化 `operations[]`（含无会话多目标归并）、来源绑定守卫与延迟删除闸门。 |
 | [`internal/server`](../internal/server/) | [`Server`](../internal/server/server.go), `SetupRouter` | 本地 Web 控制台 HTTP 运行时。实现 127.0.0.1 绑定、随机 Token 注入与鉴权、Strict Host/Origin 防护与 SSE 广播。 |
 | [`web`](../web/) | `DistFS` | 前端资产内嵌。基于 Go `embed` 打包预编译的 Preact、Tailwind 静态资产，实现单一二进制交付。 |
 

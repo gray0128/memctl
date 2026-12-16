@@ -6,6 +6,7 @@ import (
 
 	"github.com/gray0128/memctl/internal/config"
 	"github.com/gray0128/memctl/internal/dream"
+	"github.com/gray0128/memctl/internal/git"
 	"github.com/gray0128/memctl/internal/memerr"
 	"github.com/gray0128/memctl/internal/state"
 	"github.com/gray0128/memctl/internal/syncer"
@@ -47,6 +48,49 @@ func (a *App) ApplyDream(ctx context.Context, proposalID, patchHash string) (Mut
 			return applied, nil
 		}
 		return MutationResult{}, err
+	}
+
+	// Review-only proposals (reviewedSessionIndices with no file edits) still
+	// revalidate the repository baseline under lock, mark reviewed digests as
+	// consumed, and transition to applied without creating an empty Git commit.
+	if len(plan.Changes) == 0 {
+		session, err := a.beginWrite(ctx)
+		if err != nil {
+			return MutationResult{}, err
+		}
+		status, err := git.StatusPorcelain(session.ctx, session.repoPath)
+		if err != nil {
+			session.Close()
+			return MutationResult{}, err
+		}
+		if status != "" {
+			session.Close()
+			return MutationResult{}, memerr.New(memerr.ExternalChanges,
+				"the repository has staged, unstaged or untracked changes; commit them with `memctl sync --capture` after stopping other writers")
+		}
+		current, err := a.repoRevision(session.ctx, session)
+		session.Close()
+		if err != nil {
+			return MutationResult{}, err
+		}
+		if plan.BaseRevision != "" && current != plan.BaseRevision {
+			if markErr := service.MarkStale(ctx, proposalID); markErr != nil {
+				return MutationResult{}, markErr
+			}
+			return MutationResult{}, staleProposal(proposalID)
+		}
+		if err := service.MarkApplied(ctx, proposalID, ""); err != nil {
+			if applied, ok := a.appliedDreamResult(ctx, service, proposalID); ok {
+				return applied, nil
+			}
+			return MutationResult{}, err
+		}
+		result := MutationResult{
+			ChangedFiles: []string{},
+			SyncState:    a.cachedSyncState(),
+		}
+		a.consumeDreamCorpus(ctx, service, proposalID, &result)
+		return result, nil
 	}
 
 	// Reconcile an earlier attempt before starting a new one. A completed

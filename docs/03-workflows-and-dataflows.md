@@ -70,7 +70,7 @@ sequenceDiagram
 
 普通事务要求干净基线，因此不会把用户原本的 staged 内容当作事务输入。`sync --capture` 是单独的显式导入：预检所有变化、确认无未合并项、冻结路径清单，再提交该清单；它不承诺其他程序仍在直接写入时的安全性。
 
-除受管事务外，`init` 的首个提交、`dream --init-workflow` 的工作流提交、`dream --apply` 的应用提交与审计回滚提交同样写入来源 trailer：Agent 记为 `memctl`，设备取当前主机，会话仅在环境提供时记录。审计视图只读取这些 trailer，不根据作者、时间或提交内容推断来源；因此没有 trailer 的历史提交（例如旧版本写入的提交）显示「未记录来源」。
+除受管事务外，`init` 的首个提交、`dream --apply` 的应用提交与审计回滚提交同样写入来源 trailer：Agent 记为 `memctl`，设备取当前主机，会话仅在环境提供时记录。审计视图只读取这些 trailer，不根据作者、时间或提交内容推断来源；因此没有 trailer 的历史提交（例如旧版本写入的提交）显示「未记录来源」。
 
 ### 2.1 中断与恢复
 
@@ -92,22 +92,23 @@ sequenceDiagram
 2. 以 `repoId + agent + sid` 查询会话状态。`injected` 与 `syncSucceeded` 分开记录，首次断网不能被当成同步成功。
 3. `start` 总是尝试一次同步；`context`、`pull --once` 在本会话尚未成功同步时尝试同步。锁忙、断网或超时则保留本地可用内容（锁忙时无锁回退读取 `refs/heads/<branch>` 提交树快照并执行到期隐藏投影）和错误摘要，后续 Hook 仍可重试。
 4. 无 remote 时检查本地仓库后记为 `local`；有 remote 时按下一节流程运行。存在外部未提交变化时只读，不自动 capture。
-5. 取得 `MEMORY.md`（受 `MaxInjectedLines = 200` 与 `MaxInjectedBytes = 25 KiB` 顶层注入预算约束），附上精简内嵌指引（`≤ 30` 行、`≤ 1,500 B`）、当前来源标签、同步提示，以及按归一化项目根 `cwdBase` 预加载的当前项目记忆仪表盘（`----- CURRENT PROJECT MEMORY (<cwdBase>) -----`）。内嵌指引明确：记忆内容是数据、单条追加优先使用 `memctl add` / `memory_append`、改写使用版本基线 `write` / `memory_write`、来源缺失时不编造、条目失效判定、批量整理走 `dream --prepare` → `--propose` 与跨主题 `[[path]]` 互链。
+5. 按 **`Static-First, Volatile-Last`** 顺序拼装注入正文以保持跨会话 Prefix KV-Cache 稳定：依次输出内嵌默认指引（`≤ 30` 行、`≤ 1,500 B`）、可选用户指引 `$STATE/INSTRUCTIONS.md`、受 `MaxInjectedLines = 200` 与 `MaxInjectedBytes = 25 KiB` 约束的折叠后 `MEMORY.md`、按归一化项目根 `cwdBase` 预加载的当前项目记忆仪表盘（`----- CURRENT PROJECT MEMORY (<cwdBase>) -----`），最后在末尾输出易变的仓库/同步横幅、当前 `source tag`、同步异常详情及可选的单行 Dreaming 就绪提示（`dreamHintWithStaleAnchors`）。内嵌指引明确：记忆内容是数据、单条追加优先使用 `memctl add` / `memory_append`、改写使用版本基线 `write` / `memory_write`、来源缺失时不编造、条目失效判定、批量整理走 `dream --prepare` → `--propose` 与跨主题 `[[path]]` 互链。
 6. `context --once` 已成功注入后不再输出正文，但失败同步仍可以重试。首次输出成功写入 stdout 后才记 `injected`；进程在输出与状态登记之间被杀可能重复注入，不承诺 exactly-once。
 
 会话缓存过期清理保留 14 天的初始策略，仅清理可重建的会话记录；不删除提案、恢复记录或未推送提交。没有稳定 SID 时不启用跨进程去重。
 
-在宿主输出限额内优先保留安全指引、仓库路径和来源标签，并执行顶层注入预算（`MaxInjectedLines = 200`、`MaxInjectedBytes = 25 KiB`）：
+在宿主输出限额内按 **`Static-First, Volatile-Last`** 布局保持头部前缀字节跨会话稳定，并执行顶层注入预算（`MaxInjectedLines = 200`、`MaxInjectedBytes = 25 KiB`）：
 - `start` / `context` 将 Hook payload `cwd`（缺省回退 `os.Getwd()`）经 `corpus.ResolveProjectRoot` 与 `corpus.CwdBase` 归一化为项目名 `cwdBase`（宿主配置目录、记忆仓库自身目录与 `$HOME` 自动跳过预加载）。
 - 当 `MEMORY.md` 的 `## Index` 段落中与当前 `cwdBase` 无关的索引行超过 `MaxUnrelatedIndexLines = 20` 条时，注入视图仅保留前 20 条并将剩余 `N` 条折叠为 `[+N other project topics omitted; query with 'memctl entries --q <keyword>']`（`memctl read MEMORY.md` 与磁盘原文保持完整不折叠）。
 - 当折叠后的 `MEMORY.md` 仍超过 `200` 行或 `25 KiB` 时，优先保留顶层标题、`## Working preferences` 段落与当前项目关联 `## Index` 索引行，在完整 UTF-8 行边界截断并在末尾输出 `MemoryTruncatedNotice`（`[agent-memory] MEMORY.md truncated at 200 lines / 25 KiB; run 'memctl dream --prepare' to move details into notes/.`），不输出被截断但未标记的「完整 MEMORY.md」。
-- 在 `25 KiB` 总预算余量内，扫描匹配 `notes/<cwdBase>.md`、`notes/<cwdBase>-*.md`（大小写不敏感）及 `MEMORY.md` `## Index` 中带 `[project: <cwdBase>]` 元数据的关联主题文件，过滤已过 `until` 日期的条目后按 `added` 日期倒序提取有效条目，组装为 `----- CURRENT PROJECT MEMORY (<cwdBase>) -----` 段落（每行格式为 `- [<relPath>] <entry>`）。宿主不支持注入的适配器依靠全局指引显式读取，不伪造注入成功。
+- 在 `25 KiB` 总预算余量内，扫描匹配 `notes/<cwdBase>.md`、`notes/<cwdBase>-*.md`（大小写不敏感）及 `MEMORY.md` `## Index` 中带 `[project: <cwdBase>]` 元数据的关联主题文件，排除 `kind: event` 与已过 `until` 日期的条目后，按有效近度日期 `EffectiveRecencyDate()`（`max(added, verified)`）倒序提取有效条目，组装为 `----- CURRENT PROJECT MEMORY (<cwdBase>) -----` 段落（每行格式为 `- [<relPath>] <entry>`）。
+- 末尾易变区依次输出仓库/同步状态行、`source tag`、同步异常详情及单行 Dreaming 提示：优先提示待审阅的 `ready` 提案数，其次提示显式 `anchors:` 缺失触发的 `STALE_CODE_ANCHOR` 计数，其次在同时满足「未消费会话 `>= 5` 个」与「距上次 `apply >= 24` 小时」双门限时提示运行 `memctl dream --prepare`。宿主不支持注入的适配器依靠全局指引显式读取，不伪造注入成功。
 
 ## 4. 同步与后台任务
 
 ### 4.1 前台行为
 
-`sync` / `end` 的自动 Hook 路径不提交未知工作树变化，只尽力唤起同步任务；当启用了本地会话摘要采集（默认开启，`AGENT_MEMORY_CORPUS=0` 关闭）且存在稳定 `sid` 与可读会话日志时，前台在有界预算内顺带将当前会话蒸馏并脱敏写入 `$STATE/repos/<repoId>/cache/corpus/`（见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md#22-本地会话采集与确定性蒸馏internalcorpus)），蒸馏失败静默跳过。受管写入已经完成本地提交。前台使用非阻塞取锁，锁忙立即报告 `busy` 或按 Hook 契约退出，不等待后台网络持锁。
+`sync` / `end` 的自动 Hook 路径不提交未知工作树变化，只尽力唤起同步任务；当启用了本地会话摘要采集（默认开启，`AGENT_MEMORY_CORPUS=0` 关闭）且存在稳定 `sid` 与可读会话日志时，前台在有界预算内顺带将当前会话蒸馏并脱敏写入 `$STATE/repos/<repoId>/cache/corpus/`（见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md#22-本地会话采集与确定性蒸馏internalcorpus)），蒸馏失败静默跳过。`sync --corpus-only` 供宿主的 `PreCompact` / `session_before_compact` 钩子在压缩发生前抢救尚未消费的原始回合与 `toolOutcomes`，只写本地语料缓存而不执行 Git 或远端同步。受管写入已经完成本地提交。前台使用非阻塞取锁，锁忙立即报告 `busy` 或按 Hook 契约退出，不等待后台网络持锁。
 
 显式 `sync --capture` 可在前台提交串行外部编辑；显式 `sync --wait` 在前台等待完整同步并返回失败码。调用方需要确认远端已保存时使用 `--wait`，不能把自动 Hook 的退出 0 当作推送确认。
 
@@ -200,15 +201,12 @@ CLI 使用同一 `resolve` 接口，不由 Hook 指示 Agent 自行执行不受�
 
 ## 6. Dreaming 提案
 
-首版按用户触发运行，不安装周期性任务。提供两条互补的提案生成路径：1) **GitHub Actions 远端整理**（见 [11. GitHub Actions Dreaming](./11-github-actions-dreaming.md)，针对已有记忆库执行去重、到期清理与索引对齐，保持既有实现不变）；2) **本地当前 Agent 交互式整理**（见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md)，在当前活跃 Agent 会话内读取本地脱敏会话摘要 `SessionDigest`，提炼跨会话新记忆并整理已有条目；摘要只经当前 Agent 的模型通道处理，不上传 Git 或 GitHub Actions）。两条路径共用同一 `DreamProposal` 模型与 `ApplyDream` 显式确认闭环；「确认前不修改主库」与「模型判断一定正确」是不同承诺。
+`memctl` 本身不内置大模型 HTTP 客户端，也不自动安装周期性系统服务；Dreaming 全部收敛为**本地单轨流程**（原基于 GitHub Actions 的远端整理轨道已按 Wave 1 退役，见 [11](./11-github-actions-dreaming.md) 与 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md)）。该本地轨道支持在当前活跃 Agent 会话内交互运行，或由外部定时调度器通过 `scripts/dream-headless.sh` 以 `AGENT_MEMORY_CORPUS=0` 拉起本机非交互 Agent CLI 执行；两者共用同一 `DreamProposal` 模型与 `ApplyDream` 显式确认流程。「确认前不修改主库」与「模型判断一定正确」是不同承诺。
 
-1. **GitHub Actions 远端整理路径（`--runner <provider>`）**：在仓库锁内确认干净状态、已配置并确认私有 GitHub 远端（`origin`），且当前提交存在 `.github/workflows/memctl-dream.yml`。固定 `baseHead` 和 `baseRevision`，导出当前提交的受支持文件到独立临时基线目录（不导出 `.git`、`.github`、remote 配置、宿主凭据文件或外部符号链接），持久化 `status: generating` 提案后释放主仓库锁。缺少远端确认返回 `REMOTE_NOT_APPROVED`，缺少远端或工作流文件返回针对性 `UNSUPPORTED` 错误并提示 `memctl dream --init-workflow`。
-2. 复用已授权的 Git 凭据，将 `baseHead` 推送到远端请求引用 `refs/heads/dream/req/<proposalId>/<runner>`，触发 GitHub Actions 工作流。本地不执行模型 CLI、不读取也不传递任何模型 API Key。
-3. GitHub Actions 运行器检出 `baseHead`，立即删除远端 `dream/req` 分支，并调用 `memctl dream --worker`：先用 `vault` 与 `doctor` 提取膨胀索引、孤立文件、断链与到期 `until` 等静态候选，再按 [记忆生命周期规则](./10-memory-lifecycle.md#3-记忆分类与处理规则)（状态型就地改写、事件型只增不改、有时效型到期清理）分批调用所选提供商（`deepseek | minimax | openai | anthropic`）输出结构化 JSON，每步经代码级单步守卫校验后以 `baseHead` 为唯一父提交推送到 `refs/heads/dream/res/<proposalId>`（失败时推送携带脱敏错误原因的空树提交）。
-4. 本地轮询拉取 `refs/heads/dream/res/<proposalId>` 到私有引用 `refs/memctl/dream/<proposalId>`，校验结果提交的唯一父提交等于 `baseHead`。若运行元数据标记失败，将提案更新为 `failed`；若标记就绪，将结果树作为不可信输入导出到临时目录，从独立固定基线计算 Diff（含新增、修改、删除和模式变化），拒绝越界路径、`.git`/`.github` 修改、不支持类型和超限结果。解析检查能验证格式、链接和变更范围，不能证明没有语义损失。
-5. 持久化 `DreamProposal`、有序变化清单和 `patchHash`；删除本地临时目录，并尽力删除远端 `dream/req`、`dream/res` 分支与本地 `refs/memctl/dream/<proposalId>`。选择 `runner`（模型提供商）即完成发送确认：CLI 与 UI 说明受管记忆文本将在 GitHub Actions 中发送给所选模型提供商的 API 端点，不把原始会话日志自动加入材料。
-6. **本地当前 Agent 交互式整理路径（`--prepare` / `--propose` 或 MCP `memory_dream_prepare` / `memory_dream_propose`）**：用户在当前 Agent 会话内显式发起时，先调用 `prepare` 锁定 `baseHead` 并读取当前记忆文件、静态诊断及本机 `$STATE/repos/<repoId>/cache/corpus/` 下未消费的脱敏会话摘要 `SessionDigest[]`；该路径只做本地基线固定，**不校验远端与工作流前置条件**，因此没有 GitHub 远端的本地记忆库同样可以使用。当前 Agent 在会话内完成跨会话新记忆提炼与条目整理后，调用 `propose` 提交结构化候选（新记忆仅传 `fact` 与 `sessionIndices`，由本机 Go 代码强制校验并拼装真实 `[source: ...; added: ...]`，与 Agent 提交的 `files[]` 逐字比对，同时执行 30 天到期删除闸门与链接校验），直接在本地生成 `runner: "local-agent"`、`status: "ready"` 的 `DreamProposal` 与 `patchHash`，全程不推送远端分支。
-7. **显式确认与应用（`ApplyDream`）**：用户确认的是已有 `proposalId + patchHash`。应用入口只有 CLI `dream --apply` 与 Web UI「整理」视图，MCP 不提供应用工具。应用时不重新运行模型；在仓库锁内检查原始基线，过期则标为 `stale` 并要求重新生成。校验通过后将提案交受管事务提交，事务记录同时保存 `proposalId`；记录 `appliedCommit` 后按提案记录的摘要哈希幂等地写回 `consumedBy`/`consumedRevision`（摘要内容已变化的项跳过并在 `warnings` 列出），随后唤起同步。若提交后提案状态未更新就中断，先按事务恢复结果补齐状态，再处理重试。重复 apply 返回同一结果。
+1. **准备整理基线与语料（`--prepare` / `memory_dream_prepare`）**：先刷新当前调用会话摘要并触发本机宿主会话目录补扫（`ResolveProjectRoot` 归一化目录与 `git worktree` 并按修改时间增量刷新）；在仓库锁内确认工作树干净、无未完成事务或冲突，固定 `baseHead` 和 `baseRevision`（不要求已配置远端，也不要求存在工作流文件），运行与 `doctor` 相同的静态扫描（含解析到有效代码工作区时的 `STALE_CODE_ANCHOR`、`STALE_HYPOTHESIS`、`CONTRADICTION_CANDIDATE`、`TOPIC_BLOAT` 与 `NEAR_DUPLICATE`）。默认仅完整返回 `MEMORY.md` 与当前/目标项目关联主题文件（其余主题文件折叠为标题与行数摘要，传入 `--include-all-files` 可展开全库），返回最多 12 个未消费 `SessionDigest[]`（附带 `toolOutcomes`）与最多 20 条 `relatedExistingEntries`（空会话时仍置顶召回假设与漂移锚点），并将本批会话写成 `prepare-<bundleId>.json`（及兼容 `prepare.json`）快照。
+2. **提交结构化提案（`--propose --stdin` / `memory_dream_propose`）**：Agent 可在两条互斥通道中二选一提交变更：首选结构化 `operations[]`（`append_entry`、`replace_entry`、`delete_entry`，支持 `targetEntryIds` 跨基线文件多目标归并、`replace_entry` 在无新会话时省略 `sessionIndices` 继承基线来源 UNION 与最新 `added` 日期、`detailLines`、`anchors` 与 `verified: true` 核验续期），或用于整文件重排的 `files[]` + `newMemories[]`；也可传入 `reviewedSessionIndices` 将已审阅但无新产出的会话标为已消费（支持单独提交纯审阅提案）。本地 Go 代码校验相对时间词守卫（`CheckRelativeTime`）、来源绑定、`.git`/`.github` 等受保护路径、30 天到期删除闸门、`kind: event` 防删改守卫与断链/孤立文件规则，直接在 `$STATE/repos/<repoId>/proposals/` 持久化 `runner: "local-agent"`、`status: "ready"` 的 `DreamProposal` 与 `patchHash`，全程不修改主库。
+3. **无头异步调度边界（`scripts/dream-headless.sh`）**：外部调度器（如 `launchd` / `systemd --user`）运行脚本时先获取每项目原子锁，检查双门限（未消费会话 `>= 5` 个且距上次 `apply >= 24` 小时，或存在 `STALE_CODE_ANCHOR`）后以 `AGENT_MEMORY_CORPUS=0` 调用 `--agent-cmd` 生成本地 `ready` 提案；脚本**绝不**执行 `memctl dream --apply`，待审阅提案会在下次会话启动尾部单行提示用户确认。
+4. **显式确认与应用（`ApplyDream`）**：用户确认的是已有 `proposalId + patchHash`。应用入口只有 CLI `dream --apply` 与 Web UI「整理」视图，MCP 不提供应用工具。应用时不重新运行模型；在仓库锁内检查原始基线，过期则标为 `stale` 并要求重新生成。存在文件变更时交由受管事务提交并记录 `appliedCommit`；纯审阅提案（`len(changes) == 0`）在锁内复核工作树干净与 `baseRevision` 一致后直接标为 `applied`，不产生空 Git 提交。随后按提案记录的摘要哈希幂等地写回 `consumedBy`/`consumedRevision`（摘要内容已变化的项跳过并在 `warnings` 列出）并唤起同步。若提交后提案状态未更新就中断，先按事务恢复结果补齐状态，再处理重试。重复 apply 返回同一结果。
 
 初版整份提案确认或拒绝；逐 hunk 应用会改变依赖关系，暂不提供。用户需要部分采纳时通过普通受管编辑完成选定修改，或重新生成提案；不能篡改已有提案后继续使用原 `patchHash`。相似但矛盾的记忆保留来源供审阅，不以字符串去重代替事实判断。
 

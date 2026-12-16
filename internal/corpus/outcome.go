@@ -151,8 +151,8 @@ func boundOutcomes(matcher func(string) bool, raw []string) []string {
 	return kept
 }
 
-// toolResultText joins the text of a tool result whose content is a string or
-// an array of text blocks.
+// toolResultText joins the text of a tool result whose content is a string,
+// a single text block object, or an array of text blocks.
 func toolResultText(raw json.RawMessage) string {
 	if len(raw) == 0 {
 		return ""
@@ -160,6 +160,13 @@ func toolResultText(raw json.RawMessage) string {
 	var text string
 	if err := json.Unmarshal(raw, &text); err == nil {
 		return text
+	}
+	var single map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &single); err == nil {
+		if kind := stringField(single, "type"); kind == "text" || kind == "" {
+			return stringField(single, "text")
+		}
+		return ""
 	}
 	var blocks []map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &blocks); err != nil {
@@ -211,16 +218,22 @@ func codexStructuredOutput(value map[string]json.RawMessage) (string, bool) {
 	return text, failed
 }
 
-// exitCodeFailed reads an `Exit code: N` or `Process exited with code N` line
-// from plain tool output.
+// exitCodeFailed reads an exit-code line from plain tool output across all
+// lines, case-insensitively.
 func exitCodeFailed(text string) bool {
-	for _, line := range strings.SplitN(text, "\n", 8) {
-		line = strings.TrimSpace(line)
-		for _, prefix := range []string{"Exit code:", "Process exited with code"} {
-			if !strings.HasPrefix(line, prefix) {
+	prefixes := []string{
+		"exit code:",
+		"command exited with code",
+		"the command failed with exit code:",
+		"process exited with code",
+	}
+	for _, line := range strings.Split(text, "\n") {
+		lower := strings.ToLower(strings.TrimSpace(line))
+		for _, prefix := range prefixes {
+			if !strings.HasPrefix(lower, prefix) {
 				continue
 			}
-			value := strings.TrimSpace(strings.TrimPrefix(line, prefix))
+			value := strings.TrimSpace(strings.TrimLeft(strings.TrimPrefix(lower, prefix), ":"))
 			if fields := strings.Fields(value); len(fields) > 0 {
 				if code, err := strconv.Atoi(strings.TrimRight(fields[0], ".,;")); err == nil {
 					return code != 0

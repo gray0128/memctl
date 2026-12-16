@@ -41,7 +41,6 @@ var documentedRoutes = []struct {
 	{http.MethodPost, "/api/v1/audit/deadbeef/revert"},
 	{http.MethodGet, "/api/v1/doctor"},
 	{http.MethodPost, "/api/v1/doctor:fix"},
-	{http.MethodPost, "/api/v1/dream:preview"},
 	{http.MethodPost, "/api/v1/dream:apply"},
 	{http.MethodGet, "/api/v1/dream/proposal-1"},
 	{http.MethodGet, "/api/v1/adapters"},

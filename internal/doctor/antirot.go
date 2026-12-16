@@ -1,0 +1,761 @@
+package doctor
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/gray0128/memctl/internal/git"
+	"github.com/gray0128/memctl/internal/vault"
+)
+
+const (
+	// DefaultHypothesisStaleDays is the age threshold after which an unexpired
+	// `status: hypothesis` entry escalates from UNCONFIRMED_HYPOTHESIS to
+	// STALE_HYPOTHESIS.
+	DefaultHypothesisStaleDays = 21
+
+	// MaxContradictionPairs bounds the listed contradiction candidate pairs.
+	MaxContradictionPairs = 50
+
+	maxAnchorFileBytes = 2 << 20
+)
+
+// CheckOptions configures optional doctor checks such as an injectable clock,
+// code workspace root for anchor drift detection, and hypothesis staleness age.
+type CheckOptions struct {
+	Now                 func() time.Time
+	WorkspacePath       string
+	HypothesisStaleDays int
+}
+
+// StaleAnchorFinding describes one stale code anchor found on an unexpired
+// non-index memory entry against a workspace root.
+type StaleAnchorFinding struct {
+	FilePath   string
+	LineNumber int
+	EntryID    string
+	Anchor     string
+	Reason     string
+}
+
+// ContradictionPair describes two unexpired entries within the same topic file
+// that share technical identifiers while diverging in values or polarity.
+type ContradictionPair struct {
+	Left        vault.MemoryEntry
+	Right       vault.MemoryEntry
+	Identifiers []string
+	Reason      string
+}
+
+// StaleHypothesis reports whether entry is an unexpired `status: hypothesis`
+// whose EffectiveRecencyDate is strictly older than staleDays at now.
+func StaleHypothesis(entry vault.MemoryEntry, now time.Time, staleDays int) bool {
+	if !UnconfirmedHypothesis(entry, now) {
+		return false
+	}
+	if staleDays <= 0 {
+		staleDays = DefaultHypothesisStaleDays
+	}
+	recency := entry.EffectiveRecencyDate()
+	if recency == "" {
+		return false
+	}
+	parsed, err := time.Parse(vault.DateLayout, recency)
+	if err != nil {
+		return false
+	}
+	utcNow := now.UTC()
+	today := time.Date(utcNow.Year(), utcNow.Month(), utcNow.Day(), 0, 0, 0, 0, time.UTC)
+	return today.After(parsed.AddDate(0, 0, staleDays))
+}
+
+type anchorCandidate struct {
+	spec     anchorSpec
+	explicit bool
+}
+
+type anchorSpec struct {
+	raw     string
+	relPath string
+	symbol  string
+	commit  string
+}
+
+// StaleCodeAnchors checks explicit `anchors:` metadata and safe backtick code
+// anchors on unexpired non-index entries against workspaceRoot without
+// modifying either repository.
+func StaleCodeAnchors(ctx context.Context, workspaceRoot string, files []vault.ParsedFile, now time.Time) []StaleAnchorFinding {
+	ws := strings.TrimSpace(workspaceRoot)
+	if ws == "" {
+		return nil
+	}
+	isGitRepo := false
+	if top, err := git.Run(ctx, ws, "rev-parse", "--show-toplevel"); err == nil && strings.TrimSpace(top) != "" {
+		ws = strings.TrimSpace(top)
+		isGitRepo = true
+	}
+	root, err := os.OpenRoot(ws)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+
+	sorted := append([]vault.ParsedFile(nil), files...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].RelPath < sorted[j].RelPath })
+
+	type statResult struct {
+		isDir bool
+		err   error
+	}
+	statCache := make(map[string]statResult)
+	statPath := func(relPath string) statResult {
+		if cached, ok := statCache[relPath]; ok {
+			return cached
+		}
+		info, err := root.Stat(relPath)
+		res := statResult{err: err}
+		if err == nil {
+			res.isDir = info.IsDir()
+		}
+		statCache[relPath] = res
+		return res
+	}
+
+	type fileContentResult struct {
+		data string
+		ok   bool
+	}
+	contentCache := make(map[string]fileContentResult)
+	readBounded := func(relPath string) (string, bool) {
+		if cached, ok := contentCache[relPath]; ok {
+			return cached.data, cached.ok
+		}
+		f, err := root.Open(relPath)
+		if err != nil {
+			contentCache[relPath] = fileContentResult{}
+			return "", false
+		}
+		defer f.Close()
+		buf, err := io.ReadAll(io.LimitReader(f, maxAnchorFileBytes))
+		if err != nil {
+			contentCache[relPath] = fileContentResult{}
+			return "", false
+		}
+		res := fileContentResult{data: string(buf), ok: true}
+		contentCache[relPath] = res
+		return res.data, true
+	}
+
+	gitPrevCache := make(map[string]bool)
+	gitPreviouslyExisted := func(relPath string) bool {
+		if !isGitRepo {
+			return false
+		}
+		if cached, ok := gitPrevCache[relPath]; ok {
+			return cached
+		}
+		out, err := git.Run(ctx, ws, "log", "-n", "1", "--format=%H", "--", relPath)
+		existed := err == nil && strings.TrimSpace(out) != ""
+		gitPrevCache[relPath] = existed
+		return existed
+	}
+
+	diffCache := make(map[string]bool)
+	gitChangedSinceCommit := func(commit, relPath string) bool {
+		if !isGitRepo {
+			return false
+		}
+		key := commit + "\x00" + relPath
+		if cached, ok := diffCache[key]; ok {
+			return cached
+		}
+		out, err := git.Run(ctx, ws, "diff", "--name-only", commit+"..HEAD", "--", relPath)
+		changed := err == nil && strings.TrimSpace(out) != ""
+		diffCache[key] = changed
+		return changed
+	}
+
+	sinceCache := make(map[string]bool)
+	gitChangedSinceDate := func(effectiveDate, relPath string) bool {
+		if !isGitRepo {
+			return false
+		}
+		key := effectiveDate + "\x00" + relPath
+		if cached, ok := sinceCache[key]; ok {
+			return cached
+		}
+		out, err := git.Run(ctx, ws, "log", "-n", "1", "--since="+effectiveDate+"T23:59:59Z", "--format=%H", "--", relPath)
+		changed := err == nil && strings.TrimSpace(out) != ""
+		sinceCache[key] = changed
+		return changed
+	}
+
+	var findings []StaleAnchorFinding
+	for _, file := range sorted {
+		if !memoryText(file.RelPath) {
+			continue
+		}
+		for _, entry := range file.Entries {
+			if entry.UntilDate != "" && vault.EntryExpired(entry.UntilDate, now) {
+				continue
+			}
+			if vault.IsEntryPoint(file.RelPath) && strings.EqualFold(entry.Heading, "Index") {
+				continue
+			}
+			if entry.FactText == vault.ExpiredFactPlaceholder {
+				continue
+			}
+
+			candidates := collectEntryAnchorCandidates(entry)
+			for _, cand := range candidates {
+				st := statPath(cand.spec.relPath)
+				if st.err != nil {
+					if cand.explicit || cand.spec.symbol != "" || cand.spec.commit != "" || gitPreviouslyExisted(cand.spec.relPath) {
+						findings = append(findings, StaleAnchorFinding{
+							FilePath:   file.RelPath,
+							LineNumber: entry.LineNumber,
+							EntryID:    entry.ID,
+							Anchor:     cand.spec.raw,
+							Reason:     "missing path",
+						})
+					}
+					continue
+				}
+				if cand.spec.symbol != "" {
+					if st.isDir {
+						findings = append(findings, StaleAnchorFinding{
+							FilePath:   file.RelPath,
+							LineNumber: entry.LineNumber,
+							EntryID:    entry.ID,
+							Anchor:     cand.spec.raw,
+							Reason:     "missing symbol",
+						})
+						continue
+					}
+					content, ok := readBounded(cand.spec.relPath)
+					if !ok || !containsSymbolIdentifier(content, cand.spec.symbol) {
+						findings = append(findings, StaleAnchorFinding{
+							FilePath:   file.RelPath,
+							LineNumber: entry.LineNumber,
+							EntryID:    entry.ID,
+							Anchor:     cand.spec.raw,
+							Reason:     "missing symbol",
+						})
+						continue
+					}
+				}
+				if cand.spec.commit != "" {
+					if gitChangedSinceCommit(cand.spec.commit, cand.spec.relPath) {
+						findings = append(findings, StaleAnchorFinding{
+							FilePath:   file.RelPath,
+							LineNumber: entry.LineNumber,
+							EntryID:    entry.ID,
+							Anchor:     cand.spec.raw,
+							Reason:     "changed since " + cand.spec.commit,
+						})
+					}
+					continue
+				}
+				if cand.explicit {
+					if effectiveDate := entry.EffectiveRecencyDate(); effectiveDate != "" {
+						if gitChangedSinceDate(effectiveDate, cand.spec.relPath) {
+							findings = append(findings, StaleAnchorFinding{
+								FilePath:   file.RelPath,
+								LineNumber: entry.LineNumber,
+								EntryID:    entry.ID,
+								Anchor:     cand.spec.raw,
+								Reason:     "modified since " + effectiveDate,
+							})
+						}
+					}
+				}
+			}
+		}
+	}
+
+	sort.SliceStable(findings, func(i, j int) bool {
+		if findings[i].FilePath != findings[j].FilePath {
+			return findings[i].FilePath < findings[j].FilePath
+		}
+		if findings[i].LineNumber != findings[j].LineNumber {
+			return findings[i].LineNumber < findings[j].LineNumber
+		}
+		return findings[i].Anchor < findings[j].Anchor
+	})
+	return findings
+}
+
+func collectEntryAnchorCandidates(entry vault.MemoryEntry) []anchorCandidate {
+	var out []anchorCandidate
+	seen := make(map[string]bool)
+	add := func(raw string, explicit bool) {
+		spec, ok := parseAnchorSpec(raw)
+		if !ok || seen[spec.raw] {
+			return
+		}
+		seen[spec.raw] = true
+		out = append(out, anchorCandidate{spec: spec, explicit: explicit})
+	}
+	for _, raw := range entry.Anchors {
+		add(raw, true)
+	}
+	backticks := vault.ExtractCodeAnchors(vault.MemoryEntry{
+		FactText:    entry.FactText,
+		DetailLines: entry.DetailLines,
+	})
+	for _, raw := range backticks {
+		add(raw, false)
+	}
+	return out
+}
+
+// ParseAnchorRelPath parses `<relPath>[#<symbol>][@<commit>]` and returns its
+// validated relative path when safe inside a workspace root.
+func ParseAnchorRelPath(raw string) (string, bool) {
+	spec, ok := parseAnchorSpec(raw)
+	if !ok {
+		return "", false
+	}
+	return spec.relPath, true
+}
+
+func parseAnchorSpec(raw string) (anchorSpec, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.ContainsAny(s, " \t\r\n") {
+		return anchorSpec{}, false
+	}
+	lower := strings.ToLower(s)
+	if strings.Contains(s, "://") || strings.HasPrefix(lower, "mailto:") || strings.HasPrefix(lower, "data:") {
+		return anchorSpec{}, false
+	}
+	if strings.HasPrefix(s, "-") || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "~") {
+		return anchorSpec{}, false
+	}
+	if strings.ContainsRune(s, '\\') || isDriveQualifiedAnchor(s) {
+		return anchorSpec{}, false
+	}
+	for strings.HasPrefix(s, "./") {
+		s = s[2:]
+	}
+	if s == "" || s == "." {
+		return anchorSpec{}, false
+	}
+
+	left := s
+	commit := ""
+	if at := strings.LastIndexByte(s, '@'); at >= 0 {
+		commit = s[at+1:]
+		left = s[:at]
+		if !isSafeCommitRef(commit) {
+			return anchorSpec{}, false
+		}
+	}
+
+	pathPart, symPart, hasHash := strings.Cut(left, "#")
+	if !hasHash {
+		pathPart = strings.TrimSuffix(pathPart, "/")
+	}
+	if pathPart == "" || strings.ContainsAny(pathPart, ":?*<>|\"'`[](){};,=") {
+		return anchorSpec{}, false
+	}
+	if hasHash && (symPart == "" || strings.ContainsAny(symPart, "# \t\r\n/\\@")) {
+		return anchorSpec{}, false
+	}
+
+	segments := strings.Split(pathPart, "/")
+	for _, seg := range segments {
+		if seg == "" || seg == "." || seg == ".." || strings.EqualFold(seg, ".git") {
+			return anchorSpec{}, false
+		}
+		if strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
+			return anchorSpec{}, false
+		}
+	}
+	cleanPath := path.Clean(pathPart)
+	if cleanPath == "." || cleanPath == ".." || strings.HasPrefix(cleanPath, "../") || strings.HasPrefix(cleanPath, "/") {
+		return anchorSpec{}, false
+	}
+
+	norm := cleanPath
+	if hasHash {
+		norm += "#" + symPart
+	}
+	if commit != "" {
+		norm += "@" + commit
+	}
+	return anchorSpec{
+		raw:     norm,
+		relPath: cleanPath,
+		symbol:  symPart,
+		commit:  commit,
+	}, true
+}
+
+func isDriveQualifiedAnchor(s string) bool {
+	if len(s) < 2 || s[1] != ':' {
+		return false
+	}
+	c := s[0]
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func isSafeCommitRef(commit string) bool {
+	if commit == "" || strings.HasPrefix(commit, "-") || strings.Contains(commit, "..") {
+		return false
+	}
+	if strings.ContainsAny(commit, " \t\r\n/\\~^:?*[]@{}<>\"';") {
+		return false
+	}
+	for _, r := range commit {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func containsSymbolIdentifier(content, symbol string) bool {
+	if symbol == "" {
+		return true
+	}
+	prefix := ""
+	if isWordByte(symbol[0]) {
+		prefix = `\b`
+	}
+	suffix := ""
+	if isWordByte(symbol[len(symbol)-1]) {
+		suffix = `\b`
+	}
+	re, err := regexp.Compile(prefix + regexp.QuoteMeta(symbol) + suffix)
+	if err != nil {
+		return false
+	}
+	return re.MatchString(content)
+}
+
+func isWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func checkStaleCodeAnchors(ctx context.Context, workspaceRoot string, parsed map[string]vault.ParsedFile, now time.Time) []Issue {
+	files := make([]vault.ParsedFile, 0, len(parsed))
+	for _, file := range parsed {
+		files = append(files, file)
+	}
+	findings := StaleCodeAnchors(ctx, workspaceRoot, files, now)
+	issues := make([]Issue, 0, len(findings))
+	for _, f := range findings {
+		issues = append(issues, Issue{
+			Code:       CodeStaleCodeAnchor,
+			Severity:   SeverityWarning,
+			FilePath:   f.FilePath,
+			LineNumber: f.LineNumber,
+			Message:    fmt.Sprintf("code anchor %q is stale (%s)", f.Anchor, f.Reason),
+			Suggestion: "inspect the referenced workspace file and update or re-verify the entry",
+		})
+	}
+	return issues
+}
+
+var (
+	identFlagRe       = regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])(--[a-z0-9][a-z0-9-]*)\b`)
+	identUpperSnakeRe = regexp.MustCompile(`\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b`)
+	identPathSegRe    = regexp.MustCompile(`(?:^|[\s(\[` + "`" + `'"=:])(/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+)`)
+	identPortRe       = regexp.MustCompile(`(?:^|[^:\d])(:[0-9]{2,5})\b`)
+	identSnakeRe      = regexp.MustCompile(`\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b`)
+	identCamelRe      = regexp.MustCompile(`\b(?:[a-z]+[A-Z][A-Za-z0-9]*|[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*)\b`)
+
+	dateStripRe     = regexp.MustCompile(`(?:20\d{2}-\d{2}-\d{2}|20\d{2}年\d{1,2}月\d{1,2}日)`)
+	timeStripRe     = regexp.MustCompile(`\b\d{1,2}:\d{2}(?::\d{2})?\b`)
+	urlStripRe      = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://\S+`)
+	ipv4StripRe     = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}\b`)
+	valPortRe       = regexp.MustCompile(`(?:^|[^:\d]):([0-9]{2,5})\b|\bport\s+([0-9]{2,5})\b|端口\s*(?:为|是|:|：)?\s*([0-9]{2,5})`)
+	valVersionRe    = regexp.MustCompile(`\bv?(\d+\.\d+(?:\.\d+)?(?:-[a-z0-9.]+)?)\b`)
+	valNumberUnitRe = regexp.MustCompile(`\b(\d+(?:\.\d+)?(?:ms|s|m|h|d|kb|mb|gb|kib|mib|gib|%)?)\b`)
+
+	codeSpanStripRe = regexp.MustCompile("`[^`]*`")
+	enNegativeRe    = regexp.MustCompile(`(?i)\b(?:not|never|no|don't|doesn't|didn't|won't|can't|cannot|disable|disabled|forbid|forbidden|prohibit|prohibited|avoid|ban|banned|skip|omit|disallow|disallowed|false|deprecated|removed|dropped)\b`)
+	cnNegativeRe    = regexp.MustCompile(`不要|不能|不得|禁止|严禁|禁用|关闭|停用|不可|切勿|勿|并非|不是|没有|未|取消|移除|废弃|不再|否|不`)
+)
+
+// ContradictionCandidates scans unexpired non-index entries within each topic
+// file for pairs sharing at least one high-IDF technical identifier while
+// showing numeric/port/version/path divergence or CN/EN polarity opposition.
+// Two `kind: event` entries and pairs already flagged as NEAR_DUPLICATE are
+// excluded.
+func ContradictionCandidates(files []vault.ParsedFile, now time.Time) ([]ContradictionPair, int) {
+	type entryFeatures struct {
+		entry    vault.MemoryEntry
+		tokens   map[string]struct{}
+		idents   map[string]struct{}
+		ports    map[string]struct{}
+		versions map[string]struct{}
+		paths    map[string]struct{}
+		numbers  map[string]struct{}
+		negative bool
+	}
+
+	sorted := append([]vault.ParsedFile(nil), files...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].RelPath < sorted[j].RelPath })
+
+	var pairs []ContradictionPair
+	for _, file := range sorted {
+		if !memoryText(file.RelPath) {
+			continue
+		}
+		var entries []entryFeatures
+		for _, entry := range file.Entries {
+			if entry.UntilDate != "" && vault.EntryExpired(entry.UntilDate, now) {
+				continue
+			}
+			if vault.IsEntryPoint(file.RelPath) && strings.EqualFold(entry.Heading, "Index") {
+				continue
+			}
+			if entry.FactText == vault.ExpiredFactPlaceholder || strings.TrimSpace(entry.FactText) == "" {
+				continue
+			}
+			ports, versions, paths, numbers := extractComparableValues(entry.FactText)
+			entries = append(entries, entryFeatures{
+				entry:    entry,
+				tokens:   vault.TokenSet(entry.FactText),
+				idents:   extractTechnicalIdentifiers(entry.FactText),
+				ports:    ports,
+				versions: versions,
+				paths:    paths,
+				numbers:  numbers,
+				negative: hasNegativePolarity(entry.FactText),
+			})
+		}
+		for i := 0; i < len(entries); i++ {
+			a := entries[i]
+			if len(a.idents) == 0 {
+				continue
+			}
+			for j := i + 1; j < len(entries); j++ {
+				b := entries[j]
+				if len(b.idents) == 0 {
+					continue
+				}
+				if a.entry.IsEvent() && b.entry.IsEvent() {
+					continue
+				}
+				if len(a.tokens) >= NearDuplicateMinTokens && len(b.tokens) >= NearDuplicateMinTokens &&
+					vault.JaccardSimilarity(a.tokens, b.tokens) >= NearDuplicateThreshold {
+					continue
+				}
+				shared := sharedIdentifiers(a.idents, b.idents)
+				if len(shared) == 0 {
+					continue
+				}
+				reason := contradictionReason(
+					a.ports, b.ports,
+					a.versions, b.versions,
+					a.paths, b.paths,
+					a.numbers, b.numbers,
+					a.negative, b.negative,
+				)
+				if reason == "" {
+					continue
+				}
+				left, right := a.entry, b.entry
+				if left.LineNumber > right.LineNumber {
+					left, right = right, left
+				}
+				pairs = append(pairs, ContradictionPair{
+					Left:        left,
+					Right:       right,
+					Identifiers: shared,
+					Reason:      reason,
+				})
+			}
+		}
+	}
+
+	sort.Slice(pairs, func(i, j int) bool {
+		x, y := pairs[i], pairs[j]
+		if x.Left.FilePath != y.Left.FilePath {
+			return x.Left.FilePath < y.Left.FilePath
+		}
+		if x.Left.LineNumber != y.Left.LineNumber {
+			return x.Left.LineNumber < y.Left.LineNumber
+		}
+		if x.Right.FilePath != y.Right.FilePath {
+			return x.Right.FilePath < y.Right.FilePath
+		}
+		return x.Right.LineNumber < y.Right.LineNumber
+	})
+	total := len(pairs)
+	if total > MaxContradictionPairs {
+		pairs = pairs[:MaxContradictionPairs]
+	}
+	return pairs, total
+}
+
+func extractTechnicalIdentifiers(text string) map[string]struct{} {
+	out := make(map[string]struct{})
+	cleaned := urlStripRe.ReplaceAllString(text, " ")
+	for _, m := range identFlagRe.FindAllStringSubmatch(cleaned, -1) {
+		out[m[1]] = struct{}{}
+	}
+	for _, m := range identUpperSnakeRe.FindAllString(cleaned, -1) {
+		out[m] = struct{}{}
+	}
+	for _, m := range identPathSegRe.FindAllStringSubmatch(cleaned, -1) {
+		out[m[1]] = struct{}{}
+	}
+	noTime := timeStripRe.ReplaceAllString(cleaned, " ")
+	for _, m := range identPortRe.FindAllStringSubmatch(noTime, -1) {
+		out[m[1]] = struct{}{}
+	}
+	for _, m := range identSnakeRe.FindAllString(cleaned, -1) {
+		out[m] = struct{}{}
+	}
+	for _, m := range identCamelRe.FindAllString(cleaned, -1) {
+		out[m] = struct{}{}
+	}
+	return out
+}
+
+func extractComparableValues(text string) (ports, versions, paths, numbers map[string]struct{}) {
+	ports = make(map[string]struct{})
+	versions = make(map[string]struct{})
+	paths = make(map[string]struct{})
+	numbers = make(map[string]struct{})
+
+	stripped := urlStripRe.ReplaceAllString(text, " ")
+	stripped = dateStripRe.ReplaceAllString(stripped, " ")
+	stripped = timeStripRe.ReplaceAllString(stripped, " ")
+
+	for _, m := range identPathSegRe.FindAllStringSubmatch(stripped, -1) {
+		paths[m[1]] = struct{}{}
+	}
+	for _, m := range valPortRe.FindAllStringSubmatch(stripped, -1) {
+		for _, g := range m[1:] {
+			if g != "" {
+				ports[g] = struct{}{}
+			}
+		}
+	}
+	noIP := ipv4StripRe.ReplaceAllString(stripped, " ")
+	for _, m := range valVersionRe.FindAllStringSubmatch(noIP, -1) {
+		versions[strings.ToLower(m[1])] = struct{}{}
+	}
+	noVersions := valVersionRe.ReplaceAllString(noIP, " ")
+	for _, m := range valNumberUnitRe.FindAllStringSubmatch(strings.ToLower(noVersions), -1) {
+		val := m[1]
+		if _, isPort := ports[val]; isPort {
+			continue
+		}
+		numbers[val] = struct{}{}
+	}
+	return ports, versions, paths, numbers
+}
+
+func hasNegativePolarity(text string) bool {
+	s := codeSpanStripRe.ReplaceAllString(text, " ")
+	s = urlStripRe.ReplaceAllString(s, " ")
+	s = identFlagRe.ReplaceAllString(s, " ")
+	s = identUpperSnakeRe.ReplaceAllString(s, " ")
+	s = identPathSegRe.ReplaceAllString(s, " ")
+	s = identSnakeRe.ReplaceAllString(s, " ")
+	s = identCamelRe.ReplaceAllString(s, " ")
+	if enNegativeRe.MatchString(s) || cnNegativeRe.MatchString(s) {
+		return true
+	}
+	// Check standalone English "off" when paired with common toggle verbs or delimiters.
+	for _, word := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		if word == "off" {
+			return true
+		}
+	}
+	return false
+}
+
+func sharedIdentifiers(a, b map[string]struct{}) []string {
+	var shared []string
+	for k := range a {
+		if _, ok := b[k]; ok {
+			shared = append(shared, k)
+		}
+	}
+	sort.Strings(shared)
+	return shared
+}
+
+func setsDiverge(a, b map[string]struct{}) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	return !isSubset(a, b) && !isSubset(b, a)
+}
+
+func isSubset(sub, super map[string]struct{}) bool {
+	for k := range sub {
+		if _, ok := super[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func contradictionReason(
+	portsA, portsB map[string]struct{},
+	versionsA, versionsB map[string]struct{},
+	pathsA, pathsB map[string]struct{},
+	numbersA, numbersB map[string]struct{},
+	negA, negB bool,
+) string {
+	switch {
+	case setsDiverge(portsA, portsB):
+		return "port divergence"
+	case setsDiverge(versionsA, versionsB):
+		return "version divergence"
+	case setsDiverge(pathsA, pathsB):
+		return "path divergence"
+	case setsDiverge(numbersA, numbersB):
+		return "numeric value divergence"
+	case negA != negB:
+		return "polarity opposition"
+	default:
+		return ""
+	}
+}
+
+func checkContradictions(parsed map[string]vault.ParsedFile, now time.Time) []Issue {
+	files := make([]vault.ParsedFile, 0, len(parsed))
+	for _, file := range parsed {
+		files = append(files, file)
+	}
+	pairs, total := ContradictionCandidates(files, now)
+	issues := make([]Issue, 0, len(pairs)+1)
+	for _, pair := range pairs {
+		issues = append(issues, Issue{
+			Code:       CodeContradictionCandidate,
+			Severity:   SeverityWarning,
+			FilePath:   pair.Left.FilePath,
+			LineNumber: pair.Left.LineNumber,
+			Message: fmt.Sprintf("possible contradiction with %s:%d on %s (%s)",
+				pair.Right.FilePath, pair.Right.LineNumber, strings.Join(pair.Identifiers, ", "), pair.Reason),
+			Suggestion: "compare both entries and update or remove the outdated one",
+		})
+	}
+	if total > len(pairs) {
+		issues = append(issues, Issue{
+			Code:       CodeContradictionCandidate,
+			Severity:   SeverityWarning,
+			Message:    fmt.Sprintf("%d more contradiction candidates are not listed (limit %d)", total-len(pairs), MaxContradictionPairs),
+			Suggestion: "resolve the listed contradiction candidates first, then run doctor again",
+		})
+	}
+	return issues
+}

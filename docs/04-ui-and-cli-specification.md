@@ -21,24 +21,23 @@ memctl <subcommand> [flags] [-- command...]
 | 命令 | 参数 | 行为 |
 | --- | --- | --- |
 | `init [remote-url]` | `--confirm-private` | 按初始化分支创建、克隆或复用；无 URL 默认仅本地；提供 URL 时要求显式私有性与所有权确认 |
-| `start` | `--agent NAME --sid ID --stdin --json --agy` | 尝试同步并输出精简内嵌指引（`≤ 30` 行 / `1,500 B`）、受 `200` 行 / `25 KiB` 预算与无关索引折叠（`> 20` 条）约束的 `MEMORY.md`、按归一化项目根 `cwdBase` 预加载的 `CURRENT PROJECT MEMORY (<cwdBase>)` 仪表盘与状态（锁忙时无锁回退读取 `refs/heads/<branch>` 提交树快照并执行到期隐藏投影）；不捕获外部编辑；`--agy` 输出 Antigravity 的 `injectSteps` envelope |
+| `start` | `--agent NAME --sid ID --stdin --json --agy` | 尝试同步并按 **`Static-First, Volatile-Last`** 顺序输出精简内嵌指引（`≤ 30` 行 / `1,500 B`）、可选 `$STATE/INSTRUCTIONS.md`、受 `200` 行 / `25 KiB` 预算与无关索引折叠（`> 20` 条）约束的 `MEMORY.md`、按归一化项目根 `cwdBase` 预加载的 `CURRENT PROJECT MEMORY (<cwdBase>)` 仪表盘（跳过 `kind: event` 与过期条目，按 `EffectiveRecencyDate = max(added, verified)` 倒序），以及末尾动态状态、`source tag` 与单行 Dreaming 就绪/漂移提示（锁忙时无锁回退读取 `refs/heads/<branch>` 提交树快照并执行到期隐藏投影）；不捕获外部编辑；`--agy` 输出 Antigravity 的 `injectSteps` envelope |
 | `context` | 同 start，另有 `--once` | 按会话缓存同步成功与注入状态；默认每轮注入，`--once` 只控制正文重复输出 |
 | `pull` | `--agent NAME --sid ID --stdin --once` | 与 start 使用同一同步流程，保持 stdout 为空；保留名字但实际可补推本地提交 |
-| `sync` / `end` | `--agent NAME --sid ID --stdin --transcript PATH` | 自动路径尽力触发后台同步，并顺带将当前会话日志确定性蒸馏与脱敏写入本地缓存（`AGENT_MEMORY_CORPUS=0` 时跳过，见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md)），stdout 为空；`sync --agy` 输出 `{}` 供 Antigravity Hook 使用 |
+| `sync` / `end` | `--agent NAME --sid ID --stdin --transcript PATH` | 自动路径尽力触发后台同步，并顺带将当前会话日志确定性蒸馏与脱敏写入本地缓存（`AGENT_MEMORY_CORPUS=0` 时跳过，见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md)），stdout 为空；`sync --agy` 输出 `{}` 供 Antigravity Hook 使用；`sync --corpus-only` 仅蒸馏本地会话缓存而不执行 Git 或远端同步（供 `PreCompact` 使用，不能与 `--wait` 或 `--capture` 联用） |
 | `sync` | 另有 `--wait --capture` | `--wait` 等待同步结果；`--capture` 显式接收串行外部编辑；可组合，两者都不适用于低延迟 Hook |
 | `tag` | `--agent NAME --sid ID` | 输出 `agent://<device>/<agent>/<sid>`；身份不能唯一确定时失败 |
 | `wrap` | `--agent NAME -- <cmd...>` | 运行前同步，向子进程传入会话环境，结束后尽力同步，透传退出码和信号语义 |
-| `read <path>` | `--json` | 默认输出完整原文；JSON 输出 `{filePath, fileRevision, rawContent}`（含可选 `hiddenExpired` 与一跳图谱关联邻居 `relatedFiles`），供受管编辑与顺藤摸瓜导航；当仓库排他锁被后台同步占用且无未决冲突或未完成事务时，无锁回退读取 `refs/heads/<branch>` 提交树快照并执行到期隐藏投影与 `relatedFiles` 计算 |
-| `entries` | `--q TEXT --file PATH --project NAME --include-transcripts --agent NAME --device NAME --from DATE --to DATE --limit N --offset N --json` | 只读检索已解析条目：`--q` 非空时使用纯 Go 中英文混合内存分词器跨 `FilePath`（`2.0`）、`Heading`（`1.8`）、`FactText`（`1.5`）与 `DetailLines`（`1.0`）执行多字段权重 BM25 加短语与 `addedDate` 新鲜度排序（AND 全词项命中优先，不足补充 `>= 50%` OR 覆盖），`--q` 为空时保持默认路径与行号顺序；`--project` 按项目名过滤（匹配 `notes/<name>.md`、`notes/<name>-*.md`、`MEMORY.md` `## Index` 的 `[project: <name>]` 关联文件或条目级 `[project: <name>]`）；`--include-transcripts` 在 `--q` 非空时扫描本地 `cache/corpus/` 最近 14 天内的 `SessionDigest` 返回最多 10 条脱敏会话摘要片段；锁忙时无锁回退读取 `refs/heads/<branch>` 提交树快照并过滤到期条目；JSON 输出 `{revision, items, total, relatedFiles?, transcriptHits?}`，纯文本输出逐行 `path:line\tfact`（存在会话轨迹命中时追加 `--- <N> transcript hit(s)` 与 `transcript:<agent>/<sessionId>#<turnIndex>\t[<cwdBase>]\t<snippet>`）；与 `GET /api/v1/entries` 和 MCP `memory_entries` 共用同一实现 |
-| `add <path>` | `--fact TEXT [--heading TEXT] [--until YYYY-MM-DD] [--kind state\|event\|procedural] [--status verified\|hypothesis] [--index-summary TEXT] [--agent NAME] [--sid ID] [--json]` | 在仓库排他锁内向 `<path>` 匹配的 `heading` 小节末尾追加单行记忆（小节不存在则在文件末尾新建），由服务端拼装 `[source: ...; added: YYYY-MM-DD]`（含可选 `; until: YYYY-MM-DD`、`; kind: <kind>`、`; status: <status>`；非法枚举值返回 `INVALID_ARGUMENT`）；当 `<path>` 非 `MEMORY.md` 且根索引尚未包含指向该文件的 `[[...]]` 链接时，同事务在 `MEMORY.md` 的 `## Index` 末尾幂等追加 `- [[<linkTarget>]] — <indexSummary>`；无需预先传入 `fileRevision`；默认输出 `transaction:`/`commit:`/`revision:`/`sync:`/`file:`/`line:`/`indexUpdated:` 七行，`--json` 输出 `{transaction, commit, revision, sync, indexUpdated, entry}` |
+| `read <path>` | `--json` | 默认输出完整原文；JSON 输出 `{filePath, fileRevision, rawContent}`（含可选 `hiddenExpired` 与一跳图谱关联邻居 `relatedFiles`），供受管编辑与顺藤摸瓜导航；当仓库排他锁被后台同步占用且无未决冲突或未完成事务时，无锁回退读取 `refs/heads/<branch>` 提交树快照并执行到期隐藏投影与 `relatedFiles` 计算；默认记录本地脱敏读取遥测（`AGENT_MEMORY_TELEMETRY=0` 可关闭） |
+| `entries` | `--q TEXT --file PATH --project NAME --include-transcripts --agent NAME --device NAME --from DATE --to DATE --limit N --offset N --json` | 只读检索已解析条目：`--q` 非空时使用纯 Go 中英文混合内存分词器跨 `FilePath`（`2.0`）、`Heading`（`1.8`）、`FactText`（`1.5`）与 `DetailLines`（`1.0`）执行多字段权重 BM25 加短语与有效近度日期（`EffectiveRecencyDate = max(added, verified)`）新鲜度排序（AND 全词项命中优先，不足补充 `>= 50%` OR 覆盖），`--q` 为空时保持默认路径与行号顺序；`--project` 按项目名过滤（匹配 `notes/<name>.md`、`notes/<name>-*.md`、`MEMORY.md` `## Index` 的 `[project: <name>]` 关联文件或条目级 `[project: <name>]`）；`--include-transcripts` 在 `--q` 非空时扫描本地 `cache/corpus/` 最近 14 天内的 `SessionDigest` 返回最多 10 条脱敏会话摘要片段；锁忙时无锁回退读取 `refs/heads/<branch>` 提交树快照并过滤到期条目；默认记录本地脱敏检索遥测；JSON 输出 `{revision, items, total, relatedFiles?, transcriptHits?}`，纯文本输出逐行 `path:line\tfact`（存在会话轨迹命中时追加 `--- <N> transcript hit(s)` 与 `transcript:<agent>/<sessionId>#<turnIndex>\t[<cwdBase>]\t<snippet>`）；与 `GET /api/v1/entries` 和 MCP `memory_entries` 共用同一实现 |
+| `add <path>` | `--fact TEXT [--heading TEXT] [--until YYYY-MM-DD] [--kind state\|event\|procedural] [--status verified\|hypothesis] [--anchors LIST] [--index-summary TEXT] [--agent NAME] [--sid ID] [--json]` | 在仓库排他锁内向 `<path>` 匹配的 `heading` 小节末尾追加单行记忆（小节不存在则在文件末尾新建），执行写时相对时间词守卫（`CheckRelativeTime`），由服务端拼装 `[source: ...; added: YYYY-MM-DD]`（含可选 `; until: YYYY-MM-DD`、`; kind: <kind>`、`; status: <status>`、`; anchors: ...`；非法枚举值返回 `INVALID_ARGUMENT`）；当 `<path>` 非 `MEMORY.md` 且根索引尚未包含指向该文件的 `[[...]]` 链接时，同事务在 `MEMORY.md` 的 `## Index` 末尾幂等追加 `- [[<linkTarget>]] — <indexSummary>`；无需预先传入 `fileRevision`；默认输出 `transaction:`/`commit:`/`revision:`/`sync:`/`file:`/`line:`/`indexUpdated:` 七行，`--json` 输出 `{transaction, commit, revision, sync, indexUpdated, entry}` |
 | `write <path>` | `--base REV --stdin [--force-delete-event] --agent NAME --sid ID` | stdin 为文件原文，不是 Hook JSON；基线为修订或 `absent`，原子受管写入并本地提交；含到期隐藏占位符时原样恢复隐藏顶层行及其 `detailLines`；默认拒绝删除或篡改 `kind: event` 条目的归一化事实正文与 `added` 日期（返回 `EVENT_PROTECTED`，同事务跨文件原样迁移放行），显式传入 `--force-delete-event` 时允许强制删除 |
 | `resolve` | `--json`、`--apply FILE --conflict ID` 或 `--abort --conflict ID` | 默认查看快照；应用 JSON 文件中的 `baseRevision/resolvedFiles`，或中止当前解决过程 |
 | `recover` | `--status` 或 `--rollback` | 查看或恢复本工具未完成事务；不接管外部 Git 操作 |
 | `ui` | `--port 18420 --no-open --readonly` | 启动本地 UI；`--readonly` 在服务端禁止全部 POST/PUT/PATCH/DELETE，包括 sync、Dreaming 与安装 |
-| `doctor` | `--json --fix` | 默认只读诊断（含非阻塞 `warning` 级的 `UNCONFIRMED_HYPOTHESIS`、`TOPIC_BLOAT` 与 `NEAR_DUPLICATE`，仅含 `warning`/`info` 时退出码保持 `0`）；`--fix` 在当前基线上执行支持的确定性修复，不自动消除矛盾事实 |
-| `dream` | `--runner deepseek\|minimax\|openai\|anthropic` | 远端整理路径（维护冻结，保留现有兼容；日常整理优先使用本地 `--prepare`/`--propose`）：选择模型提供商即确认将受管记忆文本在 GitHub Actions 中发送给该提供商端点；推送 `dream/req` 触发远端整理并拉取校验结果树，保存提案，输出 proposalId、patchHash、Diff 和警告；不写主库 |
-| `dream` | `--prepare [--project KEY] [--max-bytes N] [--agent NAME] [--sid ID] [--json]`、`--propose --stdin` 或 `--list [--limit N]` | 本地当前 Agent 交互式整理入口（首选路径，见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md)）：`--prepare` 先刷新带稳定 `--agent`/`--sid` 的当前会话摘要并触发本机存量多会话补扫，按当前项目（或 `--project` 指定的 `cwdBase`/`cwdKey`）优先输出当前基线、静态诊断（含 `UNCONFIRMED_HYPOTHESIS`、`TOPIC_BLOAT`、`NEAR_DUPLICATE`）、最多 12 个未消费 `SessionDigest[]`（默认累计 96 KiB，含失败或关键验证命令输出摘要 `toolOutcomes`）、最多 20 条关联已有条目 `relatedExistingEntries`（未到期 `status: hypothesis` 条目优先置顶召回）及任务列表 `rules.tasks`（含待确认假设时追加第 4 项复核指引），并把该批会话写成 `cache/dream/prepare-<bundleId>.json`（及兼容 `prepare.json`）快照；`--propose --stdin` 按该快照校验 Agent 提交的结构化 `operations[]`（`append_entry`、`replace_entry`、`delete_entry`，支持可选 `kind`/`status`，由服务端拼装真实会话 `source`、无损组装目标文件并同事务幂等补齐 `MEMORY.md` 索引）或整文件 `files[]` + `newMemories[]`（两个通道互斥），生成本地 `ready` 提案；`--list` 按创建时间倒序列出已持久化提案（默认 50 条，最多 200）；三者都不写主库，且都不要求已配置远端或工作流文件；`--propose` 在生成提案前校验目标父目录是否在基线中（缺失返回 `NOT_FOUND`）、拒绝删改未满 30 天隐藏期的到期条目（`DELETION_DEFERRED`）、拒绝删除或篡改 `kind: event` 条目（`EVENT_PROTECTED`），并拒绝新出现的断链与不可达文件（`UNSUPPORTED`），`MEMORY.md` 超过 100 行只追加警告 |
-| `dream` | `--show ID`、`--apply ID --patch-hash HASH`、`--init-workflow` 或 `--worker` | 查看或确认已有提案（apply 不重新调用模型，成功后将关联 `SessionDigest` 标记为已消费）；`--init-workflow` 在锁内将内嵌的 `.github/workflows/memctl-dream.yml` 写入记忆仓库并提交；`--worker` 为 GitHub Actions 内部执行入口 |
+| `doctor` | `--json --fix [--workspace DIR]` 或 `--telemetry [--days N] [--json]` | 默认只读诊断（含非阻塞 `warning` 级的 `UNCONFIRMED_HYPOTHESIS`、`STALE_HYPOTHESIS`、`CONTRADICTION_CANDIDATE`、`TOPIC_BLOAT` 与 `NEAR_DUPLICATE`，传入 `--workspace DIR` 时检查 `STALE_CODE_ANCHOR`；仅含 `warning`/`info` 时退出码保持 `0`）；`--fix` 在当前基线上执行支持的确定性修复，不自动消除矛盾事实；`--telemetry`（可配 `--days N`，默认 7，不可与 `--fix` 或 `--workspace` 联用）只读汇总 `AGENT_MEMORY_STATE` 下的本地脱敏检索与读取遥测 |
+| `dream` | `--prepare [--project KEY] [--max-bytes N] [--include-all-files] [--agent NAME --sid ID] [--json]`、`--propose --stdin` 或 `--list [--limit N]` | 本地单轨 Dreaming 入口（见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md)）：`--prepare` 先刷新带稳定 `--agent`/`--sid` 的当前会话摘要并触发本机存量多会话补扫，按当前项目（或 `--project` 指定的 `cwdBase`/`cwdKey`）优先输出当前基线、静态诊断（含 `UNCONFIRMED_HYPOTHESIS`、`STALE_HYPOTHESIS`、`STALE_CODE_ANCHOR`、`CONTRADICTION_CANDIDATE`、`TOPIC_BLOAT`、`NEAR_DUPLICATE`）、受管文件（默认仅完整返回 `MEMORY.md` 与当前/会话项目关联主题文件，其余主题文件折叠为 `{path, revision, title, headings, lineCount, omitted}` 摘要，传入 `--include-all-files` 展开全库）、最多 12 个未消费 `SessionDigest[]`（默认累计 96 KiB，含 `toolOutcomes`）、最多 20 条关联已有条目 `relatedExistingEntries`（空会话时仍置顶召回假设与漂移锚点）及 `rules.tasks`，并把该批会话写成 `cache/dream/prepare-<bundleId>.json`（及兼容 `prepare.json`）快照；`--propose --stdin` 按该快照校验结构化 `operations[]`（支持 `targetEntryIds` 跨文件无会话基线归并、`replace_entry` 可选 `sessionIndices`、`detailLines`、`anchors`、`verified: true` 与相对时间守卫）、整文件 `files[]` + `newMemories[]`（互斥）或 `reviewedSessionIndices`（含纯审阅提案），生成本地 `ready` 提案；`--list` 按创建时间倒序列出已持久化提案（默认 50 条，最多 200）；三者都不写主库，也不要求远端或内置模型密钥；`--propose` 校验父目录存在（`NOT_FOUND`）、30 天删除闸门（`DELETION_DEFERRED`）、`kind: event` 守卫（`EVENT_PROTECTED`）与链接/孤立文件规则（`UNSUPPORTED`） |
+| `dream` | `--show ID`、`--apply ID --patch-hash HASH` | 查看或确认已有提案（`--apply` 不重新调用模型；有文件变更时提交主库，纯审阅提案在锁内核验基线后标为 `applied` 并写回关联 `SessionDigest` 消费状态） |
 | `install [agent...]` | `--all --dry-run --status` | 探测、预览或应用版本匹配的接入配置，备份并幂等合并；没有 CLI 的桌面宿主（WorkBuddy）按状态目录探测，状态行显示 `host=app` |
 | `dsh` | `plugin-path` 或 `plugin-dir` | 把内嵌的 `memctl-dsh` 写成状态目录下的绝对 tarball 或目录路径，供 DSH「插件 → 添加插件」安装；只写状态目录，不修改 DSH profile |
 | `pi` | `plugin-dir` | 把内嵌的 `memctl-pi` 写成状态目录下的绝对本地包目录，供 `pi install <目录>` 或 `omp plugin install <目录>` 安装；只写状态目录，不修改 pi/OMP 设置；不提供 tarball 形式 |
@@ -47,7 +46,7 @@ memctl <subcommand> [flags] [-- command...]
 | `help [command]` | `--lang en\|zh --json` | 输出面向 Agent 的概览或单命令帮助；`<command> --help` 等价；`--json` 输出 `schemaVersion` 1 的机器可读目录；不访问记忆库、Git 或 Node.js |
 | `version` | 无 | 不访问记忆库、不初始化图谱 |
 
-同一单元格中的 flags 是可选能力集合，不表示必须全部传入；`add` 的 `<path>` 和 `--fact`、`write` 的 `--base` 和 `--stdin`、`resolve --apply`/`--abort` 的 `--conflict`、应用提案的 ID 和 hash 为必填，`resolve --apply` 的 JSON 必须携带非空 `baseRevision`。`resolve` 的查看、应用、中止互斥；`dream` 的远端生成（`--runner`）、准备（`--prepare`）、提交提案（`--propose`）、列举（`--list`）、查看（`--show`）、应用（`--apply`）、工作流初始化（`--init-workflow`）与内部执行（`--worker`）八种模式互斥；`--project`、`--max-bytes`、`--agent`、`--sid` 只用于 `--prepare` 或 `--propose`，其中 `--project`、`--agent`、`--sid` 只在 `--prepare` 生效（与 `--propose` 同用时被忽略），`--limit` 只用于 `--list`；`install --status` 不写文件。
+同一单元格中的 flags 是可选能力集合，不表示必须全部传入；`add` 的 `<path>` 和 `--fact`、`write` 的 `--base` 和 `--stdin`、`resolve --apply`/`--abort` 的 `--conflict`、应用提案的 ID 和 hash 为必填，`resolve --apply` 的 JSON 必须携带非空 `baseRevision`。`resolve` 的查看、应用、中止互斥；`dream` 的准备（`--prepare`）、提交提案（`--propose`）、列举（`--list`）、查看（`--show`）与应用（`--apply`）五种本地模式互斥；`--project` 与 `--include-all-files` 仅用于 `--prepare`，`--max-bytes`、`--agent`、`--sid` 仅用于 `--prepare` 或 `--propose`（在 `--propose` 下不参与构建请求），`--limit` 仅用于 `--list`；`install --status` 不写文件。
 
 `install` 至少需要一个 `agent` 参数或 `--all`，两者都缺省时返回用法错误。`--status` 只探测并输出适配状态，末尾附带 MCP 工具探测与各宿主注册命令，`--dry-run` 输出安装计划，两者都不写文件也不执行中断恢复。`--all` 跳过未探测到宿主可执行文件的 adapter；显式指定的 agent 在宿主未探测到但目标配置已存在时仍生成计划，以便用户在看到警告后自主决定。`install` 不访问记忆仓库、不要求 Git，也不需要 Node.js。
 
@@ -137,7 +136,8 @@ OMP 复用同一份 `memctl-pi`：`omp plugin install <memctl pi plugin-dir 输�
 | `AGENT_MEMORY_DIR` | `~/memory`；规范化为绝对路径后绑定仓库 |
 | `AGENT_MEMORY_STATE` | `~/.agent-memory`；仅覆盖运行状态根，不改变仓库锁位置 |
 | `AGENT_MEMORY_BACKGROUND` | 默认开启；设为 `0`、`false`、`off` 或 `no` 时受管写入与自动 Hook 不派生后台同步 |
-| `AGENT_MEMORY_CORPUS` | 默认开启；设为 `0`、`false`、`off` 或 `no` 时 `sync`/`end` 不采集本地会话日志摘要，`dream --prepare` 既不补扫也不读取会话摘要缓存；不影响远端整理路径 |
+| `AGENT_MEMORY_CORPUS` | 默认开启；设为 `0`、`false`、`off` 或 `no` 时 `sync`/`end` 不采集本地会话日志摘要，`dream --prepare` 既不补扫也不读取会话摘要缓存 |
+| `AGENT_MEMORY_TELEMETRY` | 默认开启；设为 `0`、`false`、`off` 或 `no` 时关闭 `$STATE/repos/<repoId>/telemetry/` 下的本地脱敏检索与读取遥测 |
 | `AGENT_MEMORY_AGENT` | `unknown`；`--agent` 优先 |
 | `AGENT_MEMORY_DEVICE` | OS 主机名；探测失败使用 `unknown` 并提示 |
 | `AGENT_MEMORY_SID` | 无默认值；由宿主或 wrap 传递 |
@@ -210,15 +210,15 @@ CLI 不预加载 Web 路由、全库 AST 或 watcher。原方案的「冷启动 
 
 | 宿主 | 回合同步 | 会话结束触发 `end` | 备注 |
 | --- | --- | --- | --- |
-| Claude Code | `Stop`；`StopFailure` 与 `PreCompact` 为待补事件 | `SessionEnd`：`clear`、`resume`、`logout`、`prompt_input_exit`、`other` | 默认 1.5 秒；宿主不等待输出；`Stop` 不覆盖用户中断 |
-| Codex | `Stop`；`PreCompact` | `SessionEnd`：归档或删除仍打开的会话、正常关闭、无客户端连接且空闲 30 分钟 | 默认 1 秒、上限 3 秒；`reason` 目前只有 `other`；切换走不结束 |
+| Claude Code | `Stop`；`PreCompact`（`sync --corpus-only`）；`StopFailure` 为待补事件 | `SessionEnd`：`clear`、`resume`、`logout`、`prompt_input_exit`、`other` | 默认 1.5 秒；宿主不等待输出；`Stop` 不覆盖用户中断；`PreCompact`（timeout 15s）只写本地语料缓存 |
+| Codex | `Stop`；`PreCompact`（`sync --corpus-only`） | `SessionEnd`：归档或删除仍打开的会话、正常关闭、无客户端连接且空闲 30 分钟 | 默认 1 秒、上限 3 秒；`reason` 目前只有 `other`；切换走不结束；`PreCompact`（timeout 15s）只写本地语料缓存 |
 | Grok | `Stop`/`StopFailure`；`PreCompact` 为待补事件 | `SessionEnd` | 默认超时 5 秒 |
 | Antigravity | `PostInvocation`；`Stop` | 待真实宿主确认 `Stop` 的语义；当前模板不写 `SessionEnd` | 未确认前不新增映射 |
 | Command Code | `Stop` | 无 `SessionEnd` | 只保证回合级同步，不宣称收尾已验证 |
-| CodeBuddy | `Stop` | `SessionEnd`：`clear`、`logout`、`prompt_input_exit`、`other` | 事件与输入结构与 Claude Code 同构；`-p`（print）模式实测只触发 `SessionStart`、`UserPromptSubmit` 与 `Stop`，不触发 `SessionEnd` |
-| WorkBuddy | `Stop` | `SessionEnd`（与 CodeBuddy 同一引擎；桌面应用内未实测） | 无 CLI，按 `$HOME/.workbuddy` 目录探测；agent 以 `CODEBUDDY_CONFIG_DIR=$HOME/.workbuddy` 启动，读同一份 `hooks` 事件表 |
+| CodeBuddy | `Stop`；`PreCompact`（`sync --corpus-only`） | `SessionEnd`：`clear`、`logout`、`prompt_input_exit`、`other` | 事件与输入结构与 Claude Code 同构；`-p`（print）模式实测只触发 `SessionStart`、`UserPromptSubmit` 与 `Stop`，不触发 `SessionEnd` |
+| WorkBuddy | `Stop`；`PreCompact`（`sync --corpus-only`） | `SessionEnd`（与 CodeBuddy 同一引擎；桌面应用内未实测） | 无 CLI，按 `$HOME/.workbuddy` 目录探测；agent 以 `CODEBUDDY_CONFIG_DIR=$HOME/.workbuddy` 启动，读同一份 `hooks` 事件表 |
 | OpenCode | `session.idle`（兼容）；`session.compacted` | `session.deleted` | `session.status` 迁移与 `session.idle` 弃用待后续处理；删除会话才结束 |
-| pi | `session.idle`（旧 `pi-yaml-hooks`）；原生插件用 `agent_settled`，旧版回退 `agent_end` | `session.deleted`（旧）；原生插件用 `session_shutdown`，`reload` 不收尾 | 原生插件见 [pi 专用插件](./08-pi-plugin.md#63-生命周期映射) |
+| pi | `session.idle`（旧 `pi-yaml-hooks`）；原生插件用 `agent_settled`（旧版回退 `agent_end`）与 `session_before_compact`（`sync --corpus-only`） | `session.deleted`（旧）；原生插件用 `session_shutdown`，`reload` 不收尾 | 原生插件见 [pi 专用插件](./08-pi-plugin.md#63-生命周期映射) |
 | OMP | 同一份 `memctl-pi` 用 `agent_settled`；`agent_end` 为回退 | 同一份插件用 `session_shutdown`，`reload` 不收尾 | 打印模式实测 `end`；交互式每轮同步与 `/quit` 待复验，见 [17](./17-omp-integration.md#6-实现状态与验证记录t134) |
 | DSH | `turn/end` | `agent/disposed`；插件卸载时对仍 live 的会话再触发一次兜底 `end` | 没有单会话关闭入口；归档不销毁运行时；退出应用依赖宿主释放 agent |
 
@@ -242,7 +242,7 @@ CLI 不预加载 Web 路由、全库 AST 或 watcher。原方案的「冷启动 
 | 冲突解决 | 三方上下文、文本合并、删除选择、阶段进度与中止 | 「继续解决」可能进入下一提交；unsupported 类型提供人工入口，不称一键无损 |
 | 审计回滚 | Git 历史按本地日期分组的时间轴、Diff（逐文件分块，长行换行不横向裁切，显示增删行数）、来源标签、可疑内容提示；游标分页（每页 20 条，上一页/下一页与已访问页码），确认后 revert | 提交说明未记录来源时显示「未记录来源」；下一页只在服务端返回游标时可用；回滚失败展示恢复状态 |
 | 诊断 | 只读诊断按错误、告警、信息分组，展示问题位置与建议；对确定性修复执行 `doctor:fix` | 基线过期要求刷新后重试；无确定性修复规则时提示人工处理 |
-| 整理 | 已保存提案列表（`GET /api/v1/dream`，按创建时间倒序，标出后端与状态；`local-agent` 提案另显示扫描会话数与新提炼条目数）、模型提供商选择（`deepseek`/`minimax`/`openai`/`anthropic`）、远端提案生成、固定 Diff 确认（与审计回滚共用同一 Diff 渲染与换行约定，按 `changes[].path` 逐文件分块并显示文件级增删行数）、状态查询 | 未配置确认远端或缺少 `.github/workflows/memctl-dream.yml` 时禁用远端生成并提示 `dream --init-workflow`，但不禁用本地提案的列举、审阅与应用；本地 Agent 生成的提案可直接审阅与应用；过期提案禁止应用；缺少 `patch` 的提案不给 Diff 区块，读取失败说明原因而非显示空白 |
+| 整理 | 本地提案队列（`GET /api/v1/dream`，按创建时间倒序，标出后端与状态；`local-agent` 提案另显示扫描会话数与新提炼条目数；历史远端提供商标识仅作只读展示兼容）、固定 Diff 确认（与审计回滚共用同一 Diff 渲染与换行约定，按 `changes[].path` 逐文件分块并显示文件级增删行数）、状态查询与人工确认应用（`POST /api/v1/dream:apply`） | 仅作本地提案审阅与确认工作台；过期提案禁止应用；缺少 `patch` 的提案（含纯审阅提案）不给 Diff 区块，读取失败说明原因而非显示空白 |
 | 客户端接入 | `memctl mcp` 通道状态（可执行文件、版本、工具、不可用原因）与每个宿主的注册命令或手工步骤；adapter 探测、预览、安装；注册命令与安装补丁预览以代码块展示，浅色主题用浅底深字、深色主题用深底浅字 | MCP 不可用时说明二进制未响应 `mcp` 并保留注册动作供核对；配置成功与宿主验证分开；安装基线过期后重新探测预览 |
 
 图谱和条目编辑最终调用相同事务；「拆分」在同一事务内创建目标文件、从源文件移除该条目并保留其来源元数据，整体失败不能留下半套索引。拆分不自动修改入口文件：新文件在被条目链接指向之前按孤立文件显示。初版整理仅支持整份提案确认，符合流程文档中的应用边界。审计回滚与整理的 Diff 使用同一渲染与换行约定：按文件分块、新增行与删除行着色、长行换行而不横向裁切，行号保留在最左，超长不可断词按字符断行；两者只在文件头来源上不同，审计用 Diff2Html 的文件头，整理用自绘的动作徽标与文件级增删行数。概览的指标卡片可键盘聚焦，按回车或空格触发跳转。
@@ -251,7 +251,7 @@ CLI 不预加载 Web 路由、全库 AST 或 watcher。原方案的「冷启动 
 
 来源链接只对明确允许的 `https` 等安全协议提供导航；`agent://` 默认提供复制，不任意唤起外部程序。来源 URI 在列表中截断显示，悬停时给出完整值。代码、Markdown 原始 HTML、Diff、文件名和来源字段按不可信文本渲染。可疑词扫描只显示线索，不把 `curl`、SQL 或 URL 本身当成恶意结论。
 
-整理与客户端接入是两个独立视图：整理只承载 Dreaming 提案，客户端接入承载 MCP 通道与 adapter 安装，审查提案时不必同时处理宿主配置。整理视图的提案列表不依赖远端就绪状态：`local-agent` 提案在没有确认远端、没有 `.github/workflows/memctl-dream.yml` 时同样列出、审阅与应用；列表读取失败只影响列表本身，不改变生成能力的状态。客户端接入的 MCP 面板只调用 `GET /api/v1/mcp`，展示探测到的可执行文件、版本、工具列表和每个宿主的注册动作；注册由宿主自己的命令完成，界面只提供复制，不运行 `mcp add`，也不写宿主配置。
+整理与客户端接入是两个独立视图：整理只承载本地 Dreaming 提案队列、逐文件 Diff 审阅与人工确认应用，客户端接入承载 MCP 通道与 adapter 安装，审查提案时不必同时处理宿主配置。整理视图不依赖远端配置：提案由当前 Agent 会话或无头异步脚本通过 `memctl dream --prepare` / `--propose`（或 MCP 工具）本地生成后列出、审阅与应用；列表读取失败只影响列表本身。客户端接入的 MCP 面板只调用 `GET /api/v1/mcp`，展示探测到的可执行文件、版本、工具列表和每个宿主的注册动作；注册由宿主自己的命令完成，界面只提供复制，不运行 `mcp add`，也不写宿主配置。
 
 客户端接入的 adapter 面板只调用 `GET /api/v1/adapters` 与 `POST /api/v1/adapters/{agent}/install`：先展示探测状态与安装计划，操作者确认后以预览中每个已存在目标文件的 `currentRevision` 作为 `expectedConfigRevisions` 提交安装；`REVISION_MISMATCH` 时保留预览并要求重新探测，未探测到宿主或需要人工补丁时不在界面上声称已支持。存在待恢复的中断安装时，预览标记 `pendingRecovery`，安装请求会先恢复现场再继续。只读模式下安装入口禁用，并依赖服务端 `READ_ONLY` 拦截。
 
@@ -262,7 +262,7 @@ UI 不自动生成健康分；按错误、警告、信息展示诊断数。只�
 1. 服务仅绑定 `127.0.0.1`，默认端口 18420；占用时明确报错，不复用未知服务或切换公网地址。Host 精确匹配实际监听端口的 `127.0.0.1` 或 `localhost`，不信任代理头。
 2. 每次启动生成 32 字节随机 Session Token，嵌入当前首页 meta。所有 API 方法，包括 GET、PATCH 和 SSE，校验 `X-Memctl-Token`；Token 不放 URL、日志或 localStorage。
 3. 浏览器 API 请求存在 Origin 时要求与当前页面允许源精确一致；拒绝 `null` 或其他来源，不开放跨域 CORS。没有 Origin 的本地 CLI 请求仍需 Token。
-4. 首页和 API 返回 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`，首页设置 `Referrer-Policy: no-referrer` 和禁止被嵌入的 CSP `frame-ancestors 'none'`。脚本、样式与连接限制为所需本地资源，不加载外部 CDN。根路径 `GET /` 返回内嵌首页并在 meta 中注入 Session Token、只读标识与 Dreaming 就绪状态（`memctl-dream-sandbox` 在已配置确认远端、存在 `.github/workflows/memctl-dream.yml` 且其固定的 `MEMCTL_DREAM_VERSION` 与当前二进制一致时取 `available`，否则取 `unavailable`；`memctl-dream-reason` 携带禁用原因，见 [版本绑定规则](./11-github-actions-dreaming.md#25-工作流文件与自部署配置)）；UI 据此在未就绪时禁用提案生成并提示初始化工作流，服务端仍会独立重复校验。`GET /assets/` 返回内嵌脚本与样式且仅服务普通文件、不列出目录；两者属于静态资源，携带与首页一致的只允许本地 `self` 的 CSP，不要求 Token。
+4. 首页和 API 返回 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`，首页设置 `Referrer-Policy: no-referrer` 和禁止被嵌入的 CSP `frame-ancestors 'none'`。脚本、样式与连接限制为所需本地资源，不加载外部 CDN。根路径 `GET /` 返回内嵌首页并在 meta 中注入 Session Token（`memctl-token`）与只读标识（`memctl-readonly`）。`GET /assets/` 返回内嵌脚本与样式且仅服务普通文件、不列出目录；两者属于静态资源，携带与首页一致的只允许本地 `self` 的 CSP，不要求 Token。
 5. 只读模式由路由中间件执行，不仅隐藏按钮。文件路径校验仍使用架构定义的统一访问器，鉴权成功不能绕过路径边界。
 6. API 限制请求体、并发生成任务、头部读取时间和空闲连接；SSE 采用适合长连接的单独写入策略、有限队列和心跳。不能用普通响应总写超时误杀所有 SSE。
 7. Token 防御网页跨站请求，不隔离同一 OS 用户下有权读取首页的本机程序；不把本地 Web 控制台当成多用户认证系统。
@@ -410,4 +410,4 @@ GitHub Actions 的 `build` 工作流（[.github/workflows/build.yml](../.github/
 
 `main` 推送与标签推送使用不同的并发策略：前者 `cancel-in-progress: true`，新提交取消排队中的旧运行；后者为 `false`，已开始的发布不被取消。
 
-运行时核心依赖为 Git，以及所选 Git 传输需要的 SSH 或凭据环境；Dreaming 另需记忆仓库已配置并确认私有 GitHub 远端、仓库内存在 `.github/workflows/memctl-dream.yml` 以及在 GitHub Actions Secrets 中配置所选模型提供商的 API Key；npm 自动发布另需两个包各自的 Trusted Publisher 配置，不需要仓库 Secret。未配置远端或工作流只影响整理生成，不影响 CLI、本地读写、诊断和 UI。发布包含校验和、依赖许可证、工具版本与平台测试结果，不将交叉编译通过当成运行验收。
+运行时核心依赖为 Git，以及所选 Git 传输需要的 SSH 或凭据环境；npm 自动发布另需两个包各自的 Trusted Publisher 配置，不需要仓库 Secret。未配置远端只影响远端同步，不影响 CLI、本地读写、诊断、本地 Dreaming 与 UI。发布包含校验和、依赖许可证、工具版本与平台测试结果，不将交叉编译通过当成运行验收。

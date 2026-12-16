@@ -110,7 +110,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, version strin
 		return runEntries(rest, stdout, stderr)
 
 	case "dream":
-		return runDream(rest, stdin, stdout, stderr, version)
+		return runDream(rest, stdin, stdout, stderr)
 
 	case "install":
 		return runInstall(rest, stdout, stderr)
@@ -125,7 +125,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, version strin
 		return runUpdate(rest, stdout, stderr, version)
 
 	case "ui":
-		return runUI(rest, stdout, stderr, version)
+		return runUI(rest, stdout, stderr)
 
 	case "mcp":
 		return runMCP(rest, stdin, stdout, stderr, version)
@@ -346,7 +346,7 @@ func runWrite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 // runAdd implements `add <path> --fact TEXT [--heading TEXT] [--until YYYY-MM-DD]
 // [--kind state|event|procedural] [--status verified|hypothesis]
-// [--index-summary TEXT] [--agent NAME] [--sid ID] [--json]`.
+// [--anchors LIST] [--index-summary TEXT] [--agent NAME] [--sid ID] [--json]`.
 func runAdd(args []string, stdout, stderr io.Writer) int {
 	var relPath string
 	var fact string
@@ -355,6 +355,8 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 	var until string
 	var kind string
 	var status string
+	var anchorsRaw string
+	anchorsSet := false
 	var indexSummary string
 	var agent string
 	var sid string
@@ -365,7 +367,7 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 		switch {
 		case arg == "--json":
 			jsonMode = true
-		case arg == "--fact" || arg == "--heading" || arg == "--until" || arg == "--kind" || arg == "--status" || arg == "--index-summary" || arg == "--agent" || arg == "--sid":
+		case arg == "--fact" || arg == "--heading" || arg == "--until" || arg == "--kind" || arg == "--status" || arg == "--anchors" || arg == "--index-summary" || arg == "--agent" || arg == "--sid":
 			if index+1 >= len(args) {
 				return usageError(stderr, "add", arg+" requires a value")
 			}
@@ -381,6 +383,8 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 				kind = args[index]
 			case "--status":
 				status = args[index]
+			case "--anchors":
+				anchorsRaw, anchorsSet = args[index], true
 			case "--index-summary":
 				indexSummary = args[index]
 			case "--agent":
@@ -398,6 +402,8 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 			kind = strings.TrimPrefix(arg, "--kind=")
 		case strings.HasPrefix(arg, "--status="):
 			status = strings.TrimPrefix(arg, "--status=")
+		case strings.HasPrefix(arg, "--anchors="):
+			anchorsRaw, anchorsSet = strings.TrimPrefix(arg, "--anchors="), true
 		case strings.HasPrefix(arg, "--index-summary="):
 			indexSummary = strings.TrimPrefix(arg, "--index-summary=")
 		case strings.HasPrefix(arg, "--agent="):
@@ -428,6 +434,12 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 	if cfg.BackgroundSync {
 		service.EnableBackgroundSync()
 	}
+	var anchors []string
+	if anchorsSet {
+		for _, part := range strings.Split(anchorsRaw, ",") {
+			anchors = append(anchors, strings.TrimSpace(part))
+		}
+	}
 	resolvedSID, sidOrigin := hookio.ResolveSIDWithOrigin(sid, os.Getenv, hookio.Input{})
 	result, err := service.AppendEntry(context.Background(), app.AppendEntryRequest{
 		FilePath:      relPath,
@@ -436,6 +448,7 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 		Until:         until,
 		Kind:          kind,
 		Status:        status,
+		Anchors:       anchors,
 		IndexSummary:  indexSummary,
 		Agent:         hookio.ResolveAgent(agent, os.Getenv),
 		SessionID:     resolvedSID,
@@ -476,12 +489,14 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 	return ExitOK
 }
 
-// runSync implements `sync --wait` for foreground remote synchronization and
-// `sync --capture` for explicit serial external edits. The automatic Hook path
-// and background derivation belong to A-5.
+// runSync implements `sync --wait` for foreground remote synchronization,
+// `sync --capture` for explicit serial external edits, and `sync --corpus-only`
+// for local session-corpus snapshotting without touching Git or remotes. The
+// automatic Hook path and background derivation belong to A-5.
 func runSync(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	capture := false
 	wait := false
+	corpusOnly := false
 	useStdin := false
 	agy := false
 	agent := ""
@@ -495,6 +510,8 @@ func runSync(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			capture = true
 		case arg == "--wait":
 			wait = true
+		case arg == "--corpus-only":
+			corpusOnly = true
 		case arg == "--stdin":
 			useStdin = true
 		case arg == "--agy":
@@ -523,6 +540,10 @@ func runSync(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
+	if corpusOnly && (capture || wait) {
+		return usageError(stderr, "sync", "--corpus-only cannot be combined with --wait or --capture")
+	}
+
 	var payload hookio.Input
 	if useStdin {
 		input, err := hookio.ReadInput(stdin)
@@ -537,6 +558,13 @@ func runSync(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// slow or failing synchronization never costs the turn's distillation.
 	if cfg, err := loadConfig(); err == nil {
 		collectCorpusFromHook(cfg, agent, sid, transcript, payload)
+	}
+
+	if corpusOnly {
+		if agy {
+			fmt.Fprint(stdout, "{}")
+		}
+		return ExitOK
 	}
 
 	if !capture && !wait {

@@ -26,9 +26,9 @@ var protectedBaseNames = map[string]bool{
 // rejected too.
 var protectedDirNames = map[string]bool{
 	".git": true,
-	// `.github` holds the Dreaming workflow, which the local side must never
-	// rewrite through a proposal: the Actions job runs with the repository's own
-	// credentials. Only `dream --init-workflow` writes it.
+	// `.github` holds repository workflow files, which Dreaming must never
+	// rewrite through a proposal because Actions jobs run with the
+	// repository's own credentials.
 	".github": true,
 	".ssh":    true,
 	".gnupg":  true,

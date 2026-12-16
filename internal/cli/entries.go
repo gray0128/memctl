@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 
 	"github.com/gray0128/memctl/internal/app"
+	"github.com/gray0128/memctl/internal/hookio"
 )
 
 // runEntries implements `memctl entries`. It exposes the same read-only entry
@@ -107,6 +109,8 @@ func runEntries(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, "entries", err)
 	}
+	query.Channel = "cli"
+	query.SessionID = hookio.ResolveSID("", os.Getenv, hookio.Input{})
 	page, err := app.New(cfg).ListEntries(context.Background(), query)
 	if err != nil {
 		return fail(stderr, "entries", err)

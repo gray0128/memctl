@@ -10,7 +10,7 @@ parent: memctl-goal
 
 ## 1. 系统如何工作
 
-`memctl` 以独立 Git 工作树保存记忆，用短生命周期 CLI 处理 Hook、读取、受管写入和同步；`memctl ui` 才启动 HTTP 服务、文件监听和完整图谱索引。宿主沙箱之外的 Agent 还可通过宿主派生的 `memctl mcp` 调用 `memory_entries`（检索条目）、`memory_read` 与 `memory_write`。UI、CLI 与 MCP 通道调用同一应用服务，不相互依赖进程常驻。
+`memctl` 以独立 Git 工作树保存记忆，用短生命周期 CLI 处理 Hook、读取、受管写入和同步；`memctl ui` 才启动 HTTP 服务、文件监听和完整图谱索引。宿主沙箱之外的 Agent 还可通过宿主派生的 `memctl mcp` 调用 `memory_entries`（检索条目）、`memory_read`、`memory_append`、`memory_write`、`memory_dream_prepare` 与 `memory_dream_propose`。UI、CLI 与 MCP 通道调用同一应用服务，不相互依赖进程常驻。
 
 一次受管写入包含版本校验、文件变更和本地 Git 提交。远端同步独立进行，失败不会撤销已经成功的本地提交。Dreaming 生成可审阅提案，只有显式确认后才进入同一写入事务。
 
@@ -76,7 +76,7 @@ flowchart TB
 
 `repoId` 是规范化绝对根路径的 SHA-256，用于本机状态分区，不是跨设备身份。路径移动后重新建立本机状态，不自动沿用原会话缓存。仓库互斥锁固定在该仓库实际 Git 目录下的 `memctl.lock`，不受 `AGENT_MEMORY_STATE` 覆盖影响；同一仓库选择不同状态目录不能绕过互斥。
 
-可重建的会话、脱敏会话摘要（`corpus/`）、最近一次本地 `prepare` 的会话快照（`dream/prepare.json`）、索引和同步摘要保存在 `$STATE/repos/<repoId>/cache/`；待审阅提案保存在同级 `proposals/`，不作为缓存自动清除。待恢复事务、冲突阶段快照、Git 操作所有权和远端授权记录保存在实际 Git 目录的 `memctl/`，不能因切换状态目录而绕过或丢失。运行目录仅当前用户可读写；Windows 使用等效 ACL。
+可重建的会话、脱敏会话摘要（`corpus/`）、最近一次本地 `prepare` 的会话快照（`dream/prepare-<bundleId>.json` 与兼容 `dream/prepare.json`）、本地脱敏检索与读取遥测日志（`telemetry/`，不进入 Git 记忆仓库）、索引和同步摘要保存在 `$STATE/repos/<repoId>/cache/`（遥测位于同级 `telemetry/`）；待审阅提案保存在同级 `proposals/`，不作为缓存自动清除。待恢复事务、冲突阶段快照、Git 操作所有权和远端授权记录保存在实际 Git 目录的 `memctl/`，不能因切换状态目录而绕过或丢失。运行目录仅当前用户可读写；Windows 使用等效 ACL。
 
 ### 3.2 文件边界
 
@@ -84,7 +84,7 @@ flowchart TB
 
 - 接收根相对路径，内部使用 `/`；拒绝绝对路径、空路径、`.`、`..`、NUL、反斜杠、Windows 盘符、UNC、设备名和替代数据流路径。
 - HTTP 解码只进行一次；不能在检查后再次解码。针对大小写不敏感文件系统、尾随点或空格等别名重新核验实际目标。
-- `.git`、`.github` 及其大小写等价路径、嵌套仓库、submodule 不属于可编辑记忆。Git 内部文件只允许 Git 引擎和恢复存储按固定用途操作；`.github/workflows/memctl-dream.yml` 仅允许 `memctl dream --init-workflow` 在仓库锁内创建或更新，常规扫描、读写、MCP、UI 编辑与 Dreaming 提案均忽略或拒绝 `.github` 路径。
+- `.git`、`.github` 及其大小写等价路径、嵌套仓库、submodule 不属于可编辑记忆。Git 内部文件只允许 Git 引擎和恢复存储按固定用途操作；常规扫描、读写、MCP、UI 编辑与 Dreaming 提案均忽略或拒绝 `.github` 路径。
 - 不沿符号链接或 Windows reparse point 读取、遍历或写入；普通文件写入拒绝多硬链接目标，避免修改别名内容。图谱可以标记不支持资产，不将其内容跟随到库外。
 - 使用根句柄相对访问或等效防跟随实现；仅做字符串前缀比较、`EvalSymlinks` 后再普通打开，不能作为防路径替换的保证。Go/平台实现未通过路径竞争测试时不开放写入功能。
 - 新文件检查已存在的全部父目录；文件移动拒绝覆盖已有目标。大小写重命名需使用事务内中间路径并验证链接更新。
@@ -100,7 +100,7 @@ Git 引擎沿用用户已有签名和 hooks 策略，不默认设置 `commit.gpg
 
 ### 3.4 凭据与信任边界
 
-`memctl` 不存储、不复制、不生成凭据，也不把凭据写入记忆仓库、运行状态、恢复记录、提案、日志或 remote URL。远端同步与 Dreaming 分支触发/拉取均复用用户已有的 Git 与 SSH 凭据来源：SSH agent（`SSH_AUTH_SOCK`）、`~/.ssh` 中的密钥与 `known_hosts`、Git credential helper、系统密钥链，以及用户配置的 `GIT_ASKPASS` 与 `SSH_ASKPASS`。Dreaming 使用的模型 API Key 仅配置在远端仓库的 GitHub Actions Secrets 中，只在 GitHub Actions 临时运行器内注入给 `--worker` 进程，本地 `memctl` 不读取、不存储、不传递任何模型密钥。这些配置、helper 及其脚本属于用户已信任的执行环境；`memctl` 不改写它们，也不把调用 Git 宣称为凭据沙箱。
+`memctl` 不存储、不复制、不生成凭据，也不把凭据写入记忆仓库、运行状态、恢复记录、提案、日志或 remote URL。远端同步复用用户已有的 Git 与 SSH 凭据来源：SSH agent（`SSH_AUTH_SOCK`）、`~/.ssh` 中的密钥与 `known_hosts`、Git credential helper、系统密钥链，以及用户配置的 `GIT_ASKPASS` 与 `SSH_ASKPASS`。`memctl` 不内置模型 HTTP 客户端，也不读取、存储或传递任何模型 API 密钥。这些配置、helper 及其脚本属于用户已信任的执行环境；`memctl` 不改写它们，也不把调用 Git 宣称为凭据沙箱。
 
 每次调用 Git 都剔除仓库重定向变量（`GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE`、`GIT_OBJECT_DIRECTORY`、`GIT_ALTERNATE_OBJECT_DIRECTORIES`、`GIT_COMMON_DIR`、`GIT_NAMESPACE`、`GIT_PREFIX`、`GIT_CEILING_DIRECTORIES`），显式绑定目标仓库。凭据与网络环境另按固定白名单传递，白名单内保留 `HOME`、`PATH`、`TMPDIR`、代理变量，凭据相关变量（`SSH_AUTH_SOCK`、`SSH_AGENT_PID`、`GIT_SSH`、`GIT_SSH_COMMAND`、`GIT_SSH_VARIANT`、`GIT_ASKPASS`、`SSH_ASKPASS`、`SSH_ASKPASS_REQUIRE`、`GIT_TERMINAL_PROMPT`）、用户 Git 配置通道（`GIT_CONFIG_GLOBAL`、`GIT_CONFIG_SYSTEM`、`GIT_CONFIG_NOSYSTEM`、`XDG_CONFIG_HOME`、`GIT_CONFIG_COUNT` 及配套 `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`）和身份覆盖变量（`GIT_AUTHOR_NAME`、`GIT_AUTHOR_EMAIL`、`GIT_COMMITTER_NAME`、`GIT_COMMITTER_EMAIL`）。身份变量在白名单内是因为后台重放会创建提交，`memctl` 不能因派生而改变用户已经生效的提交身份。前台与后台的 Git 子进程都只获得这份白名单：前台取自调用方环境，后台派生使用父进程在派生时传入的白名单快照，不读取登录 shell 或宿主初始化文件。该白名单是全项目唯一定义，流程与场景按 [同步流程](./03-workflows-and-dataflows.md#43-凭据环境继承与失败处理) 引用。
 
@@ -113,15 +113,15 @@ Git 引擎沿用用户已有签名和 hooks 策略，不默认设置 `commit.gpg
 | 包 | 输入与输出 | 职责及依赖 |
 | --- | --- | --- |
 | `internal/cli`、`hookio` | argv、stdin → 请求、stdout、退出码 | 协议转换，不直接写工作树 |
-| `internal/mcp` | stdio 上的 JSON-RPC → MCP 响应；通道探测与各宿主注册动作 | 协议适配，把 `memory_entries`/`memory_read`/`memory_write` 映射为 app 读写；不新增存储、锁或事务，不读宿主配置 |
-| `internal/app` | 类型化请求 → 结果或错误 | 唯一事务入口，调用锁、vault、git、state |
-| `internal/vault` | 文件快照 → 条目、图谱、变更计划 | 不执行 Git，不取得应用锁；不持有过期文件内容直接写回 |
+| `internal/mcp` | stdio 上的 JSON-RPC → MCP 响应；通道探测与各宿主注册动作 | 协议适配，把 `memory_entries`、`memory_read`、`memory_append`、`memory_write`、`memory_dream_prepare`、`memory_dream_propose` 映射为 app 读写与本地整理；不新增存储、锁或事务，不读宿主配置 |
+| `internal/app` | 类型化请求 → 结果或错误 | 唯一事务入口，调用锁、vault、git、state；按 `Static-First, Volatile-Last` 顺序拼装会话注入 |
+| `internal/vault` | 文件快照 → 条目、图谱、变更计划 | 解析顶层条目、`detailLines`、开放元数据（`kind`、`status`、`anchors`、`verified`、`until`）、相对时间写时守卫（`timeguard.go`）、项目索引映射（`project.go`）与纯 Go 内存分词 BM25 检索；不执行 Git，不取得应用锁 |
 | `internal/git` | Git 命令请求 → 状态、结果、错误 | 使用 argv 调用 Git，检查操作状态，不自行决定 abort 或忽略错误 |
 | `internal/syncer` | 同步请求 → 本地与远端状态 | 编排 fetch、rebase、push，通过 app 的仓库执行上下文互斥 |
-| `internal/state`、`lock` | 仓库身份 → 状态、恢复记录、锁 | 原子状态写入和内核锁；PID 仅供诊断，不能决定锁是否仍有效 |
-| `internal/doctor` | vault 快照 → 诊断和修复计划 | 默认只读；修复计划交 app 提交 |
-| `internal/corpus` | 宿主会话日志路径或 payload、会话身份、当前项目 → 脱敏 `SessionDigest` 缓存 | 纯确定性提取用户/助手文本与工具签名，剔除大输出并正则脱敏凭据，写入 `$STATE/repos/<repoId>/cache/corpus/`；0 次模型调用，失败静默跳过，不阻塞 Hook；格式未核对的宿主必须静默跳过而不是猜测字段。存量补扫入口 `Backfill` 按项目预过滤本机各宿主会话目录（`MaxBackfillFilesPerRun`、`MaxBackfillFileBytes`、`BackfillBudget`），只补齐缓存，不做项目筛选与分批（属 `internal/dream`）。`ResolveProjectRoot` 把由进程 cwd 推导的项目键归一到项目根（Delta 线程 checkout 为唯一非恒等变换的场景，见 [15](./15-delta-corpus-adaptation.md#3-项目归属)）；Delta 没有会话日志，其采集入口 `CollectDelta` 读 `delta thread watch` 的结构化 JSONL 流，与文件路径共用同一套限额与脱敏 |
-| `internal/dream` | 固定基线、未消费会话摘要或模型提供商 → 提案；worker 模式执行远端多步整理 | 支持两条提案生成路径：1) 本地当前 Agent 交互式整理（`prepare`/`propose`，本地基线固定不校验远端前置条件，`prepare` 把会话列表写成快照供 `propose` 解析下标，由 Go 代码执行 `sessionIndices` 来源绑定守卫、30 天删除闸门与链接校验）；2) 既有 GitHub Actions 远端整理（`dream/req`、`dream/res` 与 `--worker`）；共用提案持久化、列举与 `ApplyDream` 提交闭环，本地提案的消费写回按摘要内容哈希幂等执行 |
+| `internal/state`、`lock` | 仓库身份 → 状态、恢复记录、遥测、锁 | 原子状态写入、内核锁，以及 `$STATE/repos/<repoId>/telemetry/` 下本地脱敏检索/读取遥测日志与汇总；PID 仅供诊断，不能决定锁是否仍有效 |
+| `internal/doctor` | vault 快照与可选工作区 → 诊断和修复计划 | 默认只读；支持 `--workspace` 检查 `STALE_CODE_ANCHOR`、`STALE_HYPOTHESIS`、`CONTRADICTION_CANDIDATE`、`TOPIC_BLOAT`、`NEAR_DUPLICATE`；修复计划交 app 提交 |
+| `internal/corpus` | 宿主会话日志路径或 payload、会话身份、当前项目 → 脱敏 `SessionDigest` 缓存 | 纯确定性提取用户/助手文本、工具签名与有界 `toolOutcomes`（覆盖 Claude Code、Codex、pi、OMP、dsh、Antigravity、CodeBuddy、WorkBuddy 与 Delta），支持 `PreCompact`（`sync --corpus-only`）重刷时保留未消费压缩前轨迹，剔除大输出并正则脱敏凭据，写入 `$STATE/repos/<repoId>/cache/corpus/`；0 次模型调用，失败静默跳过，不阻塞 Hook；格式未核对的宿主必须静默跳过而不是猜测字段。存量补扫入口 `Backfill` 对日志 `cwd` 调用 `ResolveProjectRoot` 归一化至主仓库根、按文件修改时间增量刷新并支持跨 `--project` 补扫（`MaxBackfillFilesPerRun`、`MaxBackfillFileBytes`、`BackfillBudget`）；Delta 没有会话日志，其采集入口 `CollectDelta` 读 `delta thread watch` 的结构化 JSONL 流，与文件路径共用同一套限额与脱敏 |
+| `internal/dream` | 固定基线、未消费会话摘要与工作区锚点 → 提案 | 单轨本地整理（`static.go`、`local.go`、`propose.go`、`operations.go`、`related.go`）：`prepare` 本地固定基线（默认按项目折叠非当前项目文件摘要，支持 `--include-all-files` 展开全库）、检查工作区代码锚点漂移并召回最多 20 条 `relatedExistingEntries`（空会话时仍召回假设与漂移锚点）；`propose` 支持结构化 `operations[]`（含 `targetEntryIds` 跨文件无会话基线归并、`detailLines`、`anchors`、`verified: true` 与相对时间守卫）、`files[]`+`newMemories[]` 与 `reviewedSessionIndices`（含纯审阅提案），并共用提案持久化、列举与 `ApplyDream` 幂等消费写回流程 |
 | `internal/adapters` | 探测环境、已知宿主版本与配置 → 安装计划、检测结果及安装后状态 | 按配置路径独立加锁，保留语义定点更新 JSON/JSONC/YAML/TOML，备份并支持中断恢复；不持仓库锁等待配置安装 |
 | `internal/server` | HTTP → app 请求、SSE、adapter 探测与安装、MCP 通道状态 | 鉴权、请求限制和响应转换，不重复加锁；安装只把 `expectedConfigRevisions` 转换成配置基线，不重复实现合并与恢复；MCP 状态复用 `internal/mcp` 的探测与注册表 |
 | `internal/update` | 当前版本与平台 → 下载、校验与替换结果 | 只请求固定的 GitHub Releases 地址；校验 SHA-256 后同目录原子替换，不执行下载的二进制，不自动重启 |
@@ -151,8 +151,8 @@ memctl/
     08-pi-plugin.md          # pi 专用插件
     09-mcp-memory-tools.md   # 受沙箱宿主的 MCP 写入通道
     10-memory-lifecycle.md   # 记忆更新、过期与时间线规则
-    11-github-actions-dreaming.md # 基于 GitHub Actions 的 Dreaming 远端整理方案
-    12-session-corpus-dreaming.md # 跨会话新记忆提炼（本地当前 Agent 交互式整理方案）
+    11-github-actions-dreaming.md # 基于 GitHub Actions 的 Dreaming 远端整理方案（已按 Wave 1 退役）
+    12-session-corpus-dreaming.md # 跨会话新记忆提炼（单轨本地交互式整理与无头异步调度方案）
     13-delta-integration.md # Delta 宿主接入（无 Hook 宿主的接入面与适配器契约）
     14-delta-cwd-feasibility.md # Delta 会话蒸馏的 cwd 方案可行性
     15-delta-corpus-adaptation.md # Delta 会话蒸馏适配方案（watch 读取路径与采集器契约）
@@ -175,13 +175,13 @@ memctl/
     vault/        # 格式解析、图谱、变更计划
     doctor/
     corpus/       # 本地会话日志确定性蒸馏与脱敏缓存（阶段 H 落地时创建）
-    dream/        # 本地 Agent 交互式整理（prepare/propose）、远端分支编排与三阶段 worker
+    dream/        # 单轨本地整理（prepare/propose/operations/related/static）与提案持久化
     adapters/
     server/
     watcher/
     mcp/          # stdio MCP server 与能力探测
     update/       # 自更新下载、校验与替换
-    assets/       # embed.go、INSTRUCTIONS.md、adapter 模板、Actions 工作流模板
+    assets/       # embed.go、INSTRUCTIONS.md、adapter 模板
   web/
     embed.go      # 前端内嵌入口
     src/          # 前端源码及组件测试
@@ -215,7 +215,7 @@ memctl/
     memctl/       # 面向 Agent 的使用 Skill，随仓库分发
       SKILL.md
       references/ # 按需加载：记忆内容规范、错误与恢复
-  scripts/        # 按需：已有重复操作的自动化（如 next-round.sh、release.sh），不放业务逻辑
+  scripts/        # 按需：已有重复操作的自动化（如 next-round.sh、dream-headless.sh、release.sh），不放业务逻辑
   .github/
     workflows/    # 按需：调用真实构建入口的 CI
   脚本化实现参考/  # 原始参考，不作为源码、fixture 或发布资产

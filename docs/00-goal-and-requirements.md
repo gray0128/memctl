@@ -37,10 +37,10 @@ status: active
 | 受管写入与恢复 | 读取返回修订标识，写入携带该基线；锁内校验、规划、落盘、本地提交，中断可识别与恢复 | [03](./03-workflows-and-dataflows.md) |
 | 远端同步 | 干净工作树上 fetch、整合、push；远端失败不撤销本地提交，不用 force push，不用 autostash 隐藏未提交变化 | [03](./03-workflows-and-dataflows.md) |
 | 冲突解决与回滚 | 多阶段三方快照，按阶段继续或中止；单父提交可回滚，根提交与 merge commit 不支持 | [03](./03-workflows-and-dataflows.md) |
-| 诊断 | 只读诊断报告问题位置与建议，只对确有确定性规则的问题执行修复 | [02](./02-domain-models-and-contracts.md) |
+| 诊断 | 只读诊断报告问题位置与建议（含 `--workspace` 代码锚点漂移、`STALE_HYPOTHESIS`、`CONTRADICTION_CANDIDATE` 与 `--telemetry` 检索遥测汇总），只对确有确定性规则的问题执行修复 | [02](./02-domain-models-and-contracts.md) |
 | 检索与本地 UI | 内嵌 Web UI 的知识图谱、条目检索、审计、诊断、整理与客户端接入视图；SSE 只通知失效，不作为事实来源 | [04](./04-ui-and-cli-specification.md) |
-| 记忆生命周期 | 状态型条目就地改写，事件型条目只增不改，有时效型条目到期后由读取层隐藏并经过删除闸门 | [10](./10-memory-lifecycle.md) |
-| 整理 | 两条提案生成路径：GitHub Actions 远端多提供商整理，以及本地当前 Agent 会话内的跨会话提炼；两者都产出待确认提案，确认前不修改主库 | [11](./11-github-actions-dreaming.md)、[12](./12-session-corpus-dreaming.md) |
+| 记忆生命周期 | 状态型条目就地改写，事件型条目只增不改，有时效型条目到期后由读取层隐藏并经过删除闸门；写时拦截未锚定相对时间词，支持 `anchors` 代码锚点与 `verified` 核验续期 | [10](./10-memory-lifecycle.md) |
+| 整理 | 本地单轨整理：在当前 Agent 会话内交互运行，或由外部调度器通过 `scripts/dream-headless.sh` 拉起本机非交互 Agent 执行跨会话提炼、对照轨迹纠错与无会话存量静态归并；均产出待确认提案，确认前不修改主库 | [12](./12-session-corpus-dreaming.md) |
 | 会话蒸馏 | 本地确定性提取与脱敏宿主会话文本，写入可重建缓存，作为跨会话提炼的输入，不调用模型 | [12](./12-session-corpus-dreaming.md) |
 | 宿主接入 | 版本匹配的配置模板安装与探测、dsh 与 pi 的原生插件、无 Hook 宿主的人工接入步骤、OMP 双轨接入 | [07](./07-dsh-plugin.md)、[08](./08-pi-plugin.md)、[13](./13-delta-integration.md)、[15](./15-delta-corpus-adaptation.md)、[17](./17-omp-integration.md) |
 | MCP 通道 | 受宿主沙箱限制的 Agent 通过标准输入输出 MCP 读取、检索、受管写入并发起本地整理提案 | [09](./09-mcp-memory-tools.md) |
@@ -53,9 +53,9 @@ status: active
 - **多仓库聚合**：一次进程绑定一个仓库，不自动合并多个所有者或组织的记忆。
 - **凭据管理**：不存储、不生成、不复制凭据，不实现自己的凭据提示界面。
 - **多用户与公网服务**：只绑定回环地址，不提供账号体系或远程访问。
-- **内置模型与本地模型 runner**：`memctl` 不调用模型；整理在 GitHub Actions 远端运行器或当前 Agent 会话内完成。
+- **内置模型与本地模型 runner**：`memctl` 不内置模型 HTTP 客户端也不直接调用模型；整理在当前 Agent 会话或外部调度的本机非交互 Agent CLI 内完成，提案由本地 Go 守卫校验后交人工确认。
 - **修改记忆文件格式**：格式以上游约定为准，`source`、`added` 只是推荐元数据，不是必填项。
-- **系统服务安装**：不安装 launchd、systemd 或 Windows 服务；后台同步是尽力执行，已提交内容由下一次同步补推。
+- **系统服务安装**：不安装 launchd、systemd 或 Windows 服务；后台同步是尽力执行，已提交内容由下一次同步补推；需要定时异步整理时由用户参照 [12 §2.4](./12-session-corpus-dreaming.md#24-本机无头异步调度scriptsdream-headlesssh) 自行配置外部调度。
 - **逐 hunk 应用提案**：整份提案确认或拒绝；部分采纳通过普通受管编辑或重新生成提案完成。
 - **健康评分**：不提供没有计算规则的 0–100 分。
 - **对外部并发写入的互斥**：文件锁只协调走受管入口的进程，不拦截编辑器、Agent 文件工具或手动 Git 命令。

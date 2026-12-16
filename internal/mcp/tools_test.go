@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -571,7 +572,7 @@ func TestMemoryAppend(t *testing.T) {
 		SessionOrigin: "model",
 		Device:        "laptop",
 	}
-	if gotReq != wantReq {
+	if !reflect.DeepEqual(gotReq, wantReq) {
 		t.Fatalf("AppendEntryRequest = %+v, want %+v", gotReq, wantReq)
 	}
 

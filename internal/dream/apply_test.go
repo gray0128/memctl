@@ -2,6 +2,8 @@ package dream
 
 import (
 	"context"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -10,31 +12,45 @@ import (
 // refused, a moved baseline marks the proposal stale and a mode change is
 // rejected instead of committing a different revision.
 
-func TestPrepareApplyBuildsOrderedPlan(t *testing.T) {
-	repo, bare := initRepo(t)
-	approveRemote(t, repo)
+func proposeLocalNewFile(t *testing.T, path, fact string) (*Service, ProposeResult) {
+	t.Helper()
+	hermeticHome(t)
+	repo := initLocalRepo(t)
 	service := newTestService(t, repo, t.TempDir())
-	installWorkflow(t, service)
-	ctx := context.Background()
+	project := filepath.Join(t.TempDir(), "memctl")
+	seedDigest(t, service, "claude-code", "sess-apply", project, 0, "seed fact")
 
-	started, err := service.Begin(ctx, PreviewRequest{Runner: ProviderDeepSeek})
+	ctx := context.Background()
+	bundle, err := service.PrepareLocal(ctx, PrepareRequest{Cwd: project})
 	if err != nil {
-		t.Fatalf("Begin: %v", err)
+		t.Fatalf("PrepareLocal: %v", err)
 	}
-	runWorker(t, bare, repo, started.ProposalID, WorkerMeta{Status: WorkerStatusReady}, map[string]string{
-		"MEMORY.md": "# Memory\n\n## Index\n- [[topic]]\n- [[new]]\n",
-		"new.md":    "# New\n- added\n",
+	result, err := service.ProposeLocal(ctx, DreamProposeInput{
+		BundleID:     bundle.BundleID,
+		BaseHead:     bundle.BaseHead,
+		BaseRevision: bundle.BaseRevision,
+		Operations: []DreamOperation{{
+			Op:             OpAppendEntry,
+			Path:           path,
+			Fact:           fact,
+			SessionIndices: []int{0},
+		}},
 	})
-	proposal, err := service.Run(ctx, started.ProposalID)
 	if err != nil {
-		t.Fatalf("Run: %v", err)
+		t.Fatalf("ProposeLocal: %v", err)
 	}
+	return service, result
+}
+
+func TestPrepareApplyBuildsOrderedPlan(t *testing.T) {
+	service, proposal := proposeLocalNewFile(t, "new.md", "added")
+	ctx := context.Background()
 
 	plan, err := service.PrepareApply(ctx, proposal.ProposalID, proposal.PatchHash)
 	if err != nil {
 		t.Fatalf("PrepareApply: %v", err)
 	}
-	if plan.ProposalID != proposal.ProposalID || plan.BaseRevision != proposal.BaseRevision {
+	if plan.ProposalID != proposal.ProposalID || plan.BaseRevision == "" {
 		t.Fatalf("plan does not quote the proposal: %+v", plan)
 	}
 	if len(plan.Changes) != 2 {
@@ -47,7 +63,7 @@ func TestPrepareApplyBuildsOrderedPlan(t *testing.T) {
 	if got := byPath["MEMORY.md"]; got.Action != ChangeUpdate || got.Content == "" || got.ExpectedRevision == "" {
 		t.Fatalf("update change = %+v", got)
 	}
-	if got := byPath["new.md"]; got.Action != ChangeCreate || got.ExpectedRevision != "absent" || got.Content != "# New\n- added\n" {
+	if got := byPath["new.md"]; got.Action != ChangeCreate || got.ExpectedRevision != "absent" || !strings.Contains(got.Content, "- added [source: ") {
 		t.Fatalf("create change = %+v", got)
 	}
 
@@ -61,24 +77,8 @@ func TestPrepareApplyBuildsOrderedPlan(t *testing.T) {
 }
 
 func TestPrepareApplyRejectsStaleAndModeChange(t *testing.T) {
-	repo, bare := initRepo(t)
-	approveRemote(t, repo)
-	service := newTestService(t, repo, t.TempDir())
-	installWorkflow(t, service)
+	service, proposal := proposeLocalNewFile(t, "new.md", "added")
 	ctx := context.Background()
-
-	started, err := service.Begin(ctx, PreviewRequest{Runner: ProviderDeepSeek})
-	if err != nil {
-		t.Fatalf("Begin: %v", err)
-	}
-	runWorker(t, bare, repo, started.ProposalID, WorkerMeta{Status: WorkerStatusReady}, map[string]string{
-		"MEMORY.md": "# Memory\n\n## Index\n- [[topic]]\n- [[new]]\n",
-		"new.md":    "# New\n- added\n",
-	})
-	proposal, err := service.Run(ctx, started.ProposalID)
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
 
 	// A mode change cannot be reproduced by the managed write, so it is
 	// rejected instead of committing under the original planned revision.
@@ -109,33 +109,33 @@ func TestPrepareApplyRejectsStaleAndModeChange(t *testing.T) {
 }
 
 func TestMarkAppliedIsTerminal(t *testing.T) {
-	repo, bare := initRepo(t)
-	approveRemote(t, repo)
-	service := newTestService(t, repo, t.TempDir())
-	installWorkflow(t, service)
+	service, proposal := proposeLocalNewFile(t, "extra.md", "added")
 	ctx := context.Background()
 
-	started, err := service.Begin(ctx, PreviewRequest{Runner: ProviderDeepSeek})
-	if err != nil {
-		t.Fatalf("Begin: %v", err)
-	}
-	runWorker(t, bare, repo, started.ProposalID, WorkerMeta{Status: WorkerStatusReady}, map[string]string{
-		"extra.md": "# Extra\n- added\n",
-	})
-	proposal, err := service.Run(ctx, started.ProposalID)
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
 	if err := service.MarkApplying(ctx, proposal.ProposalID); err != nil {
 		t.Fatalf("MarkApplying: %v", err)
 	}
 	if err := service.MarkApplied(ctx, proposal.ProposalID, "abc123"); err != nil {
 		t.Fatalf("MarkApplied: %v", err)
 	}
+	stored, err := service.Load(ctx, proposal.ProposalID)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if stored.AppliedAt == "" {
+		t.Fatalf("AppliedAt was not recorded on MarkApplied: %+v", stored)
+	}
 	// The idempotent repeat is accepted; moving an applied proposal forward is
 	// not.
 	if err := service.MarkApplied(ctx, proposal.ProposalID, "abc123"); err != nil {
 		t.Fatalf("idempotent MarkApplied: %v", err)
+	}
+	storedAgain, err := service.Load(ctx, proposal.ProposalID)
+	if err != nil {
+		t.Fatalf("Load again: %v", err)
+	}
+	if storedAgain.AppliedAt != stored.AppliedAt {
+		t.Fatalf("idempotent MarkApplied overwrote AppliedAt: %q -> %q", stored.AppliedAt, storedAgain.AppliedAt)
 	}
 	if err := service.MarkApplied(ctx, proposal.ProposalID, "other"); !contractCode(err, "INVALID_ARGUMENT") {
 		t.Fatalf("reapplying with another commit: err=%v, want INVALID_ARGUMENT", err)

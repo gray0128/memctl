@@ -21,6 +21,7 @@ func TestRegistryHostProtocols(t *testing.T) {
 	for _, want := range []string{
 		"start --agent codex --stdin --json",
 		`"PreCompact"`,
+		"sync --corpus-only --agent codex --stdin",
 		"sync --agent codex --stdin",
 		`"SessionEnd"`,
 		"end --agent codex --stdin",
@@ -31,6 +32,20 @@ func TestRegistryHostProtocols(t *testing.T) {
 	}
 	if !strings.Contains(codexHooks, `"timeout": 3`) {
 		t.Fatalf("codex SessionEnd must fit the host's 3-second cap:\n%s", codexHooks)
+	}
+
+	claude, ok := Lookup("claude-code")
+	if !ok || len(claude.Artifacts) == 0 {
+		t.Fatal("claude-code adapter is missing")
+	}
+	claudeHooks := string(loadAsset(t, claude.Artifacts[0].Asset))
+	for _, want := range []string{
+		`"PreCompact"`,
+		"sync --corpus-only --agent claude-code --stdin",
+	} {
+		if !strings.Contains(claudeHooks, want) {
+			t.Fatalf("claude-code template missing %q:\n%s", want, claudeHooks)
+		}
 	}
 
 	commandcode, ok := Lookup("commandcode")
@@ -179,6 +194,8 @@ func TestRegistryCoversCodeBuddyAndWorkBuddy(t *testing.T) {
 		`"SessionStart"`,
 		"start --agent codebuddy --stdin",
 		"sync --agent codebuddy --stdin",
+		`"PreCompact"`,
+		"sync --corpus-only --agent codebuddy --stdin",
 		`"SessionEnd"`,
 		"end --agent codebuddy --stdin",
 	} {
@@ -199,7 +216,13 @@ func TestRegistryCoversCodeBuddyAndWorkBuddy(t *testing.T) {
 		t.Fatalf("workbuddy artifact = %+v", workbuddyArtifact)
 	}
 	workbuddyHooks := string(loadAsset(t, workbuddyArtifact.Asset))
-	for _, want := range []string{"start --agent workbuddy --stdin", "sync --agent workbuddy --stdin", "end --agent workbuddy --stdin"} {
+	for _, want := range []string{
+		"start --agent workbuddy --stdin",
+		"sync --agent workbuddy --stdin",
+		`"PreCompact"`,
+		"sync --corpus-only --agent workbuddy --stdin",
+		"end --agent workbuddy --stdin",
+	} {
 		if !strings.Contains(workbuddyHooks, want) {
 			t.Fatalf("workbuddy template missing %q:\n%s", want, workbuddyHooks)
 		}

@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"time"
 )
 
 // MaxBackfillFileBytes bounds one session log. For plain JSONL only the tail is
@@ -24,6 +25,8 @@ var zstdMagic = []byte{0x28, 0xB5, 0x2F, 0xFD}
 type sessionStream struct {
 	reader io.Reader
 	close  func() error
+	// mtime is the modification time of the opened log file.
+	mtime time.Time
 	// truncated reports that the stream was cut at the size limit, so the
 	// digest must say it did not see the whole session.
 	truncated bool
@@ -79,7 +82,7 @@ func openSessionStream(path string) (*sessionStream, error) {
 		// the limit. The flag is read after the collector has consumed the
 		// stream.
 		capped := &cappedReader{reader: file, limit: MaxBackfillFileBytes}
-		return &sessionStream{reader: capped, close: file.Close, capped: capped}, nil
+		return &sessionStream{reader: capped, close: file.Close, mtime: info.ModTime(), capped: capped}, nil
 	}
 
 	if info.Size() > MaxBackfillFileBytes {
@@ -98,9 +101,9 @@ func openSessionStream(path string) (*sessionStream, error) {
 		if first != nil {
 			reader = io.MultiReader(bytes.NewReader(first), reader)
 		}
-		return &sessionStream{reader: reader, close: file.Close, truncated: true}, nil
+		return &sessionStream{reader: reader, close: file.Close, mtime: info.ModTime(), truncated: true}, nil
 	}
-	return &sessionStream{reader: file, close: file.Close}, nil
+	return &sessionStream{reader: file, close: file.Close, mtime: info.ModTime()}, nil
 }
 
 // MaxFirstLineBytes bounds the leading line kept in front of a truncated

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { createBridge, detectAgent } from '../index.js'
+import memctlPi, { createBridge, detectAgent } from '../index.js'
 
 const silentLogger = { warn() {} }
 const BIN = '/fake/bin/memctl'
@@ -398,4 +398,60 @@ test('an OMP host tags start, sync and end with --agent omp', async () => {
   assert.deepEqual(calls.filter((call) => call.args[0] === 'end')[0].args, [
     'end', '--agent', 'omp', '--sid', 'sid-omp',
   ])
+})
+
+test('session_before_compact snapshots corpus without blocking compaction', async () => {
+  const sessionFile = '/work/.pi/sessions/2026-12-16_compact.jsonl'
+  const { bridge, calls } = bridgeWith([
+    { stdout: startPayload('body') },
+    { code: 0 },
+  ])
+  const ctx = fakeCtx('sid-compact', { sessionFile })
+  bridge.onSessionStart({ reason: 'startup' }, ctx)
+  await settle()
+
+  const result = await bridge.onSessionBeforeCompact({ type: 'session_before_compact' }, ctx)
+  assert.equal(result, undefined)
+  const snapshot = calls.filter((call) => call.args[0] === 'sync')
+  assert.equal(snapshot.length, 1)
+  assert.deepEqual(snapshot[0].args, ['sync', '--corpus-only', '--agent', 'pi', '--sid', 'sid-compact', '--transcript', sessionFile])
+
+  // OMP host uses --agent omp and still works when getSessionFile is absent.
+  const omp = bridgeWith([{ stdout: startPayload('body') }, { code: 0 }], { agent: 'omp' })
+  const ompCtx = fakeCtx('sid-omp-compact')
+  omp.bridge.onSessionStart({ reason: 'startup' }, ompCtx)
+  await settle()
+  assert.equal(await omp.bridge.onSessionBeforeCompact({}, ompCtx), undefined)
+  assert.deepEqual(omp.calls[1].args, ['sync', '--corpus-only', '--agent', 'omp', '--sid', 'sid-omp-compact'])
+})
+
+test('session_before_compact bounds timeouts and swallows failures', async () => {
+  const cases = [
+    [{ stdout: startPayload('body') }, { hang: true }],
+    [{ stdout: startPayload('body') }, { code: 1, stderr: 'boom' }],
+    [{ stdout: startPayload('body') }, { error: new Error('ENOENT') }],
+  ]
+  for (const behaviors of cases) {
+    const { bridge, logged } = bridgeWith(behaviors, { preCompactTimeoutMs: 10 })
+    const ctx = fakeCtx('sid-compact-fail')
+    bridge.onSessionStart({ reason: 'startup' }, ctx)
+    await settle()
+    const result = await bridge.onSessionBeforeCompact({}, ctx)
+    assert.equal(result, undefined)
+    assert.ok(logged.length >= 1)
+  }
+})
+
+test('memctlPi registers session_before_compact inside try/catch', () => {
+  const events = []
+  const fakePi = {
+    on(event) {
+      events.push(event)
+      if (event === 'session_before_compact') throw new Error('unsupported')
+    },
+  }
+  const bridge = memctlPi(fakePi)
+  assert.ok(events.includes('session_before_compact'))
+  assert.ok(events.includes('session_shutdown'))
+  assert.equal(typeof bridge.onSessionBeforeCompact, 'function')
 })

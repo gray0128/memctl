@@ -15,7 +15,7 @@ search_keywords: ["os.Root", "INVALID_PATH", "REVISION_MISMATCH", "EVENT_PROTECT
 
 - **强制根相对路径**：接收使用 `/` 分隔的根相对路径（且读取具体文件时必须带 `.md` 等真实扩展名）；拒绝空路径、绝对路径、`.` 或 `..` 段、NUL 字节、反斜杠、Windows 盘符、UNC 与设备名路径。
 - **拒绝路径逃逸与别名写入**：不沿符号链接或 Windows reparse point 读取、遍历或写入；拒绝写入多硬链接文件；不自动创建缺失的父目录（目标父目录不存在时返回 `NOT_FOUND`）。
-- **内部目录隔离**：`.git`、`.github`、嵌套仓库与 submodule 不属于可编辑记忆；仅 `memctl dream --init-workflow` 允许在仓库锁内创建或更新 `.github/workflows/memctl-dream.yml`。
+- **内部目录隔离**：`.git`、`.github`、嵌套仓库与 submodule 不属于可编辑记忆，读取、受管写入及提案生成均拒绝修改上述受保护路径。
 - **内容限额**：默认限制 Hook stdin `1 MiB`、单文件文本 `2 MiB`、单次 JSON 请求 `8 MiB`、单次变更最多 `100` 个文件（总文本上限 `8 MiB`）。超限明确拒绝，不静默截断保存。
 
 ## 凭据与 Git 子进程隔离

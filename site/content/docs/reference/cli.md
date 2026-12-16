@@ -17,7 +17,7 @@ search_keywords: ["CLI", "子命令", "环境变量", "help", "退出码", "AGEN
 | --- | --- | --- |
 | `init [remote-url]` | `--confirm-private` | 初始化本地记忆仓库；提供远端 URL 时必须显式确认私有性与所有权 |
 | `read <path>` | `--json` | 读取受管文件内容（须带扩展名）；`--json` 返回 `fileRevision`、到期隐藏数与 `relatedFiles` |
-| `add <path>` | `--fact`, `--heading`, `--kind`, `--status`, `--until`, `--index-summary`, `--json` | 锁内向小节末尾追加条目，自动拼装元数据并幂等更新 `MEMORY.md` 索引 |
+| `add <path>` | `--fact`, `--heading`, `--kind`, `--status`, `--until`, `--anchors`, `--index-summary`, `--json` | 锁内向小节末尾追加条目，拦截未锚定相对时间词、自动拼装元数据并幂等更新 `MEMORY.md` 索引 |
 | `write <path>` | `--base REV`, `--stdin`, `--force-delete-event` | 校验修订基线并整文件原子写入与提交；默认保护 `kind: event` 与 30 天内到期条目 |
 
 ### 检索与会话上下文
@@ -35,16 +35,16 @@ search_keywords: ["CLI", "子命令", "环境变量", "help", "退出码", "AGEN
 
 | 命令 | 关键参数 | 说明 |
 | --- | --- | --- |
-| `sync` / `end` | `--agent`, `--sid`, `--stdin`, `--transcript`, `--agy`, `--wait`, `--capture` | Hook 路径触发后台同步并蒸馏当前会话日志；`--wait` 前台等待；`--capture` 接收人工直接编辑 |
+| `sync` / `end` | `--agent`, `--sid`, `--stdin`, `--transcript`, `--agy`, `--wait`, `--capture`, `--corpus-only` | Hook 路径触发后台同步并蒸馏当前会话日志；`--wait` 前台等待；`--capture` 接收人工直接编辑；`--corpus-only` 仅采集语料不写 Git（供 `PreCompact` 使用） |
 | `resolve` | `--json`, `--apply FILE --conflict ID`, `--abort --conflict ID` | 查看多阶段变基冲突快照、应用解决文件或中止解决过程 |
 | `recover` | `--status`, `--rollback` | 查看或回滚未完成的受管写入 WAL 事务 |
-| `doctor` | `--json`, `--fix` | 检查断链、孤立文件、入口膨胀、单主题膨胀（`TOPIC_BLOAT`）、近似重复与待复核假设；`--fix` 仅执行确定性修复 |
+| `doctor` | `--json`, `--fix`, `--workspace DIR`, `--telemetry`, `--days N` | 检查断链、孤立文件、入口/主题膨胀、近似重复、假设过期（`STALE_HYPOTHESIS`）、冲突候选、代码锚点漂移（`STALE_CODE_ANCHOR`）与本地检索遥测；`--fix` 仅执行确定性修复 |
 
 ### 整理（Dreaming）、界面与宿主接入
 
 | 命令 | 关键参数 | 说明 |
 | --- | --- | --- |
-| `dream` | `--prepare`, `--propose --stdin`, `--list`, `--show`, `--apply`, `--runner`, `--init-workflow` | 首选 `--prepare`/`--propose`/`--list` 执行本地跨会话提炼与提案生成；`--apply` 确认提交；`--runner` 触发维护冻结的远端整理 |
+| `dream` | `--prepare`, `--propose --stdin`, `--list`, `--show`, `--apply`, `--include-all-files`, `--project` | 本地跨会话提炼、静态基线归并与提案生成（5 种模式互斥）；`--apply` 确认提交 |
 | `ui` | `--port`, `--no-open`, `--readonly` | 启动本地 Web 控制台（默认 `127.0.0.1:18420`） |
 | `install` | `[agent...]`, `--all`, `--dry-run`, `--status` | 探测 12 个宿主状态与 MCP 注册命令，或预览/应用版本匹配的接入配置 |
 | `mcp` | `--agent`, `--sid` | 启动 stdio JSON-RPC MCP 服务（暴露 6 个记忆与整理工具） |
