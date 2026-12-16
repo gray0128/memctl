@@ -31,7 +31,7 @@ omp plugin install /absolute/path/printed/by/the/command
 omp plugin list
 ```
 
-`memctl-pi 0.6.0` 起识别运行环境；更早的包会把命令错误地标成 `--agent pi`。卸载：
+`memctl-pi 0.6.0` 起识别运行环境；`0.7.0` 起在上下文压缩前通过 `session_before_compact` 触发 `memctl sync --corpus-only` 抢救原始语料。卸载：
 
 ```sh
 pi remove npm:memctl-pi
@@ -46,6 +46,7 @@ omp plugin uninstall memctl-pi
 | --- | --- |
 | `session_start` | 读取 `ctx.sessionManager.getSessionId()`，后台执行 `memctl start --agent <host> --sid <id> --json` |
 | `before_agent_start` | 最多等待 8 秒，把正文写入 `systemPromptOptions.sections["memctl"]` |
+| `session_before_compact` | 有界等待（3 秒）执行 `memctl sync --corpus-only --agent <host> --sid <id>`，不阻断压缩 |
 | `agent_settled` | 后台执行一次 `memctl sync --agent <host> --sid <id>`；并发事件只保留一个 pending |
 | `agent_end` | 旧版 pi 的兼容回退，仅在空闲且无排队消息时同步 |
 | `session_shutdown` | `quit`/`new`/`resume`/`fork` 分离执行 `memctl end`；`reload` 只清理子进程 |

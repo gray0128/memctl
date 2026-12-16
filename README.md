@@ -2,7 +2,7 @@
 
 `memctl` 是管理 Agent 记忆仓库的单文件 Go 二进制。记忆以 Markdown 保存在独立的 Git 仓库，`memctl` 负责受管读写、本地提交与远端同步、Hook 上下文注入、内嵌 Web UI，以及需要人工确认的本地交互式和本机无头异步 Dreaming 整理。
 
-当前版本 `v0.18.1`。在线社区文档见 [memctl 文档站](https://gray0128.github.io/memctl/)，逐版改动见 [开发状态](./docs/STATUS.md)，发布产物见 [Releases](https://github.com/gray0128/memctl/releases)。
+当前版本 `v0.19.0`。在线社区文档见 [memctl 文档站](https://gray0128.github.io/memctl/)，逐版改动见 [开发状态](./docs/STATUS.md)，发布产物见 [Releases](https://github.com/gray0128/memctl/releases)。
 
 运行时依赖系统 Git；Node.js 仅用于前端构建；Dreaming 整理全程在本地 `dream --prepare` / `--propose` / `--apply` 协议中复用当前 Agent 会话或通过 [`scripts/dream-headless.sh`](./scripts/dream-headless.sh) 唤醒本机无头 Agent CLI 执行，不在本地读取模型 API 凭据，也不依赖 GitHub Actions。`version`、`help`、`install`、`dsh`、`pi`、`tag` 与 `update` 不访问记忆仓库。各平台与宿主组合的验证状态见 [平台与限制](#平台与限制)。
 
@@ -45,7 +45,7 @@ dsh plugin --profile <profile> add memctl-dsh@0.5.3
 pi 的原生插件 `memctl-pi` 通过 npm 安装，也可使用离线本地目录：
 
 ```bash
-pi install npm:memctl-pi@0.6.0
+pi install npm:memctl-pi@0.7.0
 
 # 离线备用
 ./bin/memctl pi plugin-dir       # 输出稳定的绝对目录
@@ -55,7 +55,7 @@ pi list
 
 `memctl install --status` 探测 npm、状态目录与 pi settings 中的本地包；只有 `hooks.yaml` 仍有 `agent-memory-*` 条目时才把旧 `pi-yaml-hooks` 路径视为在用，且不会自动创建或删除这些条目。详见 [pi 专用插件](./docs/08-pi-plugin.md)。
 
-OMP（Oh My Pi）加载同一份 `memctl-pi@0.6.0`，由 OMP 插件管理器链接本地目录：
+OMP（Oh My Pi）加载同一份 `memctl-pi@0.7.0`，由 OMP 插件管理器链接本地目录：
 
 ```bash
 ./bin/memctl pi plugin-dir
@@ -63,7 +63,7 @@ omp plugin install /absolute/path/printed/by/the/command
 omp plugin list
 ```
 
-插件在加载时识别 OMP，并以 `--agent omp` 调用 CLI；`memctl install omp` 只探测 `~/.omp/plugins/node_modules/memctl-pi`，不写宿主文件。`memctl-pi@0.6.0` 已发布到 npm（`latest`）；OMP 的 npm 安装通道尚未实测，本地目录仍是已验证路径。详见 [OMP 宿主接入](./docs/17-omp-integration.md)。
+插件在加载时识别 OMP，并以 `--agent omp` 调用 CLI；`memctl install omp` 只探测 `~/.omp/plugins/node_modules/memctl-pi`，不写宿主文件。`memctl-pi` 通过 npm 或 `memctl pi plugin-dir` 分发；OMP 的 npm 安装通道尚未实测，本地目录仍是已验证路径。详见 [OMP 宿主接入](./docs/17-omp-integration.md)。
 
 受沙箱限制的宿主要让 Agent 主动写记忆，需要 `memctl mcp`：一个在标准输入输出上运行 MCP 的工具进程，由宿主启动，因此不受 Agent 的 bash 沙箱限制。Delta 没有沙箱，也不能注册本地 stdio server，因此不使用它，直接在终端执行 `memctl`：
 

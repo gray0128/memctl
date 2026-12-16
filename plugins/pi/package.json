@@ -1,6 +1,6 @@
 {
   "name": "memctl-pi",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Loads memctl memory at pi and OMP session start and synchronizes it after each agent run.",
   "repository": {
     "type": "git",
