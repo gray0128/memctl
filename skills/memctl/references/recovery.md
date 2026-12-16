@@ -31,6 +31,10 @@
 | `NO_UPSTREAM` | 未配置上游 | 请用户配置远端与上游 |
 | `NON_FAST_FORWARD` | 远端存在新提交 | 先执行 `sync --wait`；出现冲突则进入解决流程 |
 | `TIMEOUT` | 操作超时 | 报告并确认没有遗留进程后再试 |
+| `INVALID_ARGUMENT` | 参数格式非法、混用互斥通道，或 `fact` 含换行、手写 `[source:]`、未锚定相对时间词、可疑指令或未脱敏凭据 | 按错误提示修正参数，或将相对时间改写为明确日期 `YYYY-MM-DD`、具体版本号（如 `v1.2`）或传入 `--until` 后重试 |
+| `DELETION_DEFERRED` | 试图替换或删除未满 30 天隐藏期的 `until` 到期条目 | 恢复该到期条目原行，等待隐藏期满后再清理 |
+| `EVENT_PROTECTED` | 试图删除或篡改 `kind: event` 历史事件条目（跨文件原样迁移除外） | 恢复原事件条目并改为追加新条目；仅在用户明确要求强制删除时在终端加 `--force-delete-event` |
+| `PROPOSAL_STALE` | 应用整理提案时主库基线已变化 | 重新执行 `dream --prepare` 与 `dream --propose` 生成新提案 |
 | `UNSUPPORTED` | 当前平台或模式不支持 | 报告限制，不绕过保护 |
 
 ## 冲突解决
@@ -72,8 +76,9 @@
 
 ## MCP 通道
 
-- `memory_entries` 按关键词、文件、来源与日期检索条目，返回 `revision`、`items`、`total`；它只读，不建索引、不做语义检索。用它定位事实所在文件，再读取该文件。
-- `memory_read` 返回 `filePath`、`fileRevision`、`rawContent`。
-- `memory_write` 参数为 `path`、`base`、`content` 与可选的 `sid`；错误通过 `isError` 与 `CODE: message` 返回，处置规则与 CLI 相同。
-- `memory_write` 不创建缺失的父目录；写入新路径前确认目录已存在。
-- 通道是否可用、某宿主的注册命令：`memctl install --status` 末尾的 `mcp:` 块，或本机 Web UI 的「客户端接入」视图。
+- `memory_entries`（只读，标 `readOnlyHint: true`）：支持 `q`（跨文件路径、小节标题、条目正文与 `DetailLines` 的多字段分词 BM25 加新鲜度排序）、`file`、`project`、`includeTranscripts`（同步检索最近 14 天本地会话摘要，返回 `transcriptHits`）、`agent`、`device`、`from`、`to`、`limit`、`offset`，返回 `revision`、`items`、`total`、一跳关联邻居 `relatedFiles` 及可选 `transcriptHits`。它只做只读检索，不写仓库。
+- `memory_read`（只读，标 `readOnlyHint: true`）：读取单个受管文件（缺省 `MEMORY.md`），返回 `filePath`、`fileRevision`、`rawContent`、`hiddenExpired` 与一跳关联邻居 `relatedFiles`。
+- `memory_append`（日常单条新增首选）：参数为必填 `path`、`fact` 及可选 `heading`、`until`、`kind`、`status`、`anchors`、`indexSummary`、`sid`；无需预读 `fileRevision` 基线，服务端在排他锁内追加条目并同事务幂等维护 `MEMORY.md` 的 `## Index`（目标父目录必须已存在）。
+- `memory_write`（仅用于改写、删除或重排已有条目及编写 `DetailLines`）：参数为 `path`、`base`（取自 `memory_read`，新建文件传 `absent`）、`content` 与可选 `sid`；不自动创建缺失父目录。
+- `memory_dream_prepare` / `memory_dream_propose`：对应本地两阶段整理（`prepare` 支持 `project`、`maxBytes`、`includeAllFiles`、`sid`；`propose` 支持 `operations[]`、`reviewedSessionIndices` 或 `files[]` + `newMemories[]`）。MCP 不提供 `apply` 工具，提案由人工确认应用。
+- 所有工具契约错误均通过 `isError: true` 与 `CODE: message` 返回，处置规则与 CLI 相同；通道是否可用及各宿主注册命令见 `memctl install --status` 末尾的 `mcp:` 块，或本机 Web UI「客户端接入」视图。
