@@ -177,3 +177,11 @@
 - 执行的命令与结果：精简前 `TestStatusMarkdownCharBudget` 报 `got 67600 UTF-8 chars, max allowed is 12000`，精简后通过；`gofmt -l cmd internal tests` 为空；`go vet ./...` 与 `go test -count=1 ./internal/app -run 'TestStatusMarkdownCharBudget|TestCheckStatusCharBudgetBoundary|TestNextRoundScriptEnforcesStatusBudget|TestGoSourcesAreGofmtFormatted'` 通过；`scripts/next-round.sh --check-only --dry-run` 对当前 `docs/STATUS.md` 与 `12,000` 字符文件退出码 `0`、对 `12,001` 字符退出码 `1`；全库 Markdown 链接锚点、黑话/路径扫描及 `git diff --check` 均通过（`0` 错误）。
 - 已通过的验收项：`TestStatusMarkdownCharBudget`、`TestCheckStatusCharBudgetBoundary`、`TestNextRoundScriptEnforcesStatusBudget`、`TestGoSourcesAreGofmtFormatted` 及全库链接锚点检查。
 - 未验证项与已知边界：本轮未改 `memctl` 二进制或插件代码。
+
+## Wave 1–4 与文档同步：Dream 2.0 去远端化、防腐守卫与检索评测
+
+- 状态：已完成。
+- 目标与范围：按 [20](../20-dream-v2-antirot-and-eval-plan.md) 完成 Wave 1（退役 GitHub Actions 远端轨道并补齐 `reviewedSessionIndices` 与跨文件 `targetEntryIds` 静态整合）、Wave 2（`antigravity`/`codebuddy`/`workbuddy` `toolOutcomes`、`PreCompact` `sync --corpus-only`、`prepare --include-all-files`、`Backfill` 增量刷新、`Static-First, Volatile-Last` 前缀排序、`doctor --telemetry`）、Wave 3（`CheckRelativeTime` 写时守卫、`anchors`/`verified` 与 `STALE_CODE_ANCHOR`/`STALE_HYPOTHESIS`/`CONTRADICTION_CANDIDATE`）、Wave 4（`TestSearchEvalBenchmark`、`TestRelatedEvalContradictionRecall` 与 `scripts/dream-headless.sh`），并同步更新 `docs/00`–`05`、`09`–`12`、`how-it-works.md`、`site/`、`skills/memctl/SKILL.md`、`README.md`、`TODO.md` 与 `STATUS.md`。
+- 验证日期与环境：2026-12-16，`darwin/arm64`，Go `1.27.4`，Node `v26.13.1`。
+- 已通过的验收项：`make test`（`web` `18` 文件 `103/103`、`plugins/dsh` `18/18`、`plugins/pi` `22/22`、`go test ./...` 含 `161` 个集成用例）、`go vet ./...`、`gofmt -l cmd internal tests`、`TestStatusMarkdownCharBudget`、`TestSearchEvalBenchmark`（L1 Overall `MRR@5=0.604`、`Recall@5=0.625`、`nDCG@10=0.610`、`one_hop` `hitGain=+0.833`、`abstention` `FP_fullMatch=0.000`、`ColdArchiveLeakage=0`）、`TestRelatedEvalContradictionRecall`（`ContradictionRecall@20=0.923 (12/13)`）与 `tests/integration/w4_dream_headless_test.go`。
+- 未验证项与已知边界：本机外部 `launchd`/`systemd --user` 定时调用 `scripts/dream-headless.sh` 及跨平台 `PreCompact` 真实宿主交互尚未在生产周期运行。

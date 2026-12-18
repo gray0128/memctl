@@ -2,7 +2,7 @@
 
 `memctl` 是管理 Agent 记忆仓库的单文件 Go 二进制。记忆以 Markdown 保存在独立的 Git 仓库，`memctl` 负责受管读写、本地提交与远端同步、Hook 上下文注入、内嵌 Web UI，以及需要人工确认的本地交互式和本机无头异步 Dreaming 整理。
 
-当前版本 `v0.19.0`。在线社区文档见 [memctl 文档站](https://gray0128.github.io/memctl/)，逐版改动见 [开发状态](./docs/STATUS.md)，发布产物见 [Releases](https://github.com/gray0128/memctl/releases)。
+当前版本 `v0.19.1`。在线社区文档见 [memctl 文档站](https://gray0128.github.io/memctl/)，逐版改动见 [开发状态](./docs/STATUS.md)，发布产物见 [Releases](https://github.com/gray0128/memctl/releases)。
 
 运行时依赖系统 Git；Node.js 仅用于前端构建；Dreaming 整理全程在本地 `dream --prepare` / `--propose` / `--apply` 协议中复用当前 Agent 会话或通过 [`scripts/dream-headless.sh`](./scripts/dream-headless.sh) 唤醒本机无头 Agent CLI 执行，不在本地读取模型 API 凭据，也不依赖 GitHub Actions。`version`、`help`、`install`、`dsh`、`pi`、`tag` 与 `update` 不访问记忆仓库。各平台与宿主组合的验证状态见 [平台与限制](#平台与限制)。
 

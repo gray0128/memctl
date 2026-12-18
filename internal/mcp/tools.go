@@ -72,7 +72,7 @@ func (s *Server) Tools() []Tool {
 	return []Tool{
 		{
 			Name:        "memory_read",
-			Description: "Read one file from the shared memory repository and return its fileRevision baseline. Read before every write. The default file is MEMORY.md.",
+			Description: "Read one file from the shared memory repository and return its rawContent, fileRevision baseline and 1-hop relatedFiles graph hints. Use before memory_write when rewriting or deleting existing entries; daily single-entry additions via memory_append do not need a prior read. The default file is MEMORY.md.",
 			Annotations: readOnlyAnnotations(),
 			InputSchema: map[string]any{
 				"type": "object",

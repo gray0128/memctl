@@ -107,6 +107,14 @@ func TestM02ToolsList(t *testing.T) {
 		if tool.Description == "" {
 			t.Errorf("%s has no description", tool.Name)
 		}
+		if tool.Name == "memory_read" {
+			if strings.Contains(tool.Description, "Read before every write") {
+				t.Errorf("memory_read description still demands reading before every write: %s", tool.Description)
+			}
+			if !strings.Contains(tool.Description, "memory_append") || !strings.Contains(tool.Description, "memory_write") {
+				t.Errorf("memory_read description must distinguish memory_write from memory_append: %s", tool.Description)
+			}
+		}
 		schema, ok := tool.InputSchema.(map[string]any)
 		if !ok {
 			t.Fatalf("%s schema is not an object", tool.Name)

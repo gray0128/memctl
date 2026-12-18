@@ -315,7 +315,7 @@ var files embed.FS
 
 兼容读取 `$STATE/INSTRUCTIONS.md` 作为用户显式创建的附加指引，不覆盖内嵌安全规则、不自动执行其中命令，输出时标明来源。升级不改写该文件；不存在时全部功能仍可运行。
 
-内嵌默认指引（`internal/assets/INSTRUCTIONS.md`，控制在 `<= 30` 行、`<= 1,500 B`，当前 `24` 行 / `1,496 B`）包含记忆读写契约与三要素写法（「规则/结论 + 实测验证依据（命令、输出或代码行）+ 常见陷阱警告」，多步排查允许紧跟 2 空格缩进子行），并区分 `--status hypothesis`（待复核假设）与 `--kind event`（只追加不删改的历史事件）。其「After an entry stops being true」一节是条目失效时的判定规则来源：状态型条目就地改写或删除，事件型条目追加并保留旧条目（代码级由 `EVENT_PROTECTED` 守卫拦截静默删改），记忆文件内不维护变更记录。类型划分与判定标准见 [10. 记忆更新与过期](./10-memory-lifecycle.md#3-记忆分类与处理规则)；本节只说明该规则由 `internal/assets/INSTRUCTIONS.md` 内嵌、随每次会话注入。
+内嵌默认指引（`internal/assets/INSTRUCTIONS.md`，控制在 `<= 30` 行、`<= 1,500 B`，当前 `25` 行 / `1,459 B`）包含受管写入边界（禁止直接编辑记忆文件或手动运行 Git）、收尾前写入持久事实的正负向边界、记忆读写契约（写操作串行且禁裸相对时间词）与三要素写法（「规则/结论 + 实测验证依据（命令、输出或代码行）+ 常见陷阱警告」，多步排查允许紧跟 2 空格缩进子行），并区分 `--status hypothesis`（待复核假设）与 `--kind event`（只追加不删改的历史事件）。其「After an entry stops being true」一节是条目失效时的判定规则来源：状态型条目就地改写或删除，事件型条目追加并保留旧条目（代码级由 `EVENT_PROTECTED` 守卫拦截静默删改），记忆文件内不维护变更记录。类型划分与判定标准见 [10. 记忆更新与过期](./10-memory-lifecycle.md#3-记忆分类与处理规则)；本节只说明该规则由 `internal/assets/INSTRUCTIONS.md` 内嵌、随每次会话注入。
 
 内嵌默认指引的「Organizing memory」一节是批量整理的入口规则：用户要求整理、去重、重构或跨会话提炼时，先执行 `memctl dream --prepare`，再用 `--propose` 提交结构化 `operations[]`（或完整目标文件 `files[]`），只生成待审阅提案；Agent 不得用 `memctl write` 直接改写记忆库，也不得自行 `--apply`。单条事实仍按 Writing 规则写入，协议见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md#23-本地当前-agent-交互式整理协议prepare--propose--apply)。
 

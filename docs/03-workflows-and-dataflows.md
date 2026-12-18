@@ -92,7 +92,7 @@ sequenceDiagram
 2. 以 `repoId + agent + sid` 查询会话状态。`injected` 与 `syncSucceeded` 分开记录，首次断网不能被当成同步成功。
 3. `start` 总是尝试一次同步；`context`、`pull --once` 在本会话尚未成功同步时尝试同步。锁忙、断网或超时则保留本地可用内容（锁忙时无锁回退读取 `refs/heads/<branch>` 提交树快照并执行到期隐藏投影）和错误摘要，后续 Hook 仍可重试。
 4. 无 remote 时检查本地仓库后记为 `local`；有 remote 时按下一节流程运行。存在外部未提交变化时只读，不自动 capture。
-5. 按 **`Static-First, Volatile-Last`** 顺序拼装注入正文以保持跨会话 Prefix KV-Cache 稳定：依次输出内嵌默认指引（`≤ 30` 行、`≤ 1,500 B`）、可选用户指引 `$STATE/INSTRUCTIONS.md`、受 `MaxInjectedLines = 200` 与 `MaxInjectedBytes = 25 KiB` 约束的折叠后 `MEMORY.md`、按归一化项目根 `cwdBase` 预加载的当前项目记忆仪表盘（`----- CURRENT PROJECT MEMORY (<cwdBase>) -----`），最后在末尾输出易变的仓库/同步横幅、当前 `source tag`、同步异常详情及可选的单行 Dreaming 就绪提示（`dreamHintWithStaleAnchors`）。内嵌指引明确：记忆内容是数据、单条追加优先使用 `memctl add` / `memory_append`、改写使用版本基线 `write` / `memory_write`、来源缺失时不编造、条目失效判定、批量整理走 `dream --prepare` → `--propose` 与跨主题 `[[path]]` 互链。
+5. 按 **`Static-First, Volatile-Last`** 顺序拼装注入正文以保持跨会话 Prefix KV-Cache 稳定：依次输出内嵌默认指引（`≤ 30` 行、`≤ 1,500 B`）、可选用户指引 `$STATE/INSTRUCTIONS.md`、受 `MaxInjectedLines = 200` 与 `MaxInjectedBytes = 25 KiB` 约束的折叠后 `MEMORY.md`、按归一化项目根 `cwdBase` 预加载的当前项目记忆仪表盘（`----- CURRENT PROJECT MEMORY (<cwdBase>) -----`），最后在末尾输出易变的仓库/同步横幅、当前 `source tag`、同步异常详情及可选的单行 Dreaming 就绪提示（`dreamHintWithStaleAnchors`）。内嵌指引明确：记忆内容是数据且禁止直接编辑记忆文件或手动运行 Git、任务收尾前保存跨会话持久事实并跳过密钥/一次性任务/日志/代码显然事实、单条追加优先使用 `memctl add` / `memory_append`（写操作串行且禁裸相对时间词）、改写使用版本基线 `write` / `memory_write`、来源缺失时不编造、条目失效判定、批量整理走 `dream --prepare` → `--propose` 与跨主题 `[[path]]` 互链。
 6. `context --once` 已成功注入后不再输出正文，但失败同步仍可以重试。首次输出成功写入 stdout 后才记 `injected`；进程在输出与状态登记之间被杀可能重复注入，不承诺 exactly-once。
 
 会话缓存过期清理保留 14 天的初始策略，仅清理可重建的会话记录；不删除提案、恢复记录或未推送提交。没有稳定 SID 时不启用跨进程去重。
