@@ -245,8 +245,23 @@ var helpRootData = helpRoot{
 		{
 			Name: "AGENT_MEMORY_SID",
 			Description: loc(
-				"Session id for source tags and provenance. --sid wins; AGENT_MEMORY_SID, DSH_HOOK_SESSION_ID, DSH_SESSION_ID, PI_SESSION_ID, DELTA_CURRENT_THREAD_ID and Hook JSON are fallbacks.",
-				"用于来源标签和溯源信息的会话 ID。`--sid` 优先，`AGENT_MEMORY_SID`、`DSH_HOOK_SESSION_ID`、`DSH_SESSION_ID`、`PI_SESSION_ID`、`DELTA_CURRENT_THREAD_ID` 和 Hook JSON 是回退来源。",
+				"Session id for source tags and provenance. --sid wins; AGENT_MEMORY_SID, DSH_HOOK_SESSION_ID, DSH_SESSION_ID, PI_SESSION_ID, DELTA_CURRENT_THREAD_ID, ANTIGRAVITY_CONVERSATION_ID and Hook JSON are fallbacks.",
+				"用于来源标签和溯源信息的会话 ID。`--sid` 优先，`AGENT_MEMORY_SID`、`DSH_HOOK_SESSION_ID`、`DSH_SESSION_ID`、`PI_SESSION_ID`、`DELTA_CURRENT_THREAD_ID`、`ANTIGRAVITY_CONVERSATION_ID` 和 Hook JSON 是回退来源。",
+			),
+		},
+		{
+			Name: "ANTIGRAVITY_CONVERSATION_ID",
+			Description: loc(
+				"Antigravity conversation id injected into terminal child processes; fallback after DELTA_CURRENT_THREAD_ID and before Hook JSON.",
+				"Antigravity 注入终端子进程的会话 ID，优先级位于 `DELTA_CURRENT_THREAD_ID` 之后、Hook JSON 之前。",
+			),
+		},
+		{
+			Name:    "AGENT_MEMORY_INCLUDE_SUBAGENTS",
+			Default: "off",
+			Description: loc(
+				"Set to 1 (or true, yes, on) to allow `start`, `sync` and `end` hooks to process subagent or workflow invocations (skipped by default).",
+				"设为 `1`（或 `true`、`yes`、`on`）时允许 `start`、`sync` 与 `end` Hook 处理子智能体或工作流调用（默认跳过）。",
 			),
 		},
 		{
@@ -514,7 +529,7 @@ var helpCommandData = []helpCommand{
 	{
 		Name: "add",
 		Usage: []string{
-			"memctl add <path> --fact TEXT [--heading TEXT] [--until YYYY-MM-DD] [--kind state|event|procedural] [--status verified|hypothesis] [--anchors LIST] [--index-summary TEXT] [--agent NAME] [--sid ID] [--json]",
+			"memctl add <path> --fact TEXT [--heading TEXT] [--until YYYY-MM-DD] [--kind state|event|procedural] [--status verified|hypothesis] [--anchors LIST] [--index-summary TEXT] [--project NAME] [--agent NAME] [--sid ID] [--json]",
 		},
 		Summary: loc("Append one memory entry inside the repository lock.", "在仓库排他锁内追加单条记忆。"),
 		Description: loc(
@@ -541,8 +556,8 @@ var helpCommandData = []helpCommand{
 				"可选的到期日期（YYYY-MM-DD），用于时效性记忆条目。",
 			)},
 			{Name: "--kind", Value: "state|event|procedural", Description: loc(
-				"Optional lifecycle kind written as `kind: <kind>`: `state` for a current fact rewritten when it changes, `event` for an append-only decision, release or incident (deleting it or changing its fact text or added date later returns EVENT_PROTECTED), `procedural` for a verified recipe. Other values are INVALID_ARGUMENT.",
-				"可选的生命周期类别，写为 `kind: <kind>`：`state` 表示随变化改写的当前状态，`event` 表示只追加不改写的决策、发布或事故记录（之后删除它或修改其事实正文、`added` 日期返回 `EVENT_PROTECTED`），`procedural` 表示经过验证的操作配方。其他取值返回 `INVALID_ARGUMENT`。",
+				"Optional lifecycle kind written as `kind: <kind>`: `state` for evolving drafts, current architecture, preferences or active constraints (rewritten when changed), `event` strictly for sealed releases, merges or incident milestones (recommended <= 600 B; deleting it or changing its fact text or added date later returns EVENT_PROTECTED), `procedural` for a verified recipe. Other values are INVALID_ARGUMENT.",
+				"可选的生命周期类别，写为 `kind: <kind>`：`state` 表示随变化改写的演进草稿、现行架构、偏好或当前约束，`event` 严格限于已定稿的发布、合并或事故里程碑（建议 `<= 600 B`；之后删除或修改其事实正文、`added` 日期返回 `EVENT_PROTECTED`），`procedural` 表示经过验证的操作配方。其他取值返回 `INVALID_ARGUMENT`。",
 			)},
 			{Name: "--status", Value: "verified|hypothesis", Description: loc(
 				"Optional verification status written as `status: <status>`. Use `hypothesis` for a conclusion that is not proven yet; `doctor` reports it as UNCONFIRMED_HYPOTHESIS and `dream --prepare` asks a later session to verify or remove it. Other values are INVALID_ARGUMENT.",
@@ -555,6 +570,10 @@ var helpCommandData = []helpCommand{
 			{Name: "--index-summary", Value: "TEXT", Description: loc(
 				"Optional one-line summary appended as ' — <summary>' when adding a new [[link]] to MEMORY.md ## Index.",
 				"可选的单行索引摘要，在向 MEMORY.md 的 ## Index 新增 [[链接]] 时以 ` — <摘要>` 追加。",
+			)},
+			{Name: "--project", Value: "NAME", Description: loc(
+				"Optional project name written as `[project: <name>]` in MEMORY.md ## Index (also tags an existing bare index line idempotently). Use when the topic file name differs from the repository name.",
+				"可选的项目名称，在 `MEMORY.md` 的 `## Index` 中写为 `[project: <name>]`（也会幂等补标既有的裸索引行）。主题文件名与仓库名不同时使用。",
 			)},
 			{Name: "--agent", Value: "NAME", Description: loc(
 				"Agent name for provenance. Falls back to AGENT_MEMORY_AGENT, then unknown.",
@@ -670,8 +689,8 @@ var helpCommandData = []helpCommand{
 		},
 		Summary: loc("Synchronize with the remote, or capture serial external edits.", "同步远端，或接收在 memctl 之外完成的编辑。"),
 		Description: loc(
-			"With no mode, starts a detached best-effort background sync and returns immediately with empty stdout; this is the automatic Hook path. `--wait` runs the remote sync in the foreground and reports the result. `--capture` commits edits made serially outside memctl, then starts background sync unless `--wait` is also set. Capture is refused while Git is in a merge, rebase, revert or cherry-pick state. `--agy` prints `{}` for Antigravity hooks. Every mode also distills the current session log into the local corpus cache when a transcript path is available: `--transcript` wins, otherwise the Hook JSON field `transcript_path` is used. Distillation is deterministic, redacted, bounded and never changes the exit code; AGENT_MEMORY_CORPUS=0 disables it.",
-			"不带模式时启动一个分离的后台同步并立即返回，stdout 为空；这是自动 Hook 路径，尽力执行，不等待结果。`--wait` 在前台执行远端同步并报告结果。`--capture` 提交在 memctl 之外串行完成的编辑，然后启动后台同步；同时提供 `--wait` 时改为前台同步。Git 处于 merge、rebase、revert 或 cherry-pick 状态时拒绝 `--capture`。`--agy` 为 Antigravity Hook 输出 `{}`。所有模式在能取得会话日志路径时，还会把当前会话日志确定性蒸馏进本地会话摘要缓存：`--transcript` 优先，否则使用 Hook JSON 的 `transcript_path`。蒸馏是确定性、已脱敏、有界的，且从不改变退出码；`AGENT_MEMORY_CORPUS=0` 可关闭。",
+			"With no mode, starts a detached best-effort background sync and returns immediately with empty stdout; this is the automatic Hook path. `--wait` runs the remote sync in the foreground and reports the result. `--capture` commits edits made serially outside memctl, then starts background sync unless `--wait` is also set. Capture is refused while Git is in a merge, rebase, revert or cherry-pick state. `--agy` prints `{\"decision\":\"\"}` for Antigravity hooks. Every mode also distills the current session log into the local corpus cache when a transcript path is available: `--transcript` wins, otherwise the Hook JSON field `transcript_path` is used. Distillation is deterministic, redacted, bounded and never changes the exit code; AGENT_MEMORY_CORPUS=0 disables it.",
+			"不带模式时启动一个分离的后台同步并立即返回，stdout 为空；这是自动 Hook 路径，尽力执行，不等待结果。`--wait` 在前台执行远端同步并报告结果。`--capture` 提交在 memctl 之外串行完成的编辑，然后启动后台同步；同时提供 `--wait` 时改为前台同步。Git 处于 merge、rebase、revert 或 cherry-pick 状态时拒绝 `--capture`。`--agy` 为 Antigravity Hook 输出 `{\"decision\":\"\"}`。所有模式在能取得会话日志路径时，还会把当前会话日志确定性蒸馏进本地会话摘要缓存：`--transcript` 优先，否则使用 Hook JSON 的 `transcript_path`。蒸馏是确定性、已脱敏、有界的，且从不改变退出码；`AGENT_MEMORY_CORPUS=0` 可关闭。",
 		),
 		Flags: []helpItem{
 			{Name: "--wait", Description: loc(
@@ -691,8 +710,8 @@ var helpCommandData = []helpCommand{
 				"读取最多 1 MiB 的 Hook JSON 并使用其中的会话 ID。JSON 无效时返回 2。",
 			)},
 			{Name: "--agy", Description: loc(
-				"Print `{}`, the empty Antigravity Hook envelope.",
-				"输出 `{}`，即 Antigravity 的空 Hook envelope。",
+				"Print `{\"decision\":\"\"}`, the Antigravity Stop hook envelope (also emitted when skipping a subagent/workflow invocation).",
+				"输出 `{\"decision\":\"\"}`，即 Antigravity Stop Hook envelope（跳过子智能体或工作流调用时同样输出）。",
 			)},
 			{Name: "--agent", Value: "NAME", Description: loc("Agent name for capture provenance.", "capture 溯源使用的 Agent 名称。")},
 			{Name: "--sid", Value: "ID", Description: loc("Session id for capture provenance.", "capture 溯源使用的会话 ID。")},
@@ -733,7 +752,7 @@ var helpCommandData = []helpCommand{
 		Flags: []helpItem{
 			{Name: "--stdin", Description: loc("Consume at most 1 MiB of Hook JSON. Invalid JSON exits 2.", "消费最多 1 MiB 的 Hook JSON。JSON 无效时返回 2。")},
 			{Name: "--agent", Value: "NAME", Description: loc("Agent name recorded in the session digest source tag and the session identity for capture provenance.", "会话摘要来源标签中的 Agent 名称，同时作为 capture 溯源的会话身份。")},
-			{Name: "--sid", Value: "ID", Description: loc("Session id recorded in the session digest source tag. Falls back to AGENT_MEMORY_SID, DSH_HOOK_SESSION_ID, DSH_SESSION_ID, PI_SESSION_ID, DELTA_CURRENT_THREAD_ID, then Hook JSON.", "会话摘要来源标签中的会话 ID。依次回退到 `AGENT_MEMORY_SID`、`DSH_HOOK_SESSION_ID`、`DSH_SESSION_ID`、`PI_SESSION_ID`、`DELTA_CURRENT_THREAD_ID` 和 Hook JSON。")},
+			{Name: "--sid", Value: "ID", Description: loc("Session id recorded in the session digest source tag. Falls back to AGENT_MEMORY_SID, DSH_HOOK_SESSION_ID, DSH_SESSION_ID, PI_SESSION_ID, DELTA_CURRENT_THREAD_ID, ANTIGRAVITY_CONVERSATION_ID, then Hook JSON.", "会话摘要来源标签中的会话 ID。依次回退到 `AGENT_MEMORY_SID`、`DSH_HOOK_SESSION_ID`、`DSH_SESSION_ID`、`PI_SESSION_ID`、`DELTA_CURRENT_THREAD_ID`、`ANTIGRAVITY_CONVERSATION_ID` 和 Hook JSON。")},
 			{Name: "--transcript", Value: "PATH", Description: loc("Absolute path of the host session log to distill into the local corpus cache. Takes precedence over the Hook JSON transcript_path.", "要蒸馏进本地会话摘要缓存的宿主会话日志绝对路径。优先于 Hook JSON 中的 `transcript_path`。")},
 		},
 		Output: []localizedText{
@@ -763,10 +782,10 @@ var helpCommandData = []helpCommand{
 		),
 		Flags: []helpItem{
 			{Name: "--agent", Value: "NAME", Description: loc("Agent name for session identity.", "用于会话身份的 Agent 名称。")},
-			{Name: "--sid", Value: "ID", Description: loc("Session id. Falls back to AGENT_MEMORY_SID, DSH_HOOK_SESSION_ID, DSH_SESSION_ID, PI_SESSION_ID, DELTA_CURRENT_THREAD_ID, then Hook JSON.", "会话 ID。依次回退到 `AGENT_MEMORY_SID`、`DSH_HOOK_SESSION_ID`、`DSH_SESSION_ID`、`PI_SESSION_ID`、`DELTA_CURRENT_THREAD_ID` 和 Hook JSON。")},
+			{Name: "--sid", Value: "ID", Description: loc("Session id. Falls back to AGENT_MEMORY_SID, DSH_HOOK_SESSION_ID, DSH_SESSION_ID, PI_SESSION_ID, DELTA_CURRENT_THREAD_ID, ANTIGRAVITY_CONVERSATION_ID, then Hook JSON.", "会话 ID。依次回退到 `AGENT_MEMORY_SID`、`DSH_HOOK_SESSION_ID`、`DSH_SESSION_ID`、`PI_SESSION_ID`、`DELTA_CURRENT_THREAD_ID`、`ANTIGRAVITY_CONVERSATION_ID` 和 Hook JSON。")},
 			{Name: "--stdin", Description: loc("Read at most 1 MiB of Hook JSON. Invalid JSON exits 2.", "读取最多 1 MiB 的 Hook JSON。JSON 无效时返回 2。")},
 			{Name: "--json", Description: loc("Emit the SessionStart hookSpecificOutput envelope.", "输出 SessionStart 的 hookSpecificOutput envelope。")},
-			{Name: "--agy", Description: loc("Emit the Antigravity injectSteps envelope.", "输出 Antigravity 的 injectSteps envelope。")},
+			{Name: "--agy", Description: loc("Emit the Antigravity injectSteps envelope (outputs `{\"injectSteps\":[]}` when skipping a subagent/workflow invocation unless AGENT_MEMORY_INCLUDE_SUBAGENTS=1).", "输出 Antigravity 的 injectSteps envelope（未设 `AGENT_MEMORY_INCLUDE_SUBAGENTS=1` 且为子智能体或工作流调用时跳过并输出 `{\"injectSteps\":[]}`）。")},
 		},
 		Output: []localizedText{
 			loc("Plain text context, or one JSON object with --json/--agy. No Git output on stdout.", "纯文本上下文，或带 `--json`/`--agy` 的单个 JSON 对象。stdout 不混入 Git 输出。"),
@@ -853,8 +872,8 @@ var helpCommandData = []helpCommand{
 		Usage:   []string{"memctl tag [--agent NAME] [--sid ID]"},
 		Summary: loc("Print the canonical session source URI.", "输出当前会话的规范来源 URI。"),
 		Description: loc(
-			"Prints `agent://<device>/<agent>/<sid>` for the current session. The agent comes from --agent or AGENT_MEMORY_AGENT; the device comes from AGENT_MEMORY_DEVICE or the hostname; the session id must come from --sid, AGENT_MEMORY_SID, DSH_HOOK_SESSION_ID, DSH_SESSION_ID, PI_SESSION_ID or DELTA_CURRENT_THREAD_ID. The command never reads stdin and never guesses a session from shared state.",
-			"输出当前会话的 `agent://<device>/<agent>/<sid>`。Agent 取自 `--agent` 或 `AGENT_MEMORY_AGENT`，设备取自 `AGENT_MEMORY_DEVICE` 或主机名，会话 ID 必须来自 `--sid`、`AGENT_MEMORY_SID`、`DSH_HOOK_SESSION_ID`、`DSH_SESSION_ID`、`PI_SESSION_ID` 或 `DELTA_CURRENT_THREAD_ID`。命令不读取 stdin，也不从共享状态推测会话。",
+			"Prints `agent://<device>/<agent>/<sid>` for the current session. The agent comes from --agent or AGENT_MEMORY_AGENT; the device comes from AGENT_MEMORY_DEVICE or the hostname; the session id must come from --sid, AGENT_MEMORY_SID, DSH_HOOK_SESSION_ID, DSH_SESSION_ID, PI_SESSION_ID, DELTA_CURRENT_THREAD_ID or ANTIGRAVITY_CONVERSATION_ID. The command never reads stdin and never guesses a session from shared state.",
+			"输出当前会话的 `agent://<device>/<agent>/<sid>`。Agent 取自 `--agent` 或 `AGENT_MEMORY_AGENT`，设备取自 `AGENT_MEMORY_DEVICE` 或主机名，会话 ID 必须来自 `--sid`、`AGENT_MEMORY_SID`、`DSH_HOOK_SESSION_ID`、`DSH_SESSION_ID`、`PI_SESSION_ID`、`DELTA_CURRENT_THREAD_ID` 或 `ANTIGRAVITY_CONVERSATION_ID`。命令不读取 stdin，也不从共享状态推测会话。",
 		),
 		Flags: []helpItem{
 			{Name: "--agent", Value: "NAME", Description: loc("Agent name; falls back to AGENT_MEMORY_AGENT.", "Agent 名称；回退到 `AGENT_MEMORY_AGENT`。")},
@@ -870,7 +889,7 @@ var helpCommandData = []helpCommand{
 		},
 		Examples: []helpExample{
 			{Command: "memctl tag --agent claude-code --sid \"$AGENT_MEMORY_SID\""},
-			{Command: "memctl tag", Note: loc("Works only when AGENT_MEMORY_SID, DSH_HOOK_SESSION_ID, DSH_SESSION_ID, PI_SESSION_ID or DELTA_CURRENT_THREAD_ID is set.", "仅在设置了 `AGENT_MEMORY_SID`、`DSH_HOOK_SESSION_ID`、`DSH_SESSION_ID`、`PI_SESSION_ID` 或 `DELTA_CURRENT_THREAD_ID` 时可用。")},
+			{Command: "memctl tag", Note: loc("Works only when AGENT_MEMORY_SID, DSH_HOOK_SESSION_ID, DSH_SESSION_ID, PI_SESSION_ID, DELTA_CURRENT_THREAD_ID or ANTIGRAVITY_CONVERSATION_ID is set.", "仅在设置了 `AGENT_MEMORY_SID`、`DSH_HOOK_SESSION_ID`、`DSH_SESSION_ID`、`PI_SESSION_ID`、`DELTA_CURRENT_THREAD_ID` 或 `ANTIGRAVITY_CONVERSATION_ID` 时可用。")},
 		},
 		Notes: []localizedText{
 			loc("`wrap` exports AGENT_MEMORY_SID to its child, so a wrapped program can call tag without --sid.", "`wrap` 会向子进程导出 `AGENT_MEMORY_SID`，因此被包装程序可以不带 `--sid` 调用 `tag`。"),
@@ -994,7 +1013,7 @@ var helpCommandData = []helpCommand{
 	{
 		Name: "doctor",
 		Usage: []string{
-			"memctl doctor [--json] [--fix] [--workspace DIR]",
+			"memctl doctor [--json] [--fix] [--workspace DIR [--all-projects]]",
 			"memctl doctor --telemetry [--days N] [--json]",
 		},
 		Summary: loc("Diagnose the repository; optionally apply deterministic fixes or summarize local telemetry.", "诊断仓库，可选执行确定性修复或汇总本地遥测统计。"),
@@ -1005,7 +1024,8 @@ var helpCommandData = []helpCommand{
 		Flags: []helpItem{
 			{Name: "--json", Description: loc("Print the diagnostic report or telemetry summary as JSON.", "以 JSON 输出诊断报告或遥测汇总。")},
 			{Name: "--fix", Description: loc("Apply deterministic fixes and print the resulting report.", "执行确定性修复并输出修复后的报告。")},
-			{Name: "--workspace", Value: "DIR", Description: loc("Optional code workspace directory for read-only `STALE_CODE_ANCHOR` checking.", "可选的代码工作区目录，用于只读检查 `STALE_CODE_ANCHOR` 锚点漂移。")},
+			{Name: "--workspace", Value: "DIR", Description: loc("Optional code workspace directory for read-only `STALE_CODE_ANCHOR` checking (scoped to that workspace's project by default).", "可选的代码工作区目录，用于只读检查 `STALE_CODE_ANCHOR` 锚点漂移（默认仅检查归属该工作区项目的条目）。")},
+			{Name: "--all-projects", Description: loc("Only with --workspace. Check `STALE_CODE_ANCHOR` across every project instead of scoping to the workspace project. Cannot be combined with --telemetry.", "仅用于 `--workspace`。跨全部项目检查 `STALE_CODE_ANCHOR`，而不是仅检查当前工作区项目；不能与 `--telemetry` 联用。")},
 			{Name: "--telemetry", Description: loc("Summarize anonymized local search and read telemetry under AGENT_MEMORY_STATE.", "汇总 AGENT_MEMORY_STATE 下的本地脱敏检索与读取遥测指标。")},
 			{Name: "--days", Value: "N", Description: loc("Only with --telemetry. Lookback window in days; defaults to 7.", "仅用于 `--telemetry`。回溯统计天数，默认 7。")},
 		},
@@ -1053,7 +1073,7 @@ var helpCommandData = []helpCommand{
 			{Name: "--include-all-files", Description: loc("Only with --prepare. Return full content for every managed memory file instead of summarizing non-project topic files.", "只用于 `--prepare`。返回全部受管记忆文件的完整正文，而不对非当前项目主题文件做目录摘要折叠。")},
 			{Name: "--agent", Value: "NAME", Description: loc("Only with --prepare. Session identity used to refresh the calling session digest. Resolved from the hook environment when omitted.", "只用于 `--prepare`。用于刷新调用会话摘要的会话身份，省略时按 Hook 环境解析。")},
 			{Name: "--sid", Value: "ID", Description: loc("Only with --prepare. Session id used to refresh the calling session digest. Resolved from the hook environment when omitted.", "只用于 `--prepare`。用于刷新调用会话摘要的会话 ID，省略时按 Hook 环境解析。")},
-			{Name: "--list", Description: loc("List persisted proposals by createdAt descending.", "按创建时间倒序列出已保存提案。")},
+			{Name: "--list", Description: loc("List persisted proposals by createdAt descending. Each ready proposal includes derived `headDrifted: true` when its baseHead no longer matches repository HEAD.", "按创建时间倒序列出已保存提案。当 `ready` 提案的 `baseHead` 与当前仓库 `HEAD` 不一致时，只读派生 `headDrifted: true`。")},
 			{Name: "--limit", Value: "N", Description: loc("Only with --list. Page size; default 50, maximum 200.", "只用于 `--list`。分页大小，默认 50，最多 200。")},
 			{Name: "--show", Value: "ID", Description: loc("Print a persisted proposal as JSON.", "以 JSON 输出已保存的提案。")},
 			{Name: "--apply", Value: "ID", Description: loc("Apply a reviewed proposal through the managed transaction.", "通过受管事务应用已审阅的提案。")},

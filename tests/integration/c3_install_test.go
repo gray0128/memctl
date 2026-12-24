@@ -312,9 +312,15 @@ func TestC3EmbeddedTemplatesCoverR01(t *testing.T) {
 	if err != nil {
 		t.Fatalf("antigravity hooks were not written: %v", err)
 	}
-	for _, want := range []string{`"agent-memory"`, "start --agent antigravity --stdin --agy", `"PostInvocation"`} {
+	for _, want := range []string{`"agent-memory"`, "start --agent antigravity --stdin --agy", "sync --agent antigravity --stdin --agy", `"Stop"`} {
 		if !strings.Contains(string(agyHooks), want) {
 			t.Fatalf("antigravity hooks missing %q:\n%s", want, agyHooks)
 		}
+	}
+	if strings.Contains(string(agyHooks), `"PostInvocation"`) {
+		t.Fatalf("antigravity hooks must not include PostInvocation:\n%s", agyHooks)
+	}
+	if count := strings.Count(string(agyHooks), "memctl"); count != 2 {
+		t.Fatalf("expected two managed antigravity commands, got %d:\n%s", count, agyHooks)
 	}
 }

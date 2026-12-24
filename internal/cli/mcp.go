@@ -12,6 +12,7 @@ import (
 	"github.com/gray0128/memctl/internal/app"
 	"github.com/gray0128/memctl/internal/hookio"
 	"github.com/gray0128/memctl/internal/mcp"
+	"github.com/gray0128/memctl/internal/memerr"
 )
 
 // runMCP implements `mcp --agent NAME [--sid ID]`: it serves the memory tools
@@ -55,10 +56,15 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer, version st
 		service.EnableBackgroundSync()
 	}
 
+	resolvedAgent := hookio.ResolveAgent(agent, os.Getenv)
 	resolvedSID, sidOrigin := hookio.ResolveSIDWithOrigin(sid, os.Getenv, hookio.Input{})
+	resolvedSID = hookio.NormalizeSID(resolvedSID, resolvedAgent)
+	if hookio.HasControlChar(resolvedSID) {
+		return fail(stderr, "mcp", memerr.New(memerr.InvalidArgument, "sid contains a control character"))
+	}
 	mcp.SetServerVersion(version)
 	server := mcp.NewServer(service, mcp.Session{
-		Agent:         hookio.ResolveAgent(agent, os.Getenv),
+		Agent:         resolvedAgent,
 		SessionID:     resolvedSID,
 		SessionOrigin: sidOrigin,
 		Device:        hookio.ResolveDevice(os.Getenv),

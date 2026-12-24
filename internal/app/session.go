@@ -306,7 +306,7 @@ func (a *App) buildSessionBody(ctx context.Context, opts SessionOptions, out *Se
 			valueOrUnknown(out.RemoteState), valueOrUnknown(out.ReasonCode))
 	}
 	if out.SyncState != SessionSyncNoRepo && readErr == nil {
-		if hint := a.dreamHintWithStaleAnchors(out.RepoID, staleAnchorCount); hint != "" {
+		if hint := a.dreamHintWithStaleAnchors(ctx, out.RepoID, staleAnchorCount); hint != "" {
 			b.WriteString(hint)
 		}
 	}
@@ -322,16 +322,25 @@ const (
 // dreamHint returns an optional single-line Dreaming hint from read-only local
 // state in $STATE/repos/<repoId>/ when the repository is readable.
 func (a *App) dreamHint(repoID string) string {
-	return a.dreamHintWithStaleAnchors(repoID, 0)
+	return a.dreamHintWithStaleAnchors(context.Background(), repoID, 0)
 }
 
-func (a *App) dreamHintWithStaleAnchors(repoID string, staleAnchorCount int) string {
+func (a *App) dreamHintWithStaleAnchors(ctx context.Context, repoID string, staleAnchorCount int) string {
 	proposals := dream.OpenStore(a.cfg.StateDir, repoID).List(dream.DefaultListLimit)
+	currentHead := ""
+	headLoaded := false
 	readyCount := 0
 	var lastApplied time.Time
 	hasApplied := false
 	for _, p := range proposals {
 		if p.Status == dream.StatusReady {
+			if p.BaseHead != "" && !headLoaded {
+				currentHead = a.snapshotHead(ctx)
+				headLoaded = true
+			}
+			if isProposalHeadDrifted(p, currentHead) {
+				continue
+			}
 			readyCount++
 			continue
 		}

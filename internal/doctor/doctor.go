@@ -224,7 +224,7 @@ func CheckWithOptions(ctx context.Context, repoPath string, opts CheckOptions) (
 	report.Issues = append(report.Issues, checkNearDuplicates(parsed, now)...)
 	report.Issues = append(report.Issues, checkContradictions(parsed, now)...)
 	if strings.TrimSpace(opts.WorkspacePath) != "" {
-		report.Issues = append(report.Issues, checkStaleCodeAnchors(ctx, opts.WorkspacePath, parsed, now)...)
+		report.Issues = append(report.Issues, checkStaleCodeAnchors(ctx, opts.WorkspacePath, parsed, now, opts.AllProjects)...)
 	}
 
 	gitIssues, repoState, err := checkGitState(ctx, repoPath)

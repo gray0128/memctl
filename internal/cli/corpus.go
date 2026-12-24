@@ -66,6 +66,7 @@ func collectCorpusWithOverride(cfg config.Config, agent, sid, transcript, cwd st
 		TranscriptPath:    path,
 		Cwd:               cwd,
 		OverrideCwd:       overrideCwd,
+		RepoPath:          cfg.RepoPath,
 		Device:            hookio.ResolveDevice(os.Getenv),
 		SuspiciousMatcher: doctor.ContainsSuspiciousInstruction,
 		GitRun:            git.Run,
@@ -88,15 +89,17 @@ func collectCorpusWithOverride(cfg config.Config, agent, sid, transcript, cwd st
 // documented resolution order so a payload-only invocation still records the
 // right source tag.
 func collectCorpusFromHook(cfg config.Config, agentFlag, sidFlag, explicit string, payload hookio.Input) {
-	collectCorpusFromPayload(cfg,
-		hookio.ResolveAgent(agentFlag, os.Getenv),
-		hookio.ResolveSID(sidFlag, os.Getenv, payload),
-		explicit, payload)
+	agent := hookio.ResolveAgent(agentFlag, os.Getenv)
+	sid := hookio.NormalizeSID(hookio.ResolveSID(sidFlag, os.Getenv, payload), agent)
+	collectCorpusFromPayload(cfg, agent, sid, explicit, payload)
 }
 
 // collectCorpusFromPayload resolves the transcript path and starts one
 // bounded collection.
 func collectCorpusFromPayload(cfg config.Config, agent, sid, explicit string, payload hookio.Input) {
+	if payload.IsSubagentOrWorkflow() && !hookio.IncludeSubagents(os.Getenv) {
+		return
+	}
 	transcript := explicit
 	if transcript == "" {
 		transcript = payload.TranscriptPath

@@ -185,3 +185,12 @@
 - 验证日期与环境：2026-12-16，`darwin/arm64`，Go `1.27.4`，Node `v26.13.1`。
 - 已通过的验收项：`make test`（`web` `18` 文件 `103/103`、`plugins/dsh` `18/18`、`plugins/pi` `22/22`、`go test ./...` 含 `161` 个集成用例）、`go vet ./...`、`gofmt -l cmd internal tests`、`TestStatusMarkdownCharBudget`、`TestSearchEvalBenchmark`（L1 Overall `MRR@5=0.604`、`Recall@5=0.625`、`nDCG@10=0.610`、`one_hop` `hitGain=+0.833`、`abstention` `FP_fullMatch=0.000`、`ColdArchiveLeakage=0`）、`TestRelatedEvalContradictionRecall`（`ContradictionRecall@20=0.923 (12/13)`）与 `tests/integration/w4_dream_headless_test.go`。
 - 未验证项与已知边界：本机外部 `launchd`/`systemd --user` 定时调用 `scripts/dream-headless.sh` 及跨平台 `PreCompact` 真实宿主交互尚未在生产周期运行。
+
+## T148：内嵌指引优化与 `v0.19.1` 发布
+
+- 状态：已完成。
+- 目标与范围：在 `<= 30` 行、`<= 1,500 B` 门禁内重构内嵌 `internal/assets/INSTRUCTIONS.md`（`25` 行 / `1,459 B`），补齐禁止直接编辑记忆文件或手动执行 Git 红线、收尾前保存高价值持久事实的正负向边界、写操作串行与禁裸相对时间词提示，以及从 `source tag` / `DELTA_CURRENT_THREAD_ID` 传递 `sid` 的规则；修正 `internal/mcp/tools.go` 中 `memory_read` 的过时描述，明确仅在 `memory_write` 改写或删除前需要读取基线而 `memory_append` 无需预读；同步 `docs/03`–`05`、`README.md`、`STATUS.md` 并发布 `v0.19.1`。
+- 对应契约：[03 §2.1](../03-workflows-and-dataflows.md)、[04 §6](../04-ui-and-cli-specification.md#6-单文件打包)、[05 §2](../05-validation-and-delivery.md#2-稳定验收场景)、[09 §4.4](../09-mcp-memory-tools.md#44-工具集)。
+- 验证日期与环境：2026-12-18，`darwin/arm64`，Go `1.27.4`，Node `v26.13.1`。
+- 已通过的验收项：`make test`（`web`、`plugins/dsh`、`plugins/pi` 与 `go test ./...` 全量通过，含 `R01`、`M02`、`T141` 与 `TestStatusMarkdownCharBudget`）、`go vet ./...`、`gofmt -l cmd internal tests` 与 `git diff --check`。
+- 未验证项与已知边界：无新增未验证项；既有平台与宿主交互边界见 [开发状态](../STATUS.md#当前事实)。

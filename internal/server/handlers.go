@@ -30,7 +30,8 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 // handleFile returns one file's metadata and raw text with its ETag.
 func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
 	relPath := r.PathValue("path")
-	file, err := s.app.ReadFile(r.Context(), relPath)
+	ctx := app.WithTelemetryContext(r.Context(), "web", "")
+	file, err := s.app.ReadFile(ctx, relPath)
 	if err != nil {
 		s.writeAppError(w, err)
 		return
@@ -87,6 +88,7 @@ func (s *Server) handleEntries(w http.ResponseWriter, r *http.Request) {
 		Sort:               query.Get("sort"),
 		Limit:              limit,
 		Offset:             offset,
+		Channel:            "web",
 	})
 	if err != nil {
 		s.writeAppError(w, err)

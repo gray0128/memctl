@@ -679,3 +679,100 @@ func TestOmpDigestCoversD06(t *testing.T) {
 		t.Fatalf("turns = %+v", digest.Turns)
 	}
 }
+
+// TestAntigravityPathExclusionAndVotingCoversC03 verifies C-03 exclusion rules
+// and pure-Go `.git` root voting (both directory and worktree file `.git`) for
+// Antigravity Desktop transcripts without run_command.Cwd.
+func TestAntigravityPathExclusionAndVotingCoversC03(t *testing.T) {
+	home := "/Users/tester"
+	repoPath := "/Users/tester/custom-memory"
+	t.Setenv("AGENT_MEMORY_DIR", "/Users/tester/env-memory")
+
+	excluded := []string{
+		"",
+		"relative/path.go",
+		home,
+		filepath.Join(home, ".gemini", "config", "hooks.json"),
+		filepath.Join(home, ".gemini", "antigravity", "brain", "s1", "transcript.jsonl"),
+		filepath.Join(home, ".agents", "skills", "foo", "SKILL.md"),
+		filepath.Join(home, ".agent-memory", "config.json"),
+		filepath.Join(home, ".claude", "settings.json"),
+		filepath.Join(home, ".codex", "config.toml"),
+		filepath.Join(home, ".codebuddy", "settings.json"),
+		filepath.Join(home, ".workbuddy", "settings.json"),
+		filepath.Join(home, ".dsh", "config.json"),
+		filepath.Join(home, ".pi", "agent", "settings.json"),
+		filepath.Join(home, ".omp", "agent", "settings.json"),
+		filepath.Join(home, "memory", "MEMORY.md"),
+		filepath.Join(repoPath, "notes", "topic.md"),
+		"/Users/tester/env-memory/MEMORY.md",
+		"/tmp/plan.md",
+		"/private/tmp/plan.md",
+		"/var/folders/ab/cd/T/scratch.md",
+		filepath.Join(os.TempDir(), "scratch.md"),
+	}
+	for _, p := range excluded {
+		if !isExcludedAntigravityPath(p, home, repoPath) {
+			t.Errorf("isExcludedAntigravityPath(%q) = false, want true", p)
+		}
+	}
+	allowed := "/work/memctl/internal/app/entries.go"
+	if isExcludedAntigravityPath(allowed, home, repoPath) {
+		t.Fatalf("isExcludedAntigravityPath(%q) = true, want false", allowed)
+	}
+
+	// Verify pure-Go .git root walk-up (both .git dir and linked worktree .git file)
+	// and tie-breaking by earliest seen.
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("eval temp dir: %v", err)
+	}
+	fakeHome := filepath.Join(base, "home")
+	projDir := filepath.Join(base, "proj-a")
+	wtDir := filepath.Join(base, "proj-wt")
+	if err := os.MkdirAll(filepath.Join(projDir, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(projDir, "internal", "app"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(projDir, "cmd", "memctl"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wtDir, "pkg"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtDir, ".git"), []byte("gitdir: /somewhere\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	voter := &antigravityPathVoter{
+		home: fakeHome,
+		exclude: func(p string) bool {
+			return isExcludedAntigravityHostOrRepoPath(p, fakeHome, "") || isSameOrInsideDir(p, "/tmp")
+		},
+		counts: make(map[string]int),
+	}
+	voter.add(filepath.Join(fakeHome, "memory", "MEMORY.md"))
+	voter.add(filepath.Join(fakeHome, ".agents", "skills", "foo", "SKILL.md"))
+	voter.add("/tmp/plan.md")
+	voter.add(filepath.Join(projDir, "internal", "app", "entries.go"))
+	voter.add(filepath.Join(wtDir, "pkg", "a.go"))
+	voter.add(filepath.Join(projDir, "cmd", "memctl", "main.go"))
+	if got := voter.winner(); got != projDir {
+		t.Fatalf("voter.winner() = %q, want %q", got, projDir)
+	}
+
+	// Tie-break by earliest seen when vote counts match.
+	tie := &antigravityPathVoter{
+		home: fakeHome,
+		exclude: func(p string) bool {
+			return isExcludedAntigravityHostOrRepoPath(p, fakeHome, "")
+		},
+		counts: make(map[string]int),
+	}
+	tie.add(filepath.Join(wtDir, "pkg", "a.go"))
+	tie.add(filepath.Join(projDir, "internal", "app", "entries.go"))
+	if got := tie.winner(); got != wtDir {
+		t.Fatalf("tie voter.winner() = %q, want earliest %q", got, wtDir)
+	}
+}

@@ -32,7 +32,7 @@ depends-on: [memctl-contracts]
 
 ## 2. 受管写入事务
 
-Agent 日常追加单条记忆时通过 CLI `add` 或 MCP `memory_append` 在仓库排他锁内直接基于最新磁盘原文插入指定小节末尾，并同事务幂等维护 `MEMORY.md` 的 `## Index` 链接（无需预先传入 `fileRevision`）；整文件改写或重构则通过 CLI `read`/`write` 或 MCP `memory_read`/`memory_write` 取得文件和修订并提交完整新文本；UI 条目操作先由 vault 生成局部变更计划。这些入口最终进入同一受管事务。
+Agent 日常追加单条记忆时通过 CLI `add` 或 MCP `memory_append` 在仓库排他锁内直接基于最新磁盘原文插入指定小节末尾，并同事务幂等维护 `MEMORY.md` 的 `## Index` 链接（无需预先传入 `fileRevision`）；两者接受可选 `project` 参数（CLI `--project` / MCP `project`），新建索引行或目标文件已有索引行但尚不满足 `vault.MatchIndexLine` 时，均在同一写事务内幂等补写 `[project: <name>]` 标签（单行且不含 `[`、`]`、`;`），保持文件名匹配规则不变。整文件改写或重构则通过 CLI `read`/`write` 或 MCP `memory_read`/`memory_write` 取得文件和修订并提交完整新文本；UI 条目操作先由 vault 生成局部变更计划。这些入口最终进入同一受管事务。
 
 ```mermaid
 sequenceDiagram
@@ -102,7 +102,7 @@ sequenceDiagram
 - 当 `MEMORY.md` 的 `## Index` 段落中与当前 `cwdBase` 无关的索引行超过 `MaxUnrelatedIndexLines = 20` 条时，注入视图仅保留前 20 条并将剩余 `N` 条折叠为 `[+N other project topics omitted; query with 'memctl entries --q <keyword>']`（`memctl read MEMORY.md` 与磁盘原文保持完整不折叠）。
 - 当折叠后的 `MEMORY.md` 仍超过 `200` 行或 `25 KiB` 时，优先保留顶层标题、`## Working preferences` 段落与当前项目关联 `## Index` 索引行，在完整 UTF-8 行边界截断并在末尾输出 `MemoryTruncatedNotice`（`[agent-memory] MEMORY.md truncated at 200 lines / 25 KiB; run 'memctl dream --prepare' to move details into notes/.`），不输出被截断但未标记的「完整 MEMORY.md」。
 - 在 `25 KiB` 总预算余量内，扫描匹配 `notes/<cwdBase>.md`、`notes/<cwdBase>-*.md`（大小写不敏感）及 `MEMORY.md` `## Index` 中带 `[project: <cwdBase>]` 元数据的关联主题文件，排除 `kind: event` 与已过 `until` 日期的条目后，按有效近度日期 `EffectiveRecencyDate()`（`max(added, verified)`）倒序提取有效条目，组装为 `----- CURRENT PROJECT MEMORY (<cwdBase>) -----` 段落（每行格式为 `- [<relPath>] <entry>`）。
-- 末尾易变区依次输出仓库/同步状态行、`source tag`、同步异常详情及单行 Dreaming 提示：优先提示待审阅的 `ready` 提案数，其次提示显式 `anchors:` 缺失触发的 `STALE_CODE_ANCHOR` 计数，其次在同时满足「未消费会话 `>= 5` 个」与「距上次 `apply >= 24` 小时」双门限时提示运行 `memctl dream --prepare`。宿主不支持注入的适配器依靠全局指引显式读取，不伪造注入成功。
+- 末尾易变区依次输出仓库/同步状态行、`source tag`、同步异常详情及单行 Dreaming 提示：优先提示待审阅的 `ready` 提案数（统计 `StatusReady` 提案时通过无锁只读 Git 引用 `git.SnapshotCommit` 核对 `BaseHead == HEAD`，严禁申请 `.git/memctl.lock`；已漂移提案不改写磁盘文件，并从 `ready proposal(s) pending review` 启动提示中排除，避免遮蔽后续提示），其次提示显式 `anchors:` 缺失触发的 `STALE_CODE_ANCHOR` 计数，其次在同时满足「未消费会话 `>= 5` 个」与「距上次 `apply >= 24` 小时」双门限时提示运行 `memctl dream --prepare`。宿主不支持注入的适配器依靠全局指引显式读取，不伪造注入成功。
 
 ## 4. 同步与后台任务
 
@@ -205,7 +205,7 @@ CLI 使用同一 `resolve` 接口，不由 Hook 指示 Agent 自行执行不受�
 
 1. **准备整理基线与语料（`--prepare` / `memory_dream_prepare`）**：先刷新当前调用会话摘要并触发本机宿主会话目录补扫（`ResolveProjectRoot` 归一化目录与 `git worktree` 并按修改时间增量刷新）；在仓库锁内确认工作树干净、无未完成事务或冲突，固定 `baseHead` 和 `baseRevision`（不要求已配置远端，也不要求存在工作流文件），运行与 `doctor` 相同的静态扫描（含解析到有效代码工作区时的 `STALE_CODE_ANCHOR`、`STALE_HYPOTHESIS`、`CONTRADICTION_CANDIDATE`、`TOPIC_BLOAT` 与 `NEAR_DUPLICATE`）。默认仅完整返回 `MEMORY.md` 与当前/目标项目关联主题文件（其余主题文件折叠为标题与行数摘要，传入 `--include-all-files` 可展开全库），返回最多 12 个未消费 `SessionDigest[]`（附带 `toolOutcomes`）与最多 20 条 `relatedExistingEntries`（空会话时仍置顶召回假设与漂移锚点），并将本批会话写成 `prepare-<bundleId>.json`（及兼容 `prepare.json`）快照。
 2. **提交结构化提案（`--propose --stdin` / `memory_dream_propose`）**：Agent 可在两条互斥通道中二选一提交变更：首选结构化 `operations[]`（`append_entry`、`replace_entry`、`delete_entry`，支持 `targetEntryIds` 跨基线文件多目标归并、`replace_entry` 在无新会话时省略 `sessionIndices` 继承基线来源 UNION 与最新 `added` 日期、`detailLines`、`anchors` 与 `verified: true` 核验续期），或用于整文件重排的 `files[]` + `newMemories[]`；也可传入 `reviewedSessionIndices` 将已审阅但无新产出的会话标为已消费（支持单独提交纯审阅提案）。本地 Go 代码校验相对时间词守卫（`CheckRelativeTime`）、来源绑定、`.git`/`.github` 等受保护路径、30 天到期删除闸门、`kind: event` 防删改守卫与断链/孤立文件规则，直接在 `$STATE/repos/<repoId>/proposals/` 持久化 `runner: "local-agent"`、`status: "ready"` 的 `DreamProposal` 与 `patchHash`，全程不修改主库。
-3. **无头异步调度边界（`scripts/dream-headless.sh`）**：外部调度器（如 `launchd` / `systemd --user`）运行脚本时先获取每项目原子锁，检查双门限（未消费会话 `>= 5` 个且距上次 `apply >= 24` 小时，或存在 `STALE_CODE_ANCHOR`）后以 `AGENT_MEMORY_CORPUS=0` 调用 `--agent-cmd` 生成本地 `ready` 提案；脚本**绝不**执行 `memctl dream --apply`，待审阅提案会在下次会话启动尾部单行提示用户确认。
+3. **无头异步调度边界（`scripts/dream-headless.sh`）**：外部调度器（如 `launchd` / `systemd --user`）运行脚本时先获取每项目原子锁，检查双门限（未消费会话 `>= 5` 个且距上次 `apply >= 24` 小时，或存在 `STALE_CODE_ANCHOR`）后以 `AGENT_MEMORY_CORPUS=0` 调用 `--agent-cmd` 生成本地 `ready` 提案；脚本**绝不**执行 `memctl dream --apply`，未漂移的待审阅提案会在下次会话启动尾部单行提示用户确认（`BaseHead != HEAD` 的漂移提案不改写磁盘状态，仅在启动提示中排除并在 `dream --list`、`dream --show`、`GET /api/v1/dream` 派生标注 `headDrifted: true`）。
 4. **显式确认与应用（`ApplyDream`）**：用户确认的是已有 `proposalId + patchHash`。应用入口只有 CLI `dream --apply` 与 Web UI「整理」视图，MCP 不提供应用工具。应用时不重新运行模型；在仓库锁内检查原始基线，过期则标为 `stale` 并要求重新生成。存在文件变更时交由受管事务提交并记录 `appliedCommit`；纯审阅提案（`len(changes) == 0`）在锁内复核工作树干净与 `baseRevision` 一致后直接标为 `applied`，不产生空 Git 提交。随后按提案记录的摘要哈希幂等地写回 `consumedBy`/`consumedRevision`（摘要内容已变化的项跳过并在 `warnings` 列出）并唤起同步。若提交后提案状态未更新就中断，先按事务恢复结果补齐状态，再处理重试。重复 apply 返回同一结果。
 
 初版整份提案确认或拒绝；逐 hunk 应用会改变依赖关系，暂不提供。用户需要部分采纳时通过普通受管编辑完成选定修改，或重新生成提案；不能篡改已有提案后继续使用原 `patchHash`。相似但矛盾的记忆保留来源供审阅，不以字符串去重代替事实判断。
@@ -233,3 +233,5 @@ HTTP 接入复用同一探测、计划与安装实现，不重复实现合并与
 持久化最近一次同步阶段、原因码、开始/结束时间和提交 hash。日志不记录 Hook prompt、Token、含凭据的 URL 或完整记忆正文。详细 Diff 由用户显式打开审计接口读取。
 
 `doctor` 检查运行状态与 Git 状态是否一致，发现孤立操作记录、遗留索引锁或异常退出时给出具体恢复入口，不自动删除未知锁。锁持有者的 PID 和时间只用于显示；进程是否退出不替代内核锁及 Git 状态检查。
+
+本地读取与检索遥测（`$STATE/repos/<repoId>/telemetry/events-YYYY-MM-DD.jsonl`）仅记录显式外部通道（`mcp`、`cli`、`web`），排除 `SessionStart`（`PrepareSession`）、`AppendEntry` 等内部 `app` 读取。汇总 `searchToReadRate` 时要求检索与读取事件均具备非空且相等的 `sidHash`（`s.ev.SIDHash != "" && s.ev.SIDHash == reads[k].ev.SIDHash`），防止空哈希在时间窗口内发生跨会话伪关联。

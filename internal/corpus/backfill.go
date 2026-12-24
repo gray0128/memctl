@@ -53,6 +53,9 @@ type BackfillRequest struct {
 	// Home is the session-store root. An empty value resolves the current
 	// user's home directory.
 	Home string
+	// RepoPath optionally identifies the memory repository directory to exclude
+	// during Antigravity path inference.
+	RepoPath string
 	// WroteMemory reports whether a session already produced a commit with
 	// its trailer. It is optional; a nil callback records false.
 	WroteMemory func(sid string) bool
@@ -106,11 +109,12 @@ func Backfill(cache *Cache, req BackfillRequest) BackfillResult {
 	expired := func() bool { return !now().Before(deadline) }
 
 	sweep := &sweep{
-		result:  &result,
-		expired: expired,
-		now:     now,
-		gitRun:  req.GitRun,
-		roots:   make(map[string]string),
+		result:   &result,
+		expired:  expired,
+		now:      now,
+		gitRun:   req.GitRun,
+		roots:    make(map[string]string),
+		repoPath: req.RepoPath,
 	}
 	projectRoot := ""
 	if req.Cwd != "" {
@@ -143,6 +147,8 @@ func Backfill(cache *Cache, req BackfillRequest) BackfillResult {
 	collector := Collector{
 		Device:            req.Device,
 		Cwd:               collectorCwd,
+		Home:              req.Home,
+		RepoPath:          req.RepoPath,
 		SuspiciousMatcher: req.SuspiciousMatcher,
 		Now:               now,
 		GitRun:            req.GitRun,
@@ -315,6 +321,7 @@ type sweep struct {
 	roots         map[string]string
 	targetKey     string
 	targetProject string
+	repoPath      string
 }
 
 // cutoff is the oldest modification time a log may have to enter the pool.
@@ -784,7 +791,7 @@ func sniffAntigravityStore(home string, sweep *sweep) []candidate {
 			if sweep.expired() {
 				return out
 			}
-			cwd, _ := sniffAntigravityFile(path)
+			cwd, _ := sniffAntigravityFileWithContext(path, home, sweep.repoPath)
 			if cwd == "" || !sweep.matchesTarget(sweep.resolveRoot(cwd)) {
 				sweep.result.SkippedProject++
 				continue
@@ -807,15 +814,19 @@ func sniffCodexFile(path string) (string, string) {
 	return sniffCodex(stream.reader)
 }
 
-// sniffAntigravityFile reads a transcript's working directory from the first
-// tool call that records one.
+// sniffAntigravityFile reads a transcript's working directory from its
+// explicit Cwd metadata or tool path voting.
 func sniffAntigravityFile(path string) (string, string) {
+	return sniffAntigravityFileWithContext(path, "", "")
+}
+
+func sniffAntigravityFileWithContext(path, home, repoPath string) (string, string) {
 	stream, err := openSessionStream(path)
 	if err != nil {
 		return "", ""
 	}
 	defer stream.Close()
-	return sniffAntigravity(stream.reader)
+	return sniffAntigravityWithContext(stream.reader, home, repoPath)
 }
 
 // walkSessionFiles visits every regular .jsonl file under root without

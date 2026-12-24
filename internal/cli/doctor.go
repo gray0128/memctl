@@ -13,7 +13,7 @@ import (
 	"github.com/gray0128/memctl/internal/state"
 )
 
-// runDoctor implements `doctor [--json] [--fix] [--workspace DIR]` and
+// runDoctor implements `doctor [--json] [--fix] [--workspace DIR [--all-projects]]` and
 // `doctor --telemetry [--days N] [--json]`. The default is a read-only
 // diagnosis: it reports the documented levels and returns 1 when any error-level
 // issue is found, 0 otherwise. `--fix` applies the deterministic repairs through
@@ -23,6 +23,7 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 	asJSON := false
 	fix := false
 	telemetry := false
+	allProjects := false
 	daysSet := false
 	days := state.DefaultTelemetryDays
 	workspace := ""
@@ -35,6 +36,8 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 			fix = true
 		case arg == "--telemetry":
 			telemetry = true
+		case arg == "--all-projects":
+			allProjects = true
 		case arg == "--days":
 			if index+1 >= len(args) {
 				return usageError(stderr, "doctor", "--days requires a value")
@@ -82,6 +85,12 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 	if telemetry && workspace != "" {
 		return usageError(stderr, "doctor", "--telemetry cannot be combined with --workspace")
 	}
+	if telemetry && allProjects {
+		return usageError(stderr, "doctor", "--telemetry cannot be combined with --all-projects")
+	}
+	if allProjects && workspace == "" {
+		return usageError(stderr, "doctor", "--all-projects requires --workspace")
+	}
 
 	cfg, err := loadConfig()
 	if err != nil {
@@ -100,7 +109,7 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 		return ExitOK
 	}
 	ctx := context.Background()
-	opts := doctor.CheckOptions{WorkspacePath: workspace}
+	opts := doctor.CheckOptions{WorkspacePath: workspace, AllProjects: allProjects}
 	if fix {
 		return runDoctorFix(ctx, service, opts, asJSON, stdout, stderr)
 	}

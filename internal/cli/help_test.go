@@ -573,6 +573,8 @@ func TestDoctorTelemetryHelpAndCommand(t *testing.T) {
 		{"doctor", "--telemetry", "--days", "0"},
 		{"doctor", "--telemetry", "--fix"},
 		{"doctor", "--telemetry", "--workspace", repo},
+		{"doctor", "--all-projects"},
+		{"doctor", "--telemetry", "--all-projects"},
 	} {
 		stdout.Reset()
 		stderr.Reset()

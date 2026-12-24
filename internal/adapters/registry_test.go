@@ -68,10 +68,13 @@ func TestRegistryHostProtocols(t *testing.T) {
 		t.Fatalf("antigravity container = %v, want [agent-memory]", artifact.ContainerPath)
 	}
 	agyHooks := string(loadAsset(t, artifact.Asset))
-	for _, want := range []string{"start --agent antigravity --stdin --agy", "sync --agent antigravity --stdin --agy", `"PostInvocation"`, `"Stop"`} {
+	for _, want := range []string{"start --agent antigravity --stdin --agy", "sync --agent antigravity --stdin --agy", `"SessionStart"`, `"Stop"`} {
 		if !strings.Contains(agyHooks, want) {
 			t.Fatalf("antigravity template missing %q:\n%s", want, agyHooks)
 		}
+	}
+	if strings.Contains(agyHooks, `"PostInvocation"`) {
+		t.Fatalf("antigravity template must not register PostInvocation:\n%s", agyHooks)
 	}
 
 	opencode, ok := Lookup("opencode")

@@ -24,6 +24,12 @@ type Collector struct {
 	// when the caller received an authoritative working directory from the Hook
 	// payload.
 	OverrideCwd bool
+	// Home optionally overrides the user home directory used when excluding
+	// host config and memory-repo paths during Antigravity path inference.
+	Home string
+	// RepoPath optionally identifies the memory repository directory to exclude
+	// during Antigravity path inference.
+	RepoPath string
 	// SuspiciousMatcher reports whether a text fragment carries a prompt
 	// injection phrase. Callers inject doctor.ContainsSuspiciousInstruction
 	// explicitly so no package-level mutable state is shared.

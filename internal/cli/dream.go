@@ -11,6 +11,7 @@ import (
 	"github.com/gray0128/memctl/internal/app"
 	"github.com/gray0128/memctl/internal/dream"
 	"github.com/gray0128/memctl/internal/hookio"
+	"github.com/gray0128/memctl/internal/memerr"
 )
 
 // runDream implements the five mutually exclusive local Dreaming modes of
@@ -164,11 +165,16 @@ func runDream(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	switch {
 	case prepare:
+		agent := hookio.ResolveAgent(agentFlag, os.Getenv)
+		sid := hookio.NormalizeSID(hookio.ResolveSID(sidFlag, os.Getenv, hookio.Input{}), agent)
+		if hookio.HasControlChar(sid) {
+			return fail(stderr, "dream", memerr.New(memerr.InvalidArgument, "sid contains a control character"))
+		}
 		bundle, err := service.DreamPrepareLocal(ctx, dream.PrepareRequest{
 			Project:         project,
 			Device:          hookio.ResolveDevice(os.Getenv),
-			Agent:           hookio.ResolveAgent(agentFlag, os.Getenv),
-			SID:             hookio.ResolveSID(sidFlag, os.Getenv, hookio.Input{}),
+			Agent:           agent,
+			SID:             sid,
 			MaxBytes:        maxBytes,
 			IncludeAllFiles: includeAllFiles,
 		})

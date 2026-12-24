@@ -52,6 +52,9 @@ type RealTimeRequest struct {
 	// OverrideCwd forces Cwd to take precedence over the log's own directory
 	// when the Hook payload supplied an explicit working directory.
 	OverrideCwd bool
+	// RepoPath optionally identifies the memory repository directory to exclude
+	// during Antigravity path inference.
+	RepoPath string
 	// Device is the source-tag device segment.
 	Device string
 	// SuspiciousMatcher reports whether a text fragment carries a prompt
@@ -85,6 +88,7 @@ func RealTime(ctx context.Context, cache *Cache, req RealTimeRequest) (Digest, b
 		Device:            req.Device,
 		Cwd:               req.Cwd,
 		OverrideCwd:       req.OverrideCwd,
+		RepoPath:          req.RepoPath,
 		SuspiciousMatcher: req.SuspiciousMatcher,
 		Now:               req.Now,
 		GitRun:            req.GitRun,

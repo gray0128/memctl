@@ -54,6 +54,18 @@ var assistantKeys = []string{"last_assistant_message", "lastAssistantMessage"}
 // session.
 var cwdKeys = []string{"cwd", "workingDirectory", "working_directory"}
 
+// HookArgsCommon lineage fields emitted by hosts such as Antigravity Desktop.
+var (
+	parentConversationIDKeys = []string{"parentConversationId", "parent_conversation_id"}
+	rootConversationIDKeys   = []string{"rootConversationId", "root_conversation_id"}
+	agentNameKeys            = []string{"agentName", "agent_name"}
+	trajectorySourceKeys     = []string{"trajectorySource", "trajectory_source"}
+)
+
+// EnvIncludeSubagents opts subagent and workflow sessions back into hook
+// injection and corpus collection when set to 1/true/yes/on.
+const EnvIncludeSubagents = "AGENT_MEMORY_INCLUDE_SUBAGENTS"
+
 // Input is the session identity subset of a Hook payload.
 type Input struct {
 	// SID is the first non-empty session id found in the payload.
@@ -64,8 +76,41 @@ type Input struct {
 	LastAssistantMessage string
 	// Cwd is the host's working directory for this session, when present.
 	Cwd string
+	// ParentConversationID is the caller conversation id for subagent sessions.
+	ParentConversationID string
+	// RootConversationID is the root conversation id for nested trajectories.
+	RootConversationID string
+	// AgentName identifies a named subagent or workflow worker (for example "self").
+	AgentName string
+	// TrajectorySource records the host trajectory source when present.
+	TrajectorySource string
 	// Present reports whether non-empty input was consumed.
 	Present bool
+}
+
+// IsSubagentOrWorkflow reports whether the hook payload belongs to a child
+// conversation, named agent, or nested workflow rather than a root session.
+func (in Input) IsSubagentOrWorkflow() bool {
+	if strings.TrimSpace(in.ParentConversationID) != "" || strings.TrimSpace(in.AgentName) != "" {
+		return true
+	}
+	root := strings.TrimSpace(in.RootConversationID)
+	sid := strings.TrimSpace(in.SID)
+	return root != "" && sid != "" && root != sid
+}
+
+// IncludeSubagents reports whether AGENT_MEMORY_INCLUDE_SUBAGENTS explicitly
+// enables hook injection and collection for subagent or workflow sessions.
+func IncludeSubagents(getenv func(string) string) bool {
+	if getenv == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(getenv(EnvIncludeSubagents))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }
 
 // ReadInput reads at most MaxStdinBytes from r and extracts the session id
@@ -104,6 +149,26 @@ func ReadInput(r io.Reader) (Input, error) {
 		return Input{}, err
 	} else {
 		in.Cwd = value
+	}
+	if value, err := firstStringField(fields, parentConversationIDKeys); err != nil {
+		return Input{}, err
+	} else {
+		in.ParentConversationID = value
+	}
+	if value, err := firstStringField(fields, rootConversationIDKeys); err != nil {
+		return Input{}, err
+	} else {
+		in.RootConversationID = value
+	}
+	if value, err := firstStringField(fields, agentNameKeys); err != nil {
+		return Input{}, err
+	} else {
+		in.AgentName = value
+	}
+	if value, err := firstStringField(fields, trajectorySourceKeys); err != nil {
+		return Input{}, err
+	} else {
+		in.TrajectorySource = value
 	}
 	for _, key := range sessionIDKeys {
 		raw, ok := fields[key]
@@ -145,9 +210,9 @@ func firstStringField(fields map[string]json.RawMessage, keys []string) (string,
 
 // ResolveSID returns the first non-empty session id among the explicit flag,
 // AGENT_MEMORY_SID, DSH_HOOK_SESSION_ID, DSH_SESSION_ID, PI_SESSION_ID,
-// DELTA_CURRENT_THREAD_ID and the payload. An empty result means no stable
-// session identity is available, so callers must not deduplicate across
-// processes or fabricate a source.
+// DELTA_CURRENT_THREAD_ID, ANTIGRAVITY_CONVERSATION_ID and the payload. An
+// empty result means no stable session identity is available, so callers must
+// not deduplicate across processes or fabricate a source.
 //
 // PI_SESSION_ID is the session id pi and OMP inject into every command the
 // agent runs in their bash tool, so a manual `memctl write` in a host session
@@ -177,6 +242,7 @@ func ResolveSIDWithOrigin(explicit string, getenv func(string) string, in Input)
 		getenv("DSH_SESSION_ID"),
 		getenv("PI_SESSION_ID"),
 		getenv("DELTA_CURRENT_THREAD_ID"),
+		getenv("ANTIGRAVITY_CONVERSATION_ID"),
 		in.SID,
 	} {
 		if candidate != "" {
@@ -196,6 +262,46 @@ func ResolveAgent(explicit string, getenv func(string) string) string {
 		return value
 	}
 	return DefaultAgent
+}
+
+// NormalizeSID unwraps a full agent://<device>/<agent>/<sid> source tag back
+// into its decoded <sid> segment when the embedded agent matches expectedAgent
+// (or when expectedAgent is empty or DefaultAgent). Malformed tags, escape
+// errors, or mismatched agents are returned trimmed and unchanged so callers
+// never lose or misattribute the supplied value.
+func NormalizeSID(rawSID, expectedAgent string) string {
+	trimmed := strings.TrimSpace(rawSID)
+	if !strings.HasPrefix(trimmed, "agent://") {
+		return trimmed
+	}
+	rest := strings.TrimPrefix(trimmed, "agent://")
+	parts := strings.Split(rest, "/")
+	if len(parts) != 3 || parts[1] == "" || parts[2] == "" {
+		return trimmed
+	}
+	decodedAgent, err := url.PathUnescape(parts[1])
+	if err != nil {
+		return trimmed
+	}
+	decodedSID, err := url.PathUnescape(parts[2])
+	if err != nil || decodedSID == "" {
+		return trimmed
+	}
+	if expectedAgent == "" || expectedAgent == DefaultAgent || strings.EqualFold(decodedAgent, expectedAgent) {
+		return decodedSID
+	}
+	return trimmed
+}
+
+// HasControlChar reports whether s contains an ASCII control character
+// (0x00-0x1f or 0x7f), including CR and LF.
+func HasControlChar(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 // ResolveDevice returns AGENT_MEMORY_DEVICE, then the OS hostname, then the
@@ -256,6 +362,22 @@ func EncodeInjectSteps(w io.Writer, additionalContext string) error {
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(payload); err != nil {
 		return memerr.Wrap(memerr.IOFailed, err, "cannot write the Antigravity hook output envelope")
+	}
+	return nil
+}
+
+// EncodeEmptyInjectSteps writes an empty Antigravity SessionStart envelope.
+func EncodeEmptyInjectSteps(w io.Writer) error {
+	if _, err := io.WriteString(w, "{\"injectSteps\":[]}\n"); err != nil {
+		return memerr.Wrap(memerr.IOFailed, err, "cannot write the empty Antigravity hook output envelope")
+	}
+	return nil
+}
+
+// EncodeStopDecision writes the Antigravity Stop hook acknowledgment envelope.
+func EncodeStopDecision(w io.Writer) error {
+	if _, err := io.WriteString(w, "{\"decision\":\"\"}\n"); err != nil {
+		return memerr.Wrap(memerr.IOFailed, err, "cannot write the Antigravity stop hook output envelope")
 	}
 	return nil
 }

@@ -259,3 +259,56 @@ func TestAddCLI(t *testing.T) {
 		}
 	}
 }
+
+func TestAddProjectFlagAndControlCharSIDRejected(t *testing.T) {
+	repo := entriesRepo(t)
+	t.Setenv("GIT_AUTHOR_NAME", "test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "test")
+	t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+	t.Setenv("AGENT_MEMORY_BACKGROUND", "0")
+	t.Setenv("AGENT_MEMORY_DEVICE", "macbook")
+
+	// --project tags the MEMORY.md index line.
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{
+		"add", "notes/domain-topic.md",
+		"--fact", "Config tool uses JSON schema",
+		"--project", "ConfigurationTool",
+		"--agent", "antigravity",
+		"--sid", "agent://macbook/antigravity/sess-proj-1",
+		"--json",
+	}, strings.NewReader(""), &stdout, &stderr, "v-test")
+	if code != ExitOK {
+		t.Fatalf("add --project: code=%d stderr=%q", code, stderr.String())
+	}
+	memBytes, err := os.ReadFile(filepath.Join(repo, "MEMORY.md"))
+	if err != nil {
+		t.Fatalf("read MEMORY.md: %v", err)
+	}
+	if !strings.Contains(string(memBytes), "[project: ConfigurationTool]") {
+		t.Fatalf("MEMORY.md missing [project: ConfigurationTool]:\n%s", string(memBytes))
+	}
+
+	// %0A in URI sid unwraps to LF and must be rejected with INVALID_ARGUMENT on add/write/tag/mcp.
+	badSID := "agent://macbook/antigravity/abc%0AAgent:evil"
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		stdin string
+	}{
+		{"add", []string{"add", "notes/domain-topic.md", "--fact", "bad sid", "--agent", "antigravity", "--sid", badSID}, ""},
+		{"write", []string{"write", "MEMORY.md", "--base", "absent", "--stdin", "--agent", "antigravity", "--sid", badSID}, "x"},
+		{"tag", []string{"tag", "--agent", "antigravity", "--sid", badSID}, ""},
+		{"mcp", []string{"mcp", "--agent", "antigravity", "--sid", badSID}, ""},
+	} {
+		stdout.Reset()
+		stderr.Reset()
+		if got := Run(tc.args, strings.NewReader(tc.stdin), &stdout, &stderr, "v-test"); got != ExitError {
+			t.Fatalf("%s bad sid: code=%d, want %d (stderr=%q)", tc.name, got, ExitError, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "INVALID_ARGUMENT") {
+			t.Fatalf("%s bad sid: stderr=%q, want INVALID_ARGUMENT", tc.name, stderr.String())
+		}
+	}
+}

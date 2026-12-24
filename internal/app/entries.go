@@ -77,6 +77,7 @@ type AppendEntryRequest struct {
 	Status        string
 	Anchors       []string
 	IndexSummary  string
+	Project       string
 	Agent         string
 	SessionID     string
 	SessionOrigin string
@@ -127,6 +128,14 @@ func (a *App) AppendEntry(ctx context.Context, req AppendEntryRequest) (AppendEn
 	}
 	if err := requireSingleLine("indexSummary", req.IndexSummary); err != nil {
 		return AppendEntryResult{}, err
+	}
+	if err := requireSingleLine("project", req.Project); err != nil {
+		return AppendEntryResult{}, err
+	}
+	project := strings.TrimSpace(req.Project)
+	if project != "" && strings.ContainsAny(project, "[];") {
+		return AppendEntryResult{}, memerr.New(memerr.InvalidArgument,
+			"project must not contain '[', ']' or ';'")
 	}
 	until := strings.TrimSpace(req.Until)
 	if until != "" {
@@ -254,13 +263,13 @@ func (a *App) AppendEntry(ctx context.Context, req AppendEntryRequest) (AppendEn
 		}
 		managedPaths = append(managedPaths, relPath)
 		linkIdx := vault.NewLinkIndex(managedPaths)
-		alreadyLinked := false
+		linkedLines := make(map[int]bool)
 		for _, rawLink := range memParsed.Links {
 			if res := linkIdx.Resolve(rawLink.RawTarget); res.ResolvedPath == relPath {
-				alreadyLinked = true
-				break
+				linkedLines[rawLink.LineNumber] = true
 			}
 		}
+		alreadyLinked := len(linkedLines) > 0
 		if !alreadyLinked {
 			linkTarget := vault.LinkTargetFor("", relPath)
 			if res := linkIdx.Resolve(linkTarget); len(res.Candidates) > 1 {
@@ -270,6 +279,9 @@ func (a *App) AppendEntry(ctx context.Context, req AppendEntryRequest) (AppendEn
 			if summary := strings.TrimSpace(req.IndexSummary); summary != "" {
 				indexLine += " — " + summary
 			}
+			if project != "" {
+				indexLine += " [project: " + project + "]"
+			}
 			newMemContent, _ := memParsed.WithAppendedLineInSection("## Index", indexLine)
 			changes = append(changes, FileChange{
 				Path:             vault.EntryPointName,
@@ -278,6 +290,34 @@ func (a *App) AppendEntry(ctx context.Context, req AppendEntryRequest) (AppendEn
 				RawContent:       newMemContent,
 			})
 			indexUpdated = true
+		} else if project != "" {
+			var b strings.Builder
+			inIndex := false
+			updatedAny := false
+			for _, line := range memParsed.Lines {
+				clean := strings.TrimSpace(line.Text)
+				text := line.Text
+				if strings.HasPrefix(clean, "# ") || strings.HasPrefix(clean, "## ") {
+					inIndex = strings.EqualFold(clean, "## index")
+				} else if inIndex && linkedLines[line.Number] &&
+					(strings.HasPrefix(clean, "- ") || strings.HasPrefix(clean, "* ") || strings.HasPrefix(clean, "+ ")) {
+					if matched, _ := vault.MatchIndexLine(text, project, linkIdx); !matched {
+						text = appendProjectMetaToIndexLine(text, project)
+						updatedAny = true
+					}
+				}
+				b.WriteString(text)
+				b.WriteString(line.Ending)
+			}
+			if updatedAny {
+				changes = append(changes, FileChange{
+					Path:             vault.EntryPointName,
+					ExpectedRevision: memFile.FileRevision,
+					Action:           ActionPut,
+					RawContent:       b.String(),
+				})
+				indexUpdated = true
+			}
 		}
 	}
 
@@ -726,4 +766,35 @@ func newEntryFileContent(heading, entryLine string) string {
 func headingFromPath(relPath string) string {
 	base := path.Base(relPath)
 	return strings.TrimSuffix(base, path.Ext(base))
+}
+
+// appendProjectMetaToIndexLine attaches `project: <name>` to a MEMORY.md
+// `## Index` bullet line. When a trailing `[...]` metadata group already
+// follows the last `]]`, `; project: <name>` is inserted before its closing
+// `]`; otherwise ` [project: <name>]` is appended. Any trailing `\r` is kept.
+func appendProjectMetaToIndexLine(line, project string) string {
+	cr := ""
+	base := line
+	if strings.HasSuffix(base, "\r") {
+		cr = "\r"
+		base = base[:len(base)-1]
+	}
+	trimmed := strings.TrimRight(base, " \t")
+	trailingWS := base[len(trimmed):]
+	afterLink := 0
+	if lastLink := strings.LastIndex(trimmed, "]]"); lastLink >= 0 {
+		afterLink = lastLink + 2
+	}
+	if strings.HasSuffix(trimmed, "]") {
+		if open := strings.LastIndexByte(trimmed, '['); open >= afterLink {
+			inner := trimmed[open+1 : len(trimmed)-1]
+			if !strings.ContainsRune(inner, '[') {
+				if strings.TrimSpace(inner) == "" {
+					return trimmed[:open] + "[project: " + project + "]" + trailingWS + cr
+				}
+				return trimmed[:len(trimmed)-1] + "; project: " + project + "]" + trailingWS + cr
+			}
+		}
+	}
+	return trimmed + " [project: " + project + "]" + trailingWS + cr
 }

@@ -13,9 +13,10 @@ description: 读写共享的 Agent 记忆仓库：用 memctl 查看 MEMORY.md �
 
 1. 定位二进制：优先 `command -v memctl`，否则用 `~/.agent-memory/bin/memctl`。
 2. 读取入口与按需检索：`memctl read MEMORY.md --json`。成功时记下 `fileRevision` 和正文。
-   - 不知道事实在哪个文件时，先用 `memctl entries --q "<多关键词>" [--project <项目名>] [--include-transcripts] --json`（或 MCP `memory_entries`）定位：`--q` 支持中英文多词分词与乱序匹配（跨文件路径、小节标题、条目正文与子行按多字段权重 BM25 加新鲜度排序）；`--project <name>` 限定目标项目的主题文件；`--include-transcripts` 同步检索本地最近 14 天内的脱敏会话摘要（返回 `transcriptHits`，含 `sessionId`、`turnIndex` 与 `snippet`）。
+   - 不知道事实在哪个文件时，先用 `memctl entries --q "<多关键词>" [--project <项目名>] [--include-transcripts] --json`（或 MCP `memory_entries`，默认 `limit=15` 并省略 `rawLine`/`metadata`，需原文与元数据传 `includeRaw: true`）定位：`--q` 支持中英文多词分词与乱序匹配（跨文件路径、小节标题、条目正文与子行按多字段权重 BM25 加新鲜度排序）；`--project <name>` 限定目标项目的主题文件；`--include-transcripts` 同步检索本地最近 14 天内的脱敏会话摘要（返回 `transcriptHits`，含 `sessionId`、`turnIndex` 与 `snippet`）。
+   - `memory_read` 支持按 `heading` 或 1 起始的 `startLine`/`endLine` 局部读取（返回 `partial: true`、`startLine`、`endLine`、`totalLines`，并保留整份文件的 `fileRevision`）；调用 `memory_write` 改写文件前必须先做不带切片参数的完整读取。
    - `entries --json` 与 `read <path> --json`（及 MCP `memory_entries`、`memory_read`）均返回一跳图谱关联邻居 `relatedFiles`（`{path, relation: "outgoing"|"backlink"|"both", summary?}`），可按 `relatedFiles` 顺藤摸瓜读取上下游关联主题文件，不必全库盲目遍历。
-3. 读取失败时按错误处置：`NO_REPO` 表示尚未初始化，请用户运行 `memctl init`；`NOT_FOUND` 表示仓库缺少该文件，不要自行创建。需要排查记忆库健康度、项目代码锚点漂移或本地使用遥测时，可运行只读诊断 `memctl doctor [--workspace <repo>] [--telemetry] --json`。
+3. 读取失败时按错误处置：`NO_REPO` 表示尚未初始化，请用户运行 `memctl init`；`NOT_FOUND` 表示仓库缺少该文件，不要自行创建。需要排查记忆库健康度、项目代码锚点漂移或本地使用遥测时，可运行只读诊断 `memctl doctor [--workspace <repo> [--all-projects]] [--telemetry] --json`（`--workspace` 默认仅检查归属该工作区项目的条目，加 `--all-projects` 才跨项目扫描）。
 
 会话上下文已经注入 `[agent-memory]` 正文时，先复用它；需要未注入的文件时再读取。
 
@@ -29,7 +30,7 @@ description: 读写共享的 Agent 记忆仓库：用 memctl 查看 MEMORY.md �
 
 不保存密钥、令牌、密码、一次性任务状态、原始日志，以及用户要求不要保留的内容。无法判断是否敏感时先询问用户。
 
-写入前读取 `MEMORY.md` 与相关链接文件，确认同一事实没有别处记录。编写工程规则与排障记忆时遵循三要素结构：**「结论/规则 + 实测验证依据（具体命令、探针输出或代码行）+ 常见陷阱警告」**；涉及代码位置或符号时尽量绑定 `--anchors <path[#symbol]>`，后续可随工作区变化检测 `STALE_CODE_ANCHOR` 漂移。多步排障步骤或代码块可紧跟在顶层 `- ` 条目下方，以 2 个空格缩进写成附属子行（`DetailLines`，上限 20 行 / `2 KiB`，会被 `entries --q` 检索并与顶层条目整块移动或删除）。禁止写入未锚定具体日期/版本或 `--until` 的裸相对时间词（如「昨天」「今天」「近期」「上周」「yesterday」「recently」），写时守卫会直接拒绝此类表述。旧条目失效时按类型处理：状态型（`--kind state`，偏好、环境、当前角色、项目现状）与操作步骤型（`--kind procedural`）就地改写或删除；事件型（`--kind event`，决策理由、发布、事故、迁移）追加带日期的新条目，旧条目保留且受代码级 `EVENT_PROTECTED` 守卫保护（禁止静默删改）。当前会话首次观察到、尚待后续复现验证的规律，写入时带 `--status hypothesis`（已验证事实默认 `verified`）。一个事实只保留一处，其他位置用 `[[path]]` 链接；正文不写变更记录。`MEMORY.md` 只放索引与跨项目偏好；项目决策、事件与主题事实写入 `notes/<topic>.md`，并在索引中增加一行 `[[path]]`。链接目标不限于 `MEMORY.md`：主题文件已记录的事实在别的主题文件里只写 `[[path]]`，不复制条目正文。日常新增单条记忆或追加事件型条目时，优先使用 `memctl add`（或 MCP `memory_append`）；仅在就地改写、删除状态型条目、编写多行缩进子块或多段重构时才使用整文件 `memctl write`（或 MCP `memory_write`）。
+写入前读取 `MEMORY.md` 与相关链接文件，确认同一事实没有别处记录。编写工程规则与排障记忆时遵循三要素结构：**「结论/规则 + 实测验证依据（具体命令、探针输出或代码行）+ 常见陷阱警告」**；涉及代码位置或符号时尽量绑定 `--anchors <path[#symbol]>`，后续可随工作区变化检测 `STALE_CODE_ANCHOR` 漂移。多步排障步骤或代码块可紧跟在顶层 `- ` 条目下方，以 2 个空格缩进写成附属子行（`DetailLines`，上限 20 行 / `2 KiB`，会被 `entries --q` 检索并与顶层条目整块移动或删除）。禁止写入未锚定具体日期/版本或 `--until` 的裸相对时间词（如「昨天」「今天」「近期」「上周」「yesterday」「recently」），写时守卫会直接拒绝此类表述。旧条目失效时按类型处理：演进中的方案草稿、现行架构、偏好、环境与当前约束统一使用状态型（`--kind state`）并在变化时就地改写或删除，操作步骤型（`--kind procedural`）同样就地维护；事件型（`--kind event`，建议正文 `<= 600 B`）严格限于已定稿的发布、合并或事故里程碑，追加带日期的新条目，旧条目受代码级 `EVENT_PROTECTED` 守卫保护（禁止静默删改）。当前会话首次观察到、尚待后续复现验证的规律，写入时带 `--status hypothesis`（已验证事实默认 `verified`）。一个事实只保留一处，其他位置用 `[[path]]` 链接；正文不写变更记录。`MEMORY.md` 只放索引与跨项目偏好；项目决策、事件与主题事实写入 `notes/<topic>.md`，并在索引中增加一行 `[[path]]`（主题文件名与仓库名不同时传入 `--project <repo>` / `project`）。链接目标不限于 `MEMORY.md`：主题文件已记录的事实在别的主题文件里只写 `[[path]]`，不复制条目正文。日常新增单条记忆或追加事件型条目时，优先使用 `memctl add`（或 MCP `memory_append`）；仅在就地改写、删除状态型条目、编写多行缩进子块或多段重构时才使用整文件 `memctl write`（或 MCP `memory_write`）。
 
 完成标准：明确本次只读、追加新事实，还是改写或删除旧条目，以及该条目的 `kind`（`state|event|procedural`）与 `status`（`verified|hypothesis`）。
 
@@ -43,14 +44,15 @@ description: 读写共享的 Agent 记忆仓库：用 memctl 查看 MEMORY.md �
 memctl add notes/<topic>.md \
   --fact "<单行事实正文：结论/规则 + 验证依据 + 陷阱警告，不含前导 - 与尾部元数据>" \
   --heading "## Decisions" \
-  --kind event \
+  --kind state \
   --status verified \
   --anchors "internal/dream/local.go#PrepareLocal" \
   --index-summary "<根索引简述>" \
+  --project "<repo>" \
   --agent <agent> --sid <sid>
 ```
 
-`fact` 必须为非空单行正文，不得包含换行、手写 `[source:` / `[added:` 元数据、到期占位符或未锚定的相对时间词；`--kind`（`state|event|procedural`）、`--status`（`verified|hypothesis`）与 `--anchors`（逗号分隔的代码路径或 `path#Symbol`）均为可选。默认输出 `transaction:`、`commit:`、`revision:`、`sync:`、`file:`、`line:` 和 `indexUpdated:` 七行；加 `--json` 输出 `{transaction, commit, revision, sync, indexUpdated, entry}`。
+`fact` 必须为非空单行正文，不得包含换行、手写 `[source:` / `[added:` 元数据、到期占位符或未锚定的相对时间词；`--kind`（`state|event|procedural`，`event` 仅用于已定稿里程碑且建议 `<= 600 B`）、`--status`（`verified|hypothesis`）、`--anchors`（逗号分隔的代码路径或 `path#Symbol`）与 `--project`（写入或幂等补标 `MEMORY.md` `## Index` 的 `[project: <name>]`）均为可选。默认输出 `transaction:`、`commit:`、`revision:`、`sync:`、`file:`、`line:` 和 `indexUpdated:` 七行；加 `--json` 输出 `{transaction, commit, revision, sync, indexUpdated, entry}`。
 
 ### 3.2 整文件改写与重构（`memctl write`）
 
@@ -99,7 +101,7 @@ printf '%s' "$NEW_TEXT" | memctl write <path> --base <fileRevision> --stdin --ag
 IO_FAILED: cannot open repository lock
 ```
 
-这表示记忆仓库在沙箱可写范围之外，不表示仓库损坏。宿主提供 `memory_read`、`memory_entries`、`memory_append`、`memory_write` 工具时改用它：查事实位置用 `memory_entries`（支持 `q` 多词分词 BM25 检索、`project` 项目过滤、`includeTranscripts` 近期会话轨迹检索，并返回一跳图谱关联文件 `relatedFiles`）；日常新增单条记忆优先调用 `memory_append`（传入 `path`、`fact` 及可选 `heading`、`until`、`kind`、`status`、`anchors`、`indexSummary`、`sid`，无需预先调用 `memory_read` 取 `fileRevision` 基线，服务端在锁内追加并同事务幂等维护 `MEMORY.md` 的 `## Index` 索引）；仅在改写、删除或重排已有条目时，先用 `memory_read` 取 `fileRevision` 基线（同时返回 `relatedFiles`），再带 `base` 调用 `memory_write`。在 stdio MCP 场景下，把上下文注入的来源标签最后一段作为 `sid` 传给 `memory_append` 或 `memory_write`，以便提交记录正确的会话身份。没有 MCP 工具时向用户说明限制，请其安装或改在沙箱外写入。
+这表示记忆仓库在沙箱可写范围之外，不表示仓库损坏。宿主提供 `memory_read`、`memory_entries`、`memory_append`、`memory_write` 工具时改用它：查事实位置用 `memory_entries`（支持 `q` 多词分词 BM25 检索、`project` 项目过滤、`includeTranscripts` 近期会话轨迹检索、默认 `limit=15` 的精简投影并省略 `rawLine`/`metadata`，需要完整原文与元数据时传 `includeRaw: true`，并返回一跳图谱关联文件 `relatedFiles`）；日常新增单条记忆优先调用 `memory_append`（传入 `path`、`fact` 及可选 `heading`、`until`、`kind`、`status`、`anchors`、`indexSummary`、`project`、`sid`，无需预先调用 `memory_read` 取 `fileRevision` 基线，服务端在锁内追加并同事务幂等维护 `MEMORY.md` 的 `## Index` 索引）；局部查看章节或行区间可向 `memory_read` 传入 `heading` 或 `startLine`/`endLine`（1 起始，`partial: true`），但仅在改写、删除或重排已有条目时，先用不带切片参数的 `memory_read` 完整读取取 `fileRevision` 基线（同时返回 `relatedFiles`），再带 `base` 调用 `memory_write`。在 stdio MCP 场景下，把上下文注入的来源标签最后一段作为 `sid` 传给 `memory_append`、`memory_write`、`memory_entries` 或 `memory_read`，以便提交和本地遥测记录正确的会话身份。没有 MCP 工具时向用户说明限制，请其安装或改在沙箱外写入。
 
 Delta 不做沙箱，也不接受本地 stdio MCP server：不需要、也不能改走 MCP，直接在终端执行 `memctl`；会话身份由 Delta 注入的 `DELTA_CURRENT_THREAD_ID` 提供，`add` 与 `write` 不必再手动传 `--sid`。
 

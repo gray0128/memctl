@@ -263,3 +263,201 @@ func TestEncodeEnvelope(t *testing.T) {
 		t.Fatalf("envelope escaped HTML: %q", buf.String())
 	}
 }
+
+func TestReadInputLineageAndSubagentIsolation(t *testing.T) {
+	camel, err := ReadInput(strings.NewReader(`{
+		"conversationId":"child-1",
+		"parentConversationId":"parent-1",
+		"rootConversationId":"root-1",
+		"agentName":"self",
+		"trajectorySource":"workflow"
+	}`))
+	if err != nil {
+		t.Fatalf("ReadInput camelCase: %v", err)
+	}
+	if camel.ParentConversationID != "parent-1" || camel.RootConversationID != "root-1" || camel.AgentName != "self" || camel.TrajectorySource != "workflow" {
+		t.Fatalf("unexpected camelCase lineage: %+v", camel)
+	}
+	if !camel.IsSubagentOrWorkflow() {
+		t.Fatal("expected camelCase subagent payload to be detected")
+	}
+
+	snake, err := ReadInput(strings.NewReader(`{
+		"conversationId":"child-2",
+		"parent_conversation_id":"parent-2",
+		"root_conversation_id":"root-2",
+		"agent_name":"research",
+		"trajectory_source":"subagent"
+	}`))
+	if err != nil {
+		t.Fatalf("ReadInput snake_case: %v", err)
+	}
+	if snake.ParentConversationID != "parent-2" || snake.RootConversationID != "root-2" || snake.AgentName != "research" || snake.TrajectorySource != "subagent" {
+		t.Fatalf("unexpected snake_case lineage: %+v", snake)
+	}
+	if !snake.IsSubagentOrWorkflow() {
+		t.Fatal("expected snake_case subagent payload to be detected")
+	}
+
+	root := Input{SID: "main-1", RootConversationID: "main-1"}
+	if root.IsSubagentOrWorkflow() {
+		t.Fatal("root conversation with root==sid must not be flagged as subagent")
+	}
+	emptyRoot := Input{SID: "main-1"}
+	if emptyRoot.IsSubagentOrWorkflow() {
+		t.Fatal("conversation with empty lineage fields must not be flagged as subagent")
+	}
+	nested := Input{SID: "child-3", RootConversationID: "main-1"}
+	if !nested.IsSubagentOrWorkflow() {
+		t.Fatal("conversation with root!=sid must be flagged as subagent")
+	}
+
+	for _, on := range []string{"1", "true", "TRUE", " yes ", "On"} {
+		if !IncludeSubagents(func(string) string { return on }) {
+			t.Fatalf("IncludeSubagents(%q) = false, want true", on)
+		}
+	}
+	for _, off := range []string{"", "0", "false", "no", "off", "maybe"} {
+		if IncludeSubagents(func(string) string { return off }) {
+			t.Fatalf("IncludeSubagents(%q) = true, want false", off)
+		}
+	}
+}
+
+func TestResolveSIDAntigravityEnvPrecedence(t *testing.T) {
+	agyEnv := func(key string) string {
+		if key == "ANTIGRAVITY_CONVERSATION_ID" {
+			return "agy-env-sid"
+		}
+		return ""
+	}
+	if sid, origin := ResolveSIDWithOrigin("", agyEnv, Input{SID: "payload"}); sid != "agy-env-sid" || origin != SessionOriginEnv {
+		t.Fatalf("ResolveSIDWithOrigin(ANTIGRAVITY_CONVERSATION_ID) = (%q, %q), want (agy-env-sid, %q)", sid, origin, SessionOriginEnv)
+	}
+	both := func(key string) string {
+		switch key {
+		case "DELTA_CURRENT_THREAD_ID":
+			return "delta-sid"
+		case "ANTIGRAVITY_CONVERSATION_ID":
+			return "agy-env-sid"
+		default:
+			return ""
+		}
+	}
+	if got := ResolveSID("", both, Input{SID: "payload"}); got != "delta-sid" {
+		t.Fatalf("DELTA_CURRENT_THREAD_ID must beat ANTIGRAVITY_CONVERSATION_ID, got %q", got)
+	}
+}
+
+func TestEncodeEmptyInjectStepsAndStopDecision(t *testing.T) {
+	var empty bytes.Buffer
+	if err := EncodeEmptyInjectSteps(&empty); err != nil {
+		t.Fatalf("EncodeEmptyInjectSteps: %v", err)
+	}
+	if empty.String() != "{\"injectSteps\":[]}\n" {
+		t.Fatalf("EncodeEmptyInjectSteps = %q", empty.String())
+	}
+	var stop bytes.Buffer
+	if err := EncodeStopDecision(&stop); err != nil {
+		t.Fatalf("EncodeStopDecision: %v", err)
+	}
+	if stop.String() != "{\"decision\":\"\"}\n" {
+		t.Fatalf("EncodeStopDecision = %q", stop.String())
+	}
+}
+
+func TestNormalizeSID(t *testing.T) {
+	tests := []struct {
+		name          string
+		raw           string
+		expectedAgent string
+		want          string
+	}{
+		{
+			name:          "matching agent unwraps plain uuid",
+			raw:           "agent://MacMini.local/antigravity/c6048251-uuid",
+			expectedAgent: "antigravity",
+			want:          "c6048251-uuid",
+		},
+		{
+			name:          "matching agent case-insensitive with percent-escaped chars",
+			raw:           "  agent://MacMini.local/Anti%20Gravity/c6048251%20uuid%2Fv1  ",
+			expectedAgent: "anti gravity",
+			want:          "c6048251 uuid/v1",
+		},
+		{
+			name:          "empty expected agent unwraps",
+			raw:           "agent://MacMini.local/antigravity/c6048251-uuid",
+			expectedAgent: "",
+			want:          "c6048251-uuid",
+		},
+		{
+			name:          "default unknown expected agent unwraps",
+			raw:           "agent://MacMini.local/antigravity/c6048251-uuid",
+			expectedAgent: DefaultAgent,
+			want:          "c6048251-uuid",
+		},
+		{
+			name:          "mismatched agent is not unwrapped",
+			raw:           "agent://dev/codex/123",
+			expectedAgent: "antigravity",
+			want:          "agent://dev/codex/123",
+		},
+		{
+			name:          "non-uri trimmed unchanged",
+			raw:           "  plain-sid  ",
+			expectedAgent: "antigravity",
+			want:          "plain-sid",
+		},
+		{
+			name:          "wrong segment count unchanged",
+			raw:           "agent://dev/antigravity/a/b",
+			expectedAgent: "antigravity",
+			want:          "agent://dev/antigravity/a/b",
+		},
+		{
+			name:          "empty agent segment unchanged",
+			raw:           "agent://dev//123",
+			expectedAgent: "antigravity",
+			want:          "agent://dev//123",
+		},
+		{
+			name:          "empty sid segment unchanged",
+			raw:           "agent://dev/antigravity/",
+			expectedAgent: "antigravity",
+			want:          "agent://dev/antigravity/",
+		},
+		{
+			name:          "invalid percent escape unchanged",
+			raw:           "agent://dev/antigravity/bad%ZZ",
+			expectedAgent: "antigravity",
+			want:          "agent://dev/antigravity/bad%ZZ",
+		},
+		{
+			name:          "percent-encoded newline unwraps so boundary control-char check rejects it",
+			raw:           "agent://dev/antigravity/abc%0AAgent:evil",
+			expectedAgent: "antigravity",
+			want:          "abc\nAgent:evil",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := NormalizeSID(tc.raw, tc.expectedAgent); got != tc.want {
+				t.Fatalf("NormalizeSID(%q, %q) = %q, want %q", tc.raw, tc.expectedAgent, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHasControlChar(t *testing.T) {
+	for _, s := range []string{"abc\n123", "abc\r123", "abc\x00123", "abc\x7f123"} {
+		if !HasControlChar(s) {
+			t.Fatalf("HasControlChar(%q) = false, want true", s)
+		}
+	}
+	for _, s := range []string{"", "plain-sid", "c6048251 uuid/v1"} {
+		if HasControlChar(s) {
+			t.Fatalf("HasControlChar(%q) = true, want false", s)
+		}
+	}
+}

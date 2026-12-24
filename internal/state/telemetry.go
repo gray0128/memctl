@@ -502,7 +502,7 @@ func SummarizeTelemetry(stateDir, repoID string, now time.Time, days int) Teleme
 					if !topSet[reads[k].ev.Path] {
 						continue
 					}
-					if s.ev.SIDHash != reads[k].ev.SIDHash {
+					if s.ev.SIDHash == "" || s.ev.SIDHash != reads[k].ev.SIDHash {
 						continue
 					}
 					searchToReadHits++

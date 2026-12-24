@@ -468,12 +468,12 @@ func TestM13MemoryEntries(t *testing.T) {
 		t.Fatalf("unexpected payload %+v", decoded)
 	}
 
-	// An omitted payload means "everything" and is forwarded as zero values.
+	// An omitted payload defaults limit to DefaultMCPEntriesLimit (15).
 	if _, rpcErr := server.CallTool(context.Background(), "memory_entries", nil); rpcErr != nil {
 		t.Fatalf("unexpected protocol error: %v", rpcErr)
 	}
-	if service.entryQueries[1] != (app.EntryQuery{}) {
-		t.Fatalf("bare call query = %+v, want zero query", service.entryQueries[1])
+	if service.entryQueries[1] != (app.EntryQuery{Limit: DefaultMCPEntriesLimit}) {
+		t.Fatalf("bare call query = %+v, want Limit=%d", service.entryQueries[1], DefaultMCPEntriesLimit)
 	}
 
 	// A negative limit is rejected before the service is called.
@@ -603,5 +603,301 @@ func TestMemoryAppend(t *testing.T) {
 	missingFact, rpcErr := server.CallTool(context.Background(), "memory_append", json.RawMessage(`{"path":"MEMORY.md","fact":"   "}`))
 	if rpcErr != nil || !missingFact.IsError || !strings.HasPrefix(missingFact.Content[0].Text, "INVALID_ARGUMENT: ") {
 		t.Fatalf("missing fact should fail with INVALID_ARGUMENT, got rpcErr=%v result=%+v", rpcErr, missingFact)
+	}
+}
+
+func TestMemoryEntriesCompactProjectionAndBudget(t *testing.T) {
+	items := make([]app.MemoryEntryDTO, 0, DefaultMCPEntriesLimit)
+	for i := 0; i < DefaultMCPEntriesLimit; i++ {
+		fact := "Use managed write lock before updating repository state and verify commit SHA."
+		rawLine := "- " + fact + " [source: agent://mac/antigravity/session-1234567890; added: 2026-12-24; kind: state; status: verified]"
+		items = append(items, app.MemoryEntryDTO{
+			ID:           "sha256:0123456789abcdef0123456789abcdef",
+			FilePath:     "notes/memctl.md",
+			FileRevision: "sha256:rev0123456789abcdef",
+			LineNumber:   i + 3,
+			RawLine:      rawLine,
+			FactText:     fact,
+			Heading:      "Decisions",
+			AddedDate:    "2026-12-24",
+			Kind:         "state",
+			Status:       "verified",
+			Sources: []app.SourceRefDTO{{
+				Raw:       "agent://mac/antigravity/session-1234567890",
+				Scheme:    "agent",
+				Device:    "mac",
+				Agent:     "antigravity",
+				SessionID: "session-1234567890",
+			}},
+			Metadata: []app.MetadataFieldDTO{
+				{Key: "source", Value: "agent://mac/antigravity/session-1234567890", Raw: "source: agent://mac/antigravity/session-1234567890"},
+				{Key: "added", Value: "2026-12-24", Raw: "added: 2026-12-24"},
+				{Key: "kind", Value: "state", Raw: "kind: state"},
+				{Key: "status", Value: "verified", Raw: "status: verified"},
+			},
+		})
+	}
+	service := &fakeService{entryPage: app.EntryPage{
+		Revision: "sha256:repo-rev",
+		Total:    len(items),
+		Items:    items,
+	}}
+	server := newTestServer(service)
+
+	// Default compact projection omits rawLine and metadata and stays < 16 KiB.
+	compactRes, rpcErr := server.CallTool(context.Background(), "memory_entries", nil)
+	if rpcErr != nil || compactRes.IsError {
+		t.Fatalf("compact memory_entries failed: rpcErr=%v result=%+v", rpcErr, compactRes)
+	}
+	compactText := compactRes.Content[0].Text
+	if len(compactText) >= 16*1024 {
+		t.Fatalf("compact 15-entry response = %d bytes, want < 16384", len(compactText))
+	}
+	var compactRaw struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(compactText), &compactRaw); err != nil {
+		t.Fatalf("decode compact JSON: %v", err)
+	}
+	if len(compactRaw.Items) != DefaultMCPEntriesLimit {
+		t.Fatalf("got %d items, want %d", len(compactRaw.Items), DefaultMCPEntriesLimit)
+	}
+	if _, ok := compactRaw.Items[0]["rawLine"]; ok {
+		t.Fatalf("compact projection must omit rawLine: %s", compactText)
+	}
+	if _, ok := compactRaw.Items[0]["metadata"]; ok {
+		t.Fatalf("compact projection must omit metadata: %s", compactText)
+	}
+
+	// includeRaw: true preserves rawLine and metadata.
+	rawRes, rpcErr := server.CallTool(context.Background(), "memory_entries", json.RawMessage(`{"includeRaw":true}`))
+	if rpcErr != nil || rawRes.IsError {
+		t.Fatalf("includeRaw memory_entries failed: rpcErr=%v result=%+v", rpcErr, rawRes)
+	}
+	var fullRaw struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(rawRes.Content[0].Text), &fullRaw); err != nil {
+		t.Fatalf("decode full JSON: %v", err)
+	}
+	if _, ok := fullRaw.Items[0]["rawLine"]; !ok {
+		t.Fatalf("includeRaw=true must include rawLine")
+	}
+	if _, ok := fullRaw.Items[0]["metadata"]; !ok {
+		t.Fatalf("includeRaw=true must include metadata")
+	}
+
+	// Limit schema description reflects 15 default.
+	for _, tool := range server.Tools() {
+		if tool.Name != "memory_entries" {
+			continue
+		}
+		props := tool.InputSchema.(map[string]any)["properties"].(map[string]any)
+		limitDesc := props["limit"].(map[string]any)["description"].(string)
+		if !strings.Contains(limitDesc, "15") {
+			t.Fatalf("limit description = %q, want mention of 15", limitDesc)
+		}
+	}
+}
+
+func TestMemoryReadSliceAndValidation(t *testing.T) {
+	content := strings.Join([]string{
+		"# Topic",
+		"",
+		"## Alpha",
+		"- line four",
+		"```bash",
+		"## Not a heading",
+		"```",
+		"### Sub",
+		"- sub item",
+		"",
+		"## Beta",
+		"- beta item",
+		"",
+	}, "\n")
+	related := []vault.RelatedFile{{Path: "notes/other.md", Relation: "outgoing"}}
+	service := &fakeService{readResult: vault.FileRead{
+		RelPath:      "notes/topic.md",
+		FileRevision: "sha256:full-rev",
+		RawContent:   content,
+		RelatedFiles: related,
+	}}
+	server := NewServer(service, Session{Agent: "dsh", Device: "device-1"})
+
+	// Heading slice includes subsection and ignores heading inside code fence.
+	res, rpcErr := server.CallTool(context.Background(), "memory_read",
+		json.RawMessage(`{"path":"notes/topic.md","heading":"Alpha","sid":"sid-read-1"}`))
+	if rpcErr != nil || res.IsError {
+		t.Fatalf("heading read failed: rpcErr=%v result=%+v", rpcErr, res)
+	}
+	var sliced struct {
+		FilePath     string              `json:"filePath"`
+		FileRevision string              `json:"fileRevision"`
+		RawContent   string              `json:"rawContent"`
+		RelatedFiles []vault.RelatedFile `json:"relatedFiles"`
+		Partial      bool                `json:"partial"`
+		StartLine    int                 `json:"startLine"`
+		EndLine      int                 `json:"endLine"`
+		TotalLines   int                 `json:"totalLines"`
+	}
+	if err := json.Unmarshal([]byte(res.Content[0].Text), &sliced); err != nil {
+		t.Fatalf("decode sliced JSON: %v", err)
+	}
+	if !sliced.Partial || sliced.FileRevision != "sha256:full-rev" || len(sliced.RelatedFiles) != 1 {
+		t.Fatalf("unexpected slice metadata: %+v", sliced)
+	}
+	if sliced.StartLine != 3 || sliced.EndLine != 10 || sliced.TotalLines != 12 {
+		t.Fatalf("slice range = %d..%d/%d, want 3..10/12", sliced.StartLine, sliced.EndLine, sliced.TotalLines)
+	}
+	if !strings.Contains(sliced.RawContent, "### Sub") || strings.Contains(sliced.RawContent, "## Beta") {
+		t.Fatalf("unexpected heading slice content:\n%s", sliced.RawContent)
+	}
+
+	// Missing heading returns NOT_FOUND.
+	missing, rpcErr := server.CallTool(context.Background(), "memory_read",
+		json.RawMessage(`{"path":"notes/topic.md","heading":"Missing"}`))
+	if rpcErr != nil || !missing.IsError || !strings.HasPrefix(missing.Content[0].Text, "NOT_FOUND: ") {
+		t.Fatalf("missing heading = rpcErr:%v result:%+v, want NOT_FOUND", rpcErr, missing)
+	}
+
+	// Line range slice.
+	rangeRes, rpcErr := server.CallTool(context.Background(), "memory_read",
+		json.RawMessage(`{"path":"notes/topic.md","startLine":11,"endLine":99}`))
+	if rpcErr != nil || rangeRes.IsError {
+		t.Fatalf("range read failed: rpcErr=%v result=%+v", rpcErr, rangeRes)
+	}
+	sliced = struct {
+		FilePath     string              `json:"filePath"`
+		FileRevision string              `json:"fileRevision"`
+		RawContent   string              `json:"rawContent"`
+		RelatedFiles []vault.RelatedFile `json:"relatedFiles"`
+		Partial      bool                `json:"partial"`
+		StartLine    int                 `json:"startLine"`
+		EndLine      int                 `json:"endLine"`
+		TotalLines   int                 `json:"totalLines"`
+	}{}
+	if err := json.Unmarshal([]byte(rangeRes.Content[0].Text), &sliced); err != nil {
+		t.Fatalf("decode range JSON: %v", err)
+	}
+	if !sliced.Partial || sliced.StartLine != 11 || sliced.EndLine != 12 || sliced.TotalLines != 12 || !strings.Contains(sliced.RawContent, "## Beta") {
+		t.Fatalf("unexpected range slice: %+v", sliced)
+	}
+
+	// Invalid slice combinations.
+	for _, raw := range []string{
+		`{"path":"notes/topic.md","heading":"Alpha","startLine":1}`,
+		`{"path":"notes/topic.md","heading":"Alpha","endLine":3}`,
+		`{"path":"notes/topic.md","startLine":0}`,
+		`{"path":"notes/topic.md","startLine":-1}`,
+		`{"path":"notes/topic.md","endLine":-2}`,
+		`{"path":"notes/topic.md","startLine":5,"endLine":2}`,
+	} {
+		bad, rpcErr := server.CallTool(context.Background(), "memory_read", json.RawMessage(raw))
+		if rpcErr != nil || !bad.IsError || !strings.HasPrefix(bad.Content[0].Text, "INVALID_ARGUMENT: ") {
+			t.Fatalf("args %s = rpcErr:%v result:%+v, want INVALID_ARGUMENT", raw, rpcErr, bad)
+		}
+	}
+
+	// Invalid sid rejected before service call.
+	beforeReads := len(service.reads)
+	badSID, rpcErr := server.CallTool(context.Background(), "memory_read",
+		json.RawMessage(`{"path":"notes/topic.md","sid":"bad\nsid"}`))
+	if rpcErr != nil || !badSID.IsError || !strings.HasPrefix(badSID.Content[0].Text, "INVALID_ARGUMENT: ") {
+		t.Fatalf("bad sid = rpcErr:%v result:%+v, want INVALID_ARGUMENT", rpcErr, badSID)
+	}
+	if len(service.reads) != beforeReads {
+		t.Fatalf("invalid sid must not call ReadFile")
+	}
+}
+
+func TestSessionForNormalizesAgentURI(t *testing.T) {
+	t.Run("matching agent unwraps plain and escaped sid", func(t *testing.T) {
+		for _, tc := range []struct {
+			raw  string
+			want string
+		}{
+			{"agent://MacMini.local/antigravity/c6048251-uuid", "c6048251-uuid"},
+			{"agent://MacMini.local/antigravity/c6048251%20uuid%2Fv1", "c6048251 uuid/v1"},
+		} {
+			service := &fakeService{applyResult: app.MutationResult{Commit: "abc"}}
+			server := NewServer(service, Session{Agent: "antigravity", Device: "MacMini.local"})
+			args, _ := json.Marshal(map[string]string{
+				"path": "MEMORY.md", "base": "sha256:abc", "content": "x", "sid": tc.raw,
+			})
+			result, rpcErr := server.CallTool(context.Background(), "memory_write", args)
+			if rpcErr != nil || result.IsError {
+				t.Fatalf("raw=%q failed: rpcErr=%v result=%+v", tc.raw, rpcErr, result)
+			}
+			if service.writes[0].SessionID != tc.want || service.writes[0].SessionOrigin != "model" {
+				t.Fatalf("raw=%q session = (%q, %q), want (%q, model)", tc.raw, service.writes[0].SessionID, service.writes[0].SessionOrigin, tc.want)
+			}
+		}
+	})
+
+	t.Run("mismatched agent is not unwrapped", func(t *testing.T) {
+		service := &fakeService{applyResult: app.MutationResult{Commit: "abc"}}
+		server := NewServer(service, Session{Agent: "antigravity", Device: "MacMini.local"})
+		args, _ := json.Marshal(map[string]string{
+			"path": "MEMORY.md", "base": "sha256:abc", "content": "x", "sid": "agent://dev/codex/123",
+		})
+		result, rpcErr := server.CallTool(context.Background(), "memory_write", args)
+		if rpcErr != nil || result.IsError {
+			t.Fatalf("unexpected failure: rpcErr=%v result=%+v", rpcErr, result)
+		}
+		if service.writes[0].SessionID != "agent://dev/codex/123" || service.writes[0].SessionOrigin != "model" {
+			t.Fatalf("session = (%q, %q), want (agent://dev/codex/123, model)", service.writes[0].SessionID, service.writes[0].SessionOrigin)
+		}
+	})
+
+	t.Run("percent-encoded newline is rejected as control char", func(t *testing.T) {
+		service := &fakeService{}
+		server := NewServer(service, Session{Agent: "antigravity", Device: "MacMini.local"})
+		args, _ := json.Marshal(map[string]string{
+			"path": "MEMORY.md", "base": "sha256:abc", "content": "x", "sid": "agent://MacMini.local/antigravity/c6048251%0AAgent:evil",
+		})
+		result, rpcErr := server.CallTool(context.Background(), "memory_write", args)
+		if rpcErr != nil {
+			t.Fatalf("unexpected protocol error: %v", rpcErr)
+		}
+		if !result.IsError || !strings.HasPrefix(result.Content[0].Text, "INVALID_ARGUMENT: ") {
+			t.Fatalf("expected INVALID_ARGUMENT error, got %+v", result)
+		}
+		if len(service.writes) != 0 {
+			t.Fatalf("invalid escaped sid must not reach transaction, writes=%d", len(service.writes))
+		}
+	})
+}
+
+func TestMemoryEntriesInvalidSIDAndAppendProject(t *testing.T) {
+	service := &fakeService{}
+	server := NewServer(service, Session{Agent: "antigravity", Device: "MacMini.local"})
+
+	entriesArgs, _ := json.Marshal(map[string]string{
+		"q":   "test",
+		"sid": "agent://MacMini.local/antigravity/c6048251%0AAgent:evil",
+	})
+	entriesRes, rpcErr := server.CallTool(context.Background(), "memory_entries", entriesArgs)
+	if rpcErr != nil {
+		t.Fatalf("unexpected protocol error: %v", rpcErr)
+	}
+	if !entriesRes.IsError || !strings.HasPrefix(entriesRes.Content[0].Text, "INVALID_ARGUMENT: ") {
+		t.Fatalf("expected INVALID_ARGUMENT from memory_entries, got %+v", entriesRes)
+	}
+	if len(service.entryQueries) != 0 {
+		t.Fatalf("invalid sid must not reach ListEntries, got %d queries", len(service.entryQueries))
+	}
+
+	appendArgs, _ := json.Marshal(map[string]any{
+		"path":    "notes/config-tool.md",
+		"fact":    "Uses strict JSON schema",
+		"project": "ConfigurationTool",
+	})
+	appendRes, rpcErr := server.CallTool(context.Background(), "memory_append", appendArgs)
+	if rpcErr != nil || appendRes.IsError {
+		t.Fatalf("memory_append unexpected failure: rpcErr=%v res=%+v", rpcErr, appendRes)
+	}
+	if len(service.appends) != 1 || service.appends[0].Project != "ConfigurationTool" {
+		t.Fatalf("memory_append Project = %+v, want ConfigurationTool", service.appends)
 	}
 }

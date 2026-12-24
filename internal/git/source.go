@@ -19,21 +19,31 @@ type Source struct {
 	Device        string
 }
 
+func sanitizeTrailerValue(value string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, value)
+}
+
 // Trailers renders the non-empty provenance trailer lines. The order is fixed
-// so commit messages stay comparable across call sites.
+// so commit messages stay comparable across call sites. Control characters are
+// stripped so a field value can never forge additional trailer lines.
 func (s Source) Trailers() []string {
 	trailers := make([]string, 0, 4)
-	if s.Agent != "" {
-		trailers = append(trailers, "Agent: "+s.Agent)
+	if agent := sanitizeTrailerValue(s.Agent); agent != "" {
+		trailers = append(trailers, "Agent: "+agent)
 	}
-	if s.SessionID != "" {
-		trailers = append(trailers, "Session: "+s.SessionID)
-		if s.SessionOrigin != "" {
-			trailers = append(trailers, "Session-Origin: "+s.SessionOrigin)
+	if sid := sanitizeTrailerValue(s.SessionID); sid != "" {
+		trailers = append(trailers, "Session: "+sid)
+		if origin := sanitizeTrailerValue(s.SessionOrigin); origin != "" {
+			trailers = append(trailers, "Session-Origin: "+origin)
 		}
 	}
-	if s.Device != "" {
-		trailers = append(trailers, "Device: "+s.Device)
+	if device := sanitizeTrailerValue(s.Device); device != "" {
+		trailers = append(trailers, "Device: "+device)
 	}
 	return trailers
 }

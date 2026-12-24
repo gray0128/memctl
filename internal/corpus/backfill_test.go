@@ -1045,3 +1045,82 @@ func TestBackfillCrossProjectFilterCoversWave2(t *testing.T) {
 		t.Fatal("gamma-api has a different cwdKey and must not be collected")
 	}
 }
+
+// TestBackfillAntigravityToolPathVotingCoversP0_2 checks that Antigravity
+// Desktop transcripts without run_command.Cwd ignore polluted reads in
+// ~/memory, ~/.agents/skills, and /tmp, and vote on the real project paths.
+func TestBackfillAntigravityToolPathVotingCoversP0_2(t *testing.T) {
+	home := t.TempDir()
+	project := "/work/memctl"
+	memRepo := filepath.Join(home, "memory")
+	skillFile := filepath.Join(home, ".agents", "skills", "foo", "SKILL.md")
+	sid := "agy-desktop-no-cwd"
+	lines := []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-24T04:00:00Z","content":"<USER_REQUEST>refactor wave 1</USER_REQUEST>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-24T04:00:01Z","content":"reading context","tool_calls":[{"name":"read_file","args":{"Path":"\"` + filepath.Join(memRepo, "MEMORY.md") + `\""}},{"name":"read_file","args":{"Path":"\"` + skillFile + `\""}},{"name":"read_file","args":{"Path":"\"/tmp/plan.md\""}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-24T04:00:02Z","content":"editing project","tool_calls":[{"name":"read_file","args":{"Path":"\"` + project + `/internal/app/entries.go\""}},{"name":"edit_file","args":{"Path":"\"` + project + `/internal/app/entries.go\""}},{"name":"write_file","args":{"Path":"\"` + project + `/cmd/memctl/main.go\""}}]}`,
+	}
+	writeNested(t, filepath.Join(home, ".gemini", "antigravity", "brain", sid, ".system_generated", "logs", "transcript.jsonl"), strings.Join(lines, "\n"))
+
+	cache := OpenCache(t.TempDir(), "sha256:repo")
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	result := Backfill(cache, BackfillRequest{
+		Cwd:      project,
+		Device:   "testhost",
+		Home:     home,
+		RepoPath: memRepo,
+		Now:      func() time.Time { return now },
+		GitRun: func(_ context.Context, dir string, args ...string) (string, error) {
+			if strings.HasPrefix(dir, project+"/") {
+				return project + "/.git\n" + project + "\n", nil
+			}
+			return "", fmt.Errorf("not a git dir: %s", dir)
+		},
+	})
+	if result.SkippedProject != 0 {
+		t.Fatalf("SkippedProject = %d, want 0 (%+v)", result.SkippedProject, result)
+	}
+	if result.Collected != 1 {
+		t.Fatalf("collected = %d, want 1 (%+v)", result.Collected, result)
+	}
+	digest, ok := cache.Load("antigravity", sid)
+	if !ok {
+		t.Fatal("antigravity desktop session without Cwd was not collected")
+	}
+	if digest.CwdKey != CwdKey(project) || digest.CwdBase != "memctl" {
+		t.Fatalf("digest project = %q/%q, want memctl/%q", digest.CwdBase, digest.CwdKey, CwdKey(project))
+	}
+}
+
+func TestSniffAntigravityRejectsHomeTopLevelFilesAndPollutedExplicitCwd(t *testing.T) {
+	home := t.TempDir()
+	memRepo := filepath.Join(home, "memory")
+	geminiDir := filepath.Join(home, ".gemini", "config")
+	zshrc := filepath.Join(home, ".zshrc")
+	// Use a synthetic non-temp path so system temp-dir exclusion does not mask the assertion.
+	projectDir := "/work/myproj"
+	projectFile := projectDir + "/main.go"
+	if err := os.WriteFile(zshrc, []byte("export PATH=$PATH\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Only a top-level file directly under $HOME must not vote $HOME itself.
+	onlyHomeFile := `{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"\"` + zshrc + `\""}}]}`
+	if got, _ := sniffAntigravityWithContext(strings.NewReader(onlyHomeFile), home, memRepo); got != "" {
+		t.Fatalf("sniffAntigravityWithContext voted %q for ~/.zshrc, want empty", got)
+	}
+
+	// Polluted explicit Cwd values (~/memory, ~/.gemini/config, /tmp) are ignored so voting continues.
+	polluted := strings.Join([]string{
+		`{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"Cwd":"\"` + memRepo + `\""}}]}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"Cwd":"\"` + geminiDir + `\""}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"Cwd":"\"/tmp\""}}]}`,
+		`{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"\"` + zshrc + `\""}}]}`,
+		`{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"\"` + projectFile + `\""}}]}`,
+	}, "\n")
+	got, _ := sniffAntigravityWithContext(strings.NewReader(polluted), home, memRepo)
+	want := evalSymlinksSafe(projectDir)
+	if got != want {
+		t.Fatalf("sniffAntigravityWithContext = %q, want %q", got, want)
+	}
+}

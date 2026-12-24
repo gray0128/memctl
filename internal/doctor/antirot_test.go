@@ -64,7 +64,13 @@ func TestStaleHypothesisEscalationAndVerifiedRenewal(t *testing.T) {
 func TestStaleCodeAnchorsChecksPathSymbolCommitDateAndSymlinkEscape(t *testing.T) {
 	ctx := context.Background()
 	memRepo := newDoctorRepo(t)
-	ws := newDoctorRepo(t)
+	ws := filepath.Join(t.TempDir(), "code")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatalf("mkdir code ws: %v", err)
+	}
+	if err := git.Init(ctx, ws); err != nil {
+		t.Fatalf("git init code ws: %v", err)
+	}
 	outsideDir := t.TempDir()
 	writeRepoFile(t, outsideDir, "secret.go", "package secret\nfunc SecretSym() {}\n")
 
@@ -297,5 +303,61 @@ func TestContradictionCandidatesDetectsValueAndPolarityConflicts(t *testing.T) {
 		if issue.Severity != doctor.SeverityWarning || issue.AutoFixable {
 			t.Fatalf("unexpected CONTRADICTION_CANDIDATE issue metadata: %+v", issue)
 		}
+	}
+}
+
+func TestStaleCodeAnchorsScopedToWorkspaceProjectAndAllProjects(t *testing.T) {
+	ctx := context.Background()
+	memRepo := newDoctorRepo(t)
+	ws := filepath.Join(t.TempDir(), "alpha")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := git.Init(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	writeRepoFile(t, memRepo, "MEMORY.md", "# Memory\n\n## Index\n"+
+		"- [[notes/alpha]] — Alpha service\n"+
+		"- [[notes/custom-domain]] — Custom topic [project: alpha]\n"+
+		"- [[notes/beta]] — Beta service\n")
+	writeRepoFile(t, memRepo, "notes/alpha.md", "# Alpha\n\n"+
+		"- Alpha missing anchor [source: s; added: 2026-11-25; anchors: alpha/missing.go]\n")
+	writeRepoFile(t, memRepo, "notes/custom-domain.md", "# Custom\n\n"+
+		"- Custom missing anchor [source: s; added: 2026-11-25; anchors: alpha/custom.go]\n")
+	writeRepoFile(t, memRepo, "notes/beta.md", "# Beta\n\n"+
+		"- Beta missing anchor [source: s; added: 2026-11-25; anchors: beta/only.go]\n")
+
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+
+	// Default scoped mode checks alpha.md and [project: alpha] custom-domain.md, skipping beta.md.
+	scoped, err := doctor.CheckWithOptions(ctx, memRepo, doctor.CheckOptions{
+		Now:           func() time.Time { return now },
+		WorkspacePath: ws,
+	})
+	if err != nil {
+		t.Fatalf("scoped CheckWithOptions: %v", err)
+	}
+	scopedStale := issuesWithCode(scoped, doctor.CodeStaleCodeAnchor)
+	if len(scopedStale) != 2 {
+		t.Fatalf("scoped STALE_CODE_ANCHOR = %+v, want 2 (alpha.md + custom-domain.md)", scopedStale)
+	}
+	for _, issue := range scopedStale {
+		if issue.FilePath == "notes/beta.md" {
+			t.Fatalf("scoped check must not flag notes/beta.md: %+v", scopedStale)
+		}
+	}
+
+	// AllProjects: true checks beta.md too.
+	all, err := doctor.CheckWithOptions(ctx, memRepo, doctor.CheckOptions{
+		Now:           func() time.Time { return now },
+		WorkspacePath: ws,
+		AllProjects:   true,
+	})
+	if err != nil {
+		t.Fatalf("all-projects CheckWithOptions: %v", err)
+	}
+	allStale := issuesWithCode(all, doctor.CodeStaleCodeAnchor)
+	if len(allStale) != 3 {
+		t.Fatalf("all-projects STALE_CODE_ANCHOR = %+v, want 3", allStale)
 	}
 }

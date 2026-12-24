@@ -53,9 +53,32 @@ func (a *App) SetCommitSource(source git.Source) {
 	a.commitSource = source
 }
 
+// snapshotHead resolves the current branch commit without acquiring the
+// repository lock. An unreadable repository yields an empty string so callers
+// fail open on read-only drift hints.
+func (a *App) snapshotHead(ctx context.Context) string {
+	head, _ := git.SnapshotCommit(ctx, config.Canonical(a.cfg.RepoPath), "")
+	return head
+}
+
+// isProposalHeadDrifted reports whether a ready proposal's baseHead differs
+// from the repository's current branch commit.
+func isProposalHeadDrifted(p dream.Proposal, currentHead string) bool {
+	return p.Status == dream.StatusReady && currentHead != "" && p.BaseHead != "" && p.BaseHead != currentHead
+}
+
 // DreamProposal returns one stored proposal.
 func (a *App) DreamProposal(ctx context.Context, proposalID string) (dream.Proposal, error) {
-	return a.dreamService().Load(ctx, proposalID)
+	proposal, err := a.dreamService().Load(ctx, proposalID)
+	if err != nil {
+		return dream.Proposal{}, err
+	}
+	if proposal.Status == dream.StatusReady && proposal.BaseHead != "" {
+		if isProposalHeadDrifted(proposal, a.snapshotHead(ctx)) {
+			proposal.HeadDrifted = true
+		}
+	}
+	return proposal, nil
 }
 
 // ApplyDream applies one reviewed proposal through the managed write
@@ -97,5 +120,21 @@ func (a *App) DreamList(ctx context.Context, limit int) ([]dream.Proposal, error
 	// A scan is read-only and needs no repository precondition beyond the
 	// configured state root, so a repository with an unfinished transaction can
 	// still list the proposals that were already generated.
-	return a.dreamService().List(limit), nil
+	proposals := a.dreamService().List(limit)
+	hasReady := false
+	for _, p := range proposals {
+		if p.Status == dream.StatusReady && p.BaseHead != "" {
+			hasReady = true
+			break
+		}
+	}
+	if hasReady {
+		currentHead := a.snapshotHead(ctx)
+		for i := range proposals {
+			if isProposalHeadDrifted(proposals[i], currentHead) {
+				proposals[i].HeadDrifted = true
+			}
+		}
+	}
+	return proposals, nil
 }

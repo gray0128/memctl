@@ -695,3 +695,136 @@ func TestAppendEntryConcurrentZeroRevisionMismatch(t *testing.T) {
 		}
 	}
 }
+
+// TestAppendEntryProjectBindingAndIdempotentTagging covers P0-1 / OD-01 / C-02:
+// explicit `project` binding on new files, idempotent tagging of existing bare
+// index lines (and appending a second project tag), SessionStart preload, and
+// validation errors.
+func TestAppendEntryProjectBindingAndIdempotentTagging(t *testing.T) {
+	service, repo := newTestService(t)
+	service.SetClock(func() time.Time {
+		return time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	})
+	ctx := context.Background()
+	if err := os.MkdirAll(filepath.Join(repo, "notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. New file with explicit Project adds [project: ConfigurationTool] and preloads on PrepareSession.
+	res, err := service.AppendEntry(ctx, AppendEntryRequest{
+		FilePath:     "notes/maint-hmi-configuration-tool.md",
+		FactText:     "ConfigurationTool uses schema v2",
+		IndexSummary: "HMI configuration tool notes",
+		Project:      "ConfigurationTool",
+		Agent:        "antigravity",
+		SessionID:    "proj-1",
+		Device:       "dev",
+	})
+	if err != nil {
+		t.Fatalf("AppendEntry new file with project: %v", err)
+	}
+	if !res.IndexUpdated {
+		t.Fatal("expected IndexUpdated=true for new file with project")
+	}
+	memContent := readTestFile(t, filepath.Join(repo, "MEMORY.md"))
+	wantLine := "- [[notes/maint-hmi-configuration-tool]] — HMI configuration tool notes [project: ConfigurationTool]\n"
+	if !strings.Contains(memContent, wantLine) {
+		t.Fatalf("MEMORY.md missing %q:\n%s", wantLine, memContent)
+	}
+	// Add > 20 unrelated index lines so folding is active, and verify ConfigurationTool stays unfolded.
+	var bulk strings.Builder
+	bulk.WriteString(memContent)
+	for i := 0; i < 25; i++ {
+		fmt.Fprintf(&bulk, "- [[notes/other-%02d]] — unrelated topic %d\n", i, i)
+	}
+	applyPut(t, service, repo, "MEMORY.md", bulk.String(), readTestRevision(t, service, "MEMORY.md"))
+	outcome, err := service.PrepareSession(ctx, SessionOptions{
+		Agent:     "antigravity",
+		SessionID: "sess-preload",
+		Cwd:       "/work/ConfigurationTool",
+	})
+	if err != nil {
+		t.Fatalf("PrepareSession: %v", err)
+	}
+	if !strings.Contains(outcome.Body, "----- CURRENT PROJECT MEMORY (ConfigurationTool) -----") {
+		t.Fatalf("PrepareSession missing project preload header:\n%s", outcome.Body)
+	}
+	if !strings.Contains(outcome.Body, "[[notes/maint-hmi-configuration-tool]]") {
+		t.Fatalf("PrepareSession folded the ConfigurationTool index line:\n%s", outcome.Body)
+	}
+
+	// 2. Existing bare link gets tagged idempotently, and a second project appends cleanly.
+	bareMem := "# Memory\n\n## Index\n\n- [[notes/maint-hmi-configuration-tool]]\n"
+	applyPut(t, service, repo, "MEMORY.md", bareMem, readTestRevision(t, service, "MEMORY.md"))
+
+	tag1, err := service.AppendEntry(ctx, AppendEntryRequest{
+		FilePath: "notes/maint-hmi-configuration-tool.md",
+		FactText: "first tagged fact",
+		Project:  "ConfigurationTool",
+	})
+	if err != nil {
+		t.Fatalf("AppendEntry tag bare link: %v", err)
+	}
+	if !tag1.IndexUpdated {
+		t.Fatal("expected IndexUpdated=true when tagging bare index line")
+	}
+	got := readTestFile(t, filepath.Join(repo, "MEMORY.md"))
+	if !strings.Contains(got, "- [[notes/maint-hmi-configuration-tool]] [project: ConfigurationTool]\n") {
+		t.Fatalf("bare index line not tagged:\n%s", got)
+	}
+
+	tagRepeat, err := service.AppendEntry(ctx, AppendEntryRequest{
+		FilePath: "notes/maint-hmi-configuration-tool.md",
+		FactText: "repeat same project",
+		Project:  "ConfigurationTool",
+	})
+	if err != nil {
+		t.Fatalf("AppendEntry repeat same project: %v", err)
+	}
+	if tagRepeat.IndexUpdated {
+		t.Fatal("expected IndexUpdated=false on idempotent repeat with same project")
+	}
+
+	tag2, err := service.AppendEntry(ctx, AppendEntryRequest{
+		FilePath: "notes/maint-hmi-configuration-tool.md",
+		FactText: "second project fact",
+		Project:  "HMI2",
+	})
+	if err != nil {
+		t.Fatalf("AppendEntry add second project: %v", err)
+	}
+	if !tag2.IndexUpdated {
+		t.Fatal("expected IndexUpdated=true when adding second project")
+	}
+	got = readTestFile(t, filepath.Join(repo, "MEMORY.md"))
+	if !strings.Contains(got, "- [[notes/maint-hmi-configuration-tool]] [project: ConfigurationTool; project: HMI2]\n") {
+		t.Fatalf("second project not appended cleanly:\n%s", got)
+	}
+
+	// 3. Invalid project values are rejected.
+	for _, bad := range []string{"bad[proj", "bad]proj", "bad;proj", "line1\nline2", "line1\rline2", "\nleading"} {
+		_, err := service.AppendEntry(ctx, AppendEntryRequest{
+			FilePath: "notes/maint-hmi-configuration-tool.md",
+			FactText: "valid fact",
+			Project:  bad,
+		})
+		requireContractCode(t, err, memerr.InvalidArgument)
+	}
+
+	// 4. appendProjectMetaToIndexLine preserves trailing CR.
+	if crGot := appendProjectMetaToIndexLine("- [[notes/x]]\r", "P1"); crGot != "- [[notes/x]] [project: P1]\r" {
+		t.Fatalf("CR not preserved: %q", crGot)
+	}
+	if crGot := appendProjectMetaToIndexLine("- [[notes/x]] [project: P1]\r", "P2"); crGot != "- [[notes/x]] [project: P1; project: P2]\r" {
+		t.Fatalf("CR not preserved on existing meta: %q", crGot)
+	}
+}
+
+func readTestRevision(t *testing.T, service *App, relPath string) string {
+	t.Helper()
+	file, err := service.ReadFile(context.Background(), relPath)
+	if err != nil {
+		t.Fatalf("ReadFile(%s): %v", relPath, err)
+	}
+	return file.FileRevision
+}

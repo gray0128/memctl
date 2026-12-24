@@ -223,7 +223,8 @@ func runRead(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, "read", err)
 	}
-	file, err := app.New(cfg).ReadFile(context.Background(), relPath)
+	ctx := app.WithTelemetryContext(context.Background(), "cli", hookio.NormalizeSID(hookio.ResolveSID("", os.Getenv, hookio.Input{}), hookio.ResolveAgent("", os.Getenv)))
+	file, err := app.New(cfg).ReadFile(ctx, relPath)
 	if err != nil {
 		return fail(stderr, "read", err)
 	}
@@ -322,7 +323,12 @@ func runWrite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if cfg.BackgroundSync {
 		service.EnableBackgroundSync()
 	}
+	resolvedAgent := hookio.ResolveAgent(agent, os.Getenv)
 	resolvedSID, sidOrigin := hookio.ResolveSIDWithOrigin(sid, os.Getenv, hookio.Input{})
+	resolvedSID = hookio.NormalizeSID(resolvedSID, resolvedAgent)
+	if hookio.HasControlChar(resolvedSID) {
+		return fail(stderr, "write", memerr.New(memerr.InvalidArgument, "sid contains a control character"))
+	}
 	result, err := service.Apply(context.Background(), app.MutationRequest{
 		Changes: []app.FileChange{{
 			Path:             relPath,
@@ -330,7 +336,7 @@ func runWrite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			Action:           app.ActionPut,
 			RawContent:       string(content),
 		}},
-		Agent:            hookio.ResolveAgent(agent, os.Getenv),
+		Agent:            resolvedAgent,
 		SessionID:        resolvedSID,
 		SessionOrigin:    sidOrigin,
 		Device:           hookio.ResolveDevice(os.Getenv),
@@ -346,7 +352,7 @@ func runWrite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 // runAdd implements `add <path> --fact TEXT [--heading TEXT] [--until YYYY-MM-DD]
 // [--kind state|event|procedural] [--status verified|hypothesis]
-// [--anchors LIST] [--index-summary TEXT] [--agent NAME] [--sid ID] [--json]`.
+// [--anchors LIST] [--index-summary TEXT] [--project NAME] [--agent NAME] [--sid ID] [--json]`.
 func runAdd(args []string, stdout, stderr io.Writer) int {
 	var relPath string
 	var fact string
@@ -358,6 +364,7 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 	var anchorsRaw string
 	anchorsSet := false
 	var indexSummary string
+	var project string
 	var agent string
 	var sid string
 	jsonMode := false
@@ -367,7 +374,7 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 		switch {
 		case arg == "--json":
 			jsonMode = true
-		case arg == "--fact" || arg == "--heading" || arg == "--until" || arg == "--kind" || arg == "--status" || arg == "--anchors" || arg == "--index-summary" || arg == "--agent" || arg == "--sid":
+		case arg == "--fact" || arg == "--heading" || arg == "--until" || arg == "--kind" || arg == "--status" || arg == "--anchors" || arg == "--index-summary" || arg == "--project" || arg == "--agent" || arg == "--sid":
 			if index+1 >= len(args) {
 				return usageError(stderr, "add", arg+" requires a value")
 			}
@@ -387,6 +394,8 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 				anchorsRaw, anchorsSet = args[index], true
 			case "--index-summary":
 				indexSummary = args[index]
+			case "--project":
+				project = args[index]
 			case "--agent":
 				agent = args[index]
 			case "--sid":
@@ -406,6 +415,8 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 			anchorsRaw, anchorsSet = strings.TrimPrefix(arg, "--anchors="), true
 		case strings.HasPrefix(arg, "--index-summary="):
 			indexSummary = strings.TrimPrefix(arg, "--index-summary=")
+		case strings.HasPrefix(arg, "--project="):
+			project = strings.TrimPrefix(arg, "--project=")
 		case strings.HasPrefix(arg, "--agent="):
 			agent = strings.TrimPrefix(arg, "--agent=")
 		case strings.HasPrefix(arg, "--sid="):
@@ -440,7 +451,12 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 			anchors = append(anchors, strings.TrimSpace(part))
 		}
 	}
+	resolvedAgent := hookio.ResolveAgent(agent, os.Getenv)
 	resolvedSID, sidOrigin := hookio.ResolveSIDWithOrigin(sid, os.Getenv, hookio.Input{})
+	resolvedSID = hookio.NormalizeSID(resolvedSID, resolvedAgent)
+	if hookio.HasControlChar(resolvedSID) {
+		return fail(stderr, "add", memerr.New(memerr.InvalidArgument, "sid contains a control character"))
+	}
 	result, err := service.AppendEntry(context.Background(), app.AppendEntryRequest{
 		FilePath:      relPath,
 		Heading:       heading,
@@ -450,7 +466,8 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 		Status:        status,
 		Anchors:       anchors,
 		IndexSummary:  indexSummary,
-		Agent:         hookio.ResolveAgent(agent, os.Getenv),
+		Project:       project,
+		Agent:         resolvedAgent,
 		SessionID:     resolvedSID,
 		SessionOrigin: sidOrigin,
 		Device:        hookio.ResolveDevice(os.Getenv),
@@ -544,14 +561,33 @@ func runSync(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return usageError(stderr, "sync", "--corpus-only cannot be combined with --wait or --capture")
 	}
 
+	emitStop := func() bool {
+		if !agy {
+			return true
+		}
+		if err := hookio.EncodeStopDecision(stdout); err != nil {
+			_ = fail(stderr, "sync", err)
+			return false
+		}
+		return true
+	}
+
 	var payload hookio.Input
 	if useStdin {
 		input, err := hookio.ReadInput(stdin)
 		if err != nil {
 			fmt.Fprintf(stderr, "memctl sync: %v\n", err)
+			emitStop()
 			return ExitUsageError
 		}
 		payload = input
+	}
+
+	if useStdin && payload.IsSubagentOrWorkflow() && !hookio.IncludeSubagents(os.Getenv) {
+		if !emitStop() {
+			return ExitError
+		}
+		return ExitOK
 	}
 
 	// The local session digest is written before the remote path starts so a
@@ -561,22 +597,23 @@ func runSync(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	if corpusOnly {
-		if agy {
-			fmt.Fprint(stdout, "{}")
+		if !emitStop() {
+			return ExitError
 		}
 		return ExitOK
 	}
 
 	if !capture && !wait {
 		code := runBackgroundSync(stdout, stderr)
-		if agy {
-			fmt.Fprint(stdout, "{}")
+		if !emitStop() {
+			return ExitError
 		}
 		return code
 	}
 
 	cfg, err := loadConfig()
 	if err != nil {
+		emitStop()
 		return fail(stderr, "sync", err)
 	}
 	service := app.New(cfg)
@@ -586,36 +623,45 @@ func runSync(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		// The capture commit carries the same Agent/SID provenance as a
 		// managed write, using the documented SID priority including the
 		// session id in a --stdin Hook payload.
+		resolvedAgent := hookio.ResolveAgent(agent, os.Getenv)
+		resolvedSID := hookio.NormalizeSID(hookio.ResolveSID(sid, os.Getenv, payload), resolvedAgent)
+		if hookio.HasControlChar(resolvedSID) {
+			emitStop()
+			return fail(stderr, "sync", memerr.New(memerr.InvalidArgument, "sid contains a control character"))
+		}
 		result, err := service.Capture(ctx,
-			hookio.ResolveAgent(agent, os.Getenv),
-			hookio.ResolveSID(sid, os.Getenv, payload),
+			resolvedAgent,
+			resolvedSID,
 			hookio.ResolveDevice(os.Getenv))
 		if err != nil {
+			emitStop()
 			return fail(stderr, "sync", err)
 		}
-		if result.Commit == "" {
-			fmt.Fprintln(stdout, "nothing to capture")
-		} else {
-			fmt.Fprintf(stdout, "transaction: %s\ncommit: %s\nrevision: %s\nchanged: %s\nsync: %s\n",
-				result.TransactionID, result.Commit, result.Revision, strings.Join(result.ChangedFiles, ", "), result.SyncState)
-			// A capture is a new local commit, so the automatic path gets the
-			// same best-effort background push as a managed write. An explicit
-			// --wait below performs the foreground sync instead.
-			if !wait && cfg.BackgroundSync {
-				_ = service.BeginBackgroundSync()
+		if !agy {
+			if result.Commit == "" {
+				fmt.Fprintln(stdout, "nothing to capture")
+			} else {
+				fmt.Fprintf(stdout, "transaction: %s\ncommit: %s\nrevision: %s\nchanged: %s\nsync: %s\n",
+					result.TransactionID, result.Commit, result.Revision, strings.Join(result.ChangedFiles, ", "), result.SyncState)
 			}
+		}
+		// A capture is a new local commit, so the automatic path gets the
+		// same best-effort background push as a managed write. An explicit
+		// --wait below performs the foreground sync instead.
+		if result.Commit != "" && !wait && cfg.BackgroundSync {
+			_ = service.BeginBackgroundSync()
 		}
 	}
 
 	if wait {
 		background := os.Getenv("MEMCTL_SYNC_BACKGROUND") == "1"
 		result, err := service.SyncWithOptions(ctx, app.SyncOptions{Interactive: hasTerminal(), Background: background})
-		if !background {
-			if agy {
-				fmt.Fprint(stdout, "{}")
-			} else {
-				printSyncResult(stdout, result)
+		if agy {
+			if !emitStop() {
+				return ExitError
 			}
+		} else if !background {
+			printSyncResult(stdout, result)
 		}
 		if err != nil {
 			if background {
@@ -624,6 +670,8 @@ func runSync(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			}
 			return fail(stderr, "sync", err)
 		}
+	} else if !emitStop() {
+		return ExitError
 	}
 	return ExitOK
 }
@@ -689,6 +737,9 @@ func runEnd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return ExitUsageError
 		}
 		payload = input
+	}
+	if useStdin && payload.IsSubagentOrWorkflow() && !hookio.IncludeSubagents(os.Getenv) {
+		return ExitOK
 	}
 	if cfg, err := loadConfig(); err == nil {
 		collectCorpusFromHook(cfg, agent, sid, transcript, payload)

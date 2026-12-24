@@ -368,3 +368,28 @@ func assertClose(t *testing.T, name string, got, want float64) {
 		t.Fatalf("%s = %.6f, want %.6f", name, got, want)
 	}
 }
+
+func TestTelemetryEmptySessionDoesNotMatchSearchToRead(t *testing.T) {
+	stateDir := t.TempDir()
+	repoID := "sha256:emptysid123"
+	base := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+
+	RecordSearch(stateDir, repoID, SearchTelemetryInput{
+		Channel:  "web",
+		Query:    "alpha",
+		Total:    1,
+		TopFiles: []string{"notes/alpha.md"},
+		Now:      base,
+	})
+	RecordRead(stateDir, repoID, ReadTelemetryInput{
+		Channel: "web",
+		Path:    "notes/alpha.md",
+		Now:     base.Add(10 * time.Second),
+	})
+
+	summary := SummarizeTelemetry(stateDir, repoID, base.Add(time.Minute), 7)
+	if summary.TotalSearches != 1 || summary.TotalReads != 1 {
+		t.Fatalf("counts = %d/%d, want 1/1", summary.TotalSearches, summary.TotalReads)
+	}
+	assertClose(t, "SearchToReadRate", summary.SearchToReadRate, 0)
+}

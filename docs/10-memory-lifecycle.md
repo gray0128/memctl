@@ -53,12 +53,12 @@ parent: memctl-contracts
 
 | 类型 | 典型内容 | 写入方式 | 过期处理 |
 | --- | --- | --- | --- |
-| 状态型（`kind: state` 或省略） | 用户偏好、环境配置、当前角色、项目现状、命名约定 | 就地改写同一条目，或删除 | 直接改写或删除，不保留旧值 |
+| 状态型（`kind: state` 或省略） | 用户偏好、环境配置、当前角色、项目现状、演进中的方案草案、现行架构、生效约束、命名约定 | 就地改写同一条目，或删除 | 直接改写或删除，不保留旧值 |
 | 操作步骤型（`kind: procedural`） | 多步排障配方、构建/验证步骤、带缩进子块（`DetailLines`）的操作指令 | 就地改写或追加带 2 空格缩进子块的条目 | 随流程演进就地改写或删除 |
-| 事件型（`kind: event`） | 决策及其理由、发布、事故、迁移、为什么这样选 | 追加带日期的条目，显式标记 `kind: event`，只增不改 | 不按时间过期，长期保留；代码级由 `EVENT_PROTECTED` 守卫拦截静默删改 |
+| 事件型（`kind: event`） | 已封板的发布、合并、故障里程碑，以及已定稿决策及其理由 | 追加带日期的条目，显式标记 `kind: event`，只增不改（单条建议 `<= 600 B`） | 不按时间过期，长期保留；代码级由 `EVENT_PROTECTED` 守卫拦截静默删改 |
 | 有时效型 | 试用期、临时约束、截止日期、季节性偏好 | 写入时带 `until: YYYY-MM-DD` | 到期后从注入与检索中隐藏（连带隐藏其 `DetailLines`），隐藏 30 天后再删除 |
 
-分类依据是「事实失效后是否仍需要知道它曾存在」：需要则归为事件型（推荐显式追加 `kind: event`），不需要则归为状态型或操作步骤型。此外：
+分类依据是「事实失效后是否仍需要知道它曾存在」：需要则归为事件型（推荐显式追加 `kind: event`），不需要则归为状态型或操作步骤型。演进中的方案草案、现行架构与生效约束必须使用 `kind: state` 并随迭代原地改写，不得误标为 `kind: event`；`kind: event` 仅限已封板的发布、合并或故障里程碑（受 `EVENT_PROTECTED` 强不可变守卫保护，单条建议不超过 `600 B`）。此外：
 - 对当前会话首次观察到、尚未跨会话复现或二次确认的规律，写入时可附加可选 `status: hypothesis`（未声明时默认 `verified`）；未到期的 `status: hypothesis` 条目在 `doctor` 中产生 `UNCONFIRMED_HYPOTHESIS`（`warning`）提醒，距有效近度日期超过 `21` 天（`DefaultHypothesisStaleDays = 21`）时升级为 `STALE_HYPOTHESIS`（`warning`），并在 `dream --prepare` 时优先置顶召回至 `relatedExistingEntries` 供后续会话验证后升级为 `status: verified` 或证伪删除。
 - 涉及代码文件、符号或提交的条目可附加可选 `anchors: <relPath>[#<symbol>][@<commit>]`（逗号分隔）；在 `doctor --workspace` 与 `dream --prepare`（解析到有效工作区根时）零模型成本检出缺失路径、缺失符号或变更漂移并输出 `STALE_CODE_ANCHOR`（`warning`）。
 - 当已有状态型或操作步骤型条目经后续核验确认依然成立时，可通过 `dream --propose` `operations[]` 的 `replace_entry`（传入 `verified: true`）保留原 `added` 日期并写入 `verified: YYYY-MM-DD`，使 `EffectiveRecencyDate = max(added, verified)` 同步刷新检索与注入新鲜度。
@@ -67,7 +67,7 @@ parent: memctl-contracts
 ### 3.2 更新规则
 
 1. 写入位置：`MEMORY.md` 只保留索引与跨项目偏好；项目或主题相关的事实、决策与事件写入 `notes/<topic>.md`，并在索引中列出。入口文件每轮注入，单项目内容不得在其中累积。
-2. 更新状态型记忆时，替换原有条目，不新增一条描述变化过程的条目。
+2. 更新状态型记忆（含演进中的方案草案、现行架构与生效约束）时，替换原有条目，不新增一条描述变化过程的条目，也不将中间版本逐版追加为 `kind: event`（`kind: event` 仅限已封板的发布、合并或故障里程碑，单条建议 `<= 600 B`）。
 3. 同一事实只在一处定义，其余位置用 `[[path]]` 链接：`MEMORY.md` 与 `notes/` 之间不得各存一份，两个主题文件之间同样不得各存一份。已在某个主题文件定义的事实在另一个主题文件里只写指向它的链接，不复制条目正文。链接的目标可以是任意受管文件，不限于入口文件；可达性仍由 [02 §1.2](./02-domain-models-and-contracts.md#12-格式保真) 定义为从 `MEMORY.md` 出发的传递闭包，主题文件互链不改变该定义。
 4. 判断某条记忆是否仍然成立时，不能仅凭字符串相似度去重；相似但矛盾的记忆保留来源并提请审阅。
 5. 删除条目时，同一提交内更新指向它的 `[[path]]` 链接与 `MEMORY.md` 索引项。

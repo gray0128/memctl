@@ -107,6 +107,53 @@ func mergeJSONContent(src []byte, spec ArtifactSpec, template []byte) ([]byte, b
 		container, _ = navigate(doc, spec.ContainerPath)
 	}
 
+	var extraKeys []string
+	for _, member := range container.members {
+		if _, inTemplate := templateContainer.member(member.key); !inTemplate && member.value.kind == jsonArray {
+			extraKeys = append(extraKeys, member.key)
+		}
+	}
+	for _, key := range extraKeys {
+		memberIdx := -1
+		for i, member := range container.members {
+			if member.key == key {
+				memberIdx = i
+				break
+			}
+		}
+		if memberIdx < 0 {
+			continue
+		}
+		existing := container.members[memberIdx]
+		var kept []string
+		managedCount := 0
+		for _, element := range existing.value.elements {
+			if _, managed := managedCommand(element); managed {
+				managedCount++
+				continue
+			}
+			kept = append(kept, current[element.start:element.end])
+		}
+		if managedCount == 0 {
+			continue
+		}
+		var updated string
+		if len(kept) > 0 {
+			updated, err = rebuildJSONArray(current, existing.value, kept)
+		} else {
+			updated, err = removeJSONMember(current, container, memberIdx)
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		current = updated
+		doc, err = parseJSONDocument(current, true)
+		if err != nil {
+			return nil, false, errManualMerge("the merged document is unreadable: %v", err)
+		}
+		container, _ = navigate(doc, spec.ContainerPath)
+	}
+
 	if current == string(src) {
 		return src, false, nil
 	}
@@ -253,4 +300,66 @@ func rebuildJSONArray(src string, arr *jsonNode, items []string) (string, error)
 	builder.WriteString(closeIndent)
 	builder.WriteByte(']')
 	return src[:arr.start] + builder.String() + src[arr.end:], nil
+}
+
+// removeJSONMember removes one object member cleanly, adjusting surrounding
+// commas and refusing to run when a comment sits in the removed gaps.
+func removeJSONMember(src string, obj *jsonNode, memberIndex int) (string, error) {
+	if obj == nil || obj.kind != jsonObject || memberIndex < 0 || memberIndex >= len(obj.members) {
+		return "", errManualMerge("cannot remove member at index %d", memberIndex)
+	}
+	member := obj.members[memberIndex]
+	if len(obj.members) == 1 {
+		if gapHasComment(src[obj.start+1:member.keyStart]) || gapHasComment(src[member.value.end:obj.end-1]) {
+			return "", errManualMerge("a comment sits adjacent to legacy event %q", member.key)
+		}
+		if !strings.ContainsRune(src[obj.start:obj.end], '\n') {
+			return src[:obj.start+1] + src[obj.end-1:], nil
+		}
+		closeIndent, _ := linePrefix(src, obj.end-1)
+		return src[:obj.start+1] + "\n" + closeIndent + src[obj.end-1:], nil
+	}
+
+	if memberIndex == 0 {
+		next := obj.members[1]
+		if gapHasComment(src[obj.start+1:member.keyStart]) || gapHasComment(src[member.value.end:next.keyStart]) {
+			return "", errManualMerge("a comment sits adjacent to legacy event %q", member.key)
+		}
+		memberLineStart := strings.LastIndexByte(src[:member.keyStart], '\n')
+		nextLineStart := strings.LastIndexByte(src[:next.keyStart], '\n')
+		if memberLineStart >= obj.start && nextLineStart > memberLineStart &&
+			strings.Trim(src[memberLineStart+1:member.keyStart], " \t") == "" &&
+			strings.Trim(src[nextLineStart+1:next.keyStart], " \t") == "" {
+			return src[:memberLineStart] + src[nextLineStart:], nil
+		}
+		return src[:member.keyStart] + src[next.keyStart:], nil
+	}
+
+	prev := obj.members[memberIndex-1]
+	gapBefore := src[prev.value.end:member.keyStart]
+	if memberIndex == len(obj.members)-1 {
+		gapAfter := src[member.value.end : obj.end-1]
+		if gapHasComment(gapBefore) || gapHasComment(gapAfter) {
+			return "", errManualMerge("a comment sits adjacent to legacy event %q", member.key)
+		}
+		closeLineStart := strings.LastIndexByte(src[:obj.end-1], '\n')
+		if closeLineStart >= member.value.end && strings.Trim(src[closeLineStart+1:obj.end-1], " \t") == "" {
+			return src[:prev.value.end] + src[closeLineStart:], nil
+		}
+		return src[:prev.value.end] + src[obj.end-1:], nil
+	}
+
+	next := obj.members[memberIndex+1]
+	gapAfter := src[member.value.end:next.keyStart]
+	if gapHasComment(gapBefore) || gapHasComment(gapAfter) {
+		return "", errManualMerge("a comment sits adjacent to legacy event %q", member.key)
+	}
+	memberLineStart := strings.LastIndexByte(src[:member.keyStart], '\n')
+	nextLineStart := strings.LastIndexByte(src[:next.keyStart], '\n')
+	if memberLineStart >= prev.value.end && nextLineStart > memberLineStart &&
+		strings.Trim(src[memberLineStart+1:member.keyStart], " \t") == "" &&
+		strings.Trim(src[nextLineStart+1:next.keyStart], " \t") == "" {
+		return src[:memberLineStart] + src[nextLineStart:], nil
+	}
+	return src[:member.keyStart] + src[next.keyStart:], nil
 }

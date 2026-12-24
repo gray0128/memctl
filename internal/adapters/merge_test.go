@@ -305,15 +305,18 @@ func TestAntigravityNamedHookMerge(t *testing.T) {
 		`"agent-memory"`,
 		"start --agent antigravity --stdin --agy",
 		"sync --agent antigravity --stdin --agy",
-		`"PostInvocation"`,
+		`"SessionStart"`,
 		`"Stop"`,
 	} {
 		if !strings.Contains(merged, want) {
 			t.Fatalf("merged output missing %q:\n%s", want, merged)
 		}
 	}
-	if count := strings.Count(merged, "memctl"); count != 3 {
-		t.Fatalf("expected three managed antigravity commands, got %d:\n%s", count, merged)
+	if strings.Contains(merged, `"PostInvocation"`) {
+		t.Fatalf("merged output must not include PostInvocation:\n%s", merged)
+	}
+	if count := strings.Count(merged, "memctl"); count != 2 {
+		t.Fatalf("expected two managed antigravity commands, got %d:\n%s", count, merged)
 	}
 
 	second, changed := mustMerge(t, antigravitySpec(), merged)
@@ -333,7 +336,88 @@ func TestAntigravityNamedHookMerge(t *testing.T) {
 	if !changed || strings.Contains(merged, "/opt/memctl") {
 		t.Fatalf("stale antigravity command was not replaced:\n%s", merged)
 	}
-	if count := strings.Count(merged, "memctl"); count != 3 {
-		t.Fatalf("expected exactly three managed antigravity commands after replacement, got %d:\n%s", count, merged)
+	if count := strings.Count(merged, "memctl"); count != 2 {
+		t.Fatalf("expected exactly two managed antigravity commands after replacement, got %d:\n%s", count, merged)
+	}
+
+	// Upgrading from legacy PostInvocation removes the obsolete managed member
+	// while keeping unrelated third-party hooks intact.
+	legacy := `{
+  "agent-memory": {
+    "SessionStart": [
+      { "type": "command", "command": "\"$HOME/.agent-memory/bin/memctl\" start --agent antigravity --stdin --agy", "timeout": 30 }
+    ],
+    "PostInvocation": [
+      { "type": "command", "command": "\"$HOME/.agent-memory/bin/memctl\" sync --agent antigravity --stdin --agy", "timeout": 30 }
+    ],
+    "Stop": [
+      { "type": "command", "command": "third-party-stop" },
+      { "type": "command", "command": "\"$HOME/.agent-memory/bin/memctl\" sync --agent antigravity --stdin --agy", "timeout": 30 }
+    ]
+  }
+}
+`
+	upgraded, changed := mustMerge(t, antigravitySpec(), legacy)
+	if !changed {
+		t.Fatal("upgrade merge removing PostInvocation must report changed=true")
+	}
+	if strings.Contains(upgraded, `"PostInvocation"`) {
+		t.Fatalf("legacy PostInvocation member was not removed:\n%s", upgraded)
+	}
+	if !strings.Contains(upgraded, "third-party-stop") {
+		t.Fatalf("third-party Stop hook was lost:\n%s", upgraded)
+	}
+	if count := strings.Count(upgraded, "memctl"); count != 2 {
+		t.Fatalf("expected two managed commands after upgrade, got %d:\n%s", count, upgraded)
+	}
+	if again, changed := mustMerge(t, antigravitySpec(), upgraded); changed {
+		t.Fatalf("post-upgrade merge must be idempotent, got:\n%s", again)
+	}
+
+	// Legacy extra event mixing managed and third-party hooks keeps the third-party hook.
+	mixedLegacy := `{
+  "agent-memory": {
+    "SessionStart": [
+      { "type": "command", "command": "\"$HOME/.agent-memory/bin/memctl\" start --agent antigravity --stdin --agy", "timeout": 30 }
+    ],
+    "PostInvocation": [
+      { "type": "command", "command": "user-post-hook" },
+      { "type": "command", "command": "\"$HOME/.agent-memory/bin/memctl\" sync --agent antigravity --stdin --agy", "timeout": 30 }
+    ],
+    "Stop": [
+      { "type": "command", "command": "\"$HOME/.agent-memory/bin/memctl\" sync --agent antigravity --stdin --agy", "timeout": 30 }
+    ]
+  }
+}
+`
+	mixedUpgraded, changed := mustMerge(t, antigravitySpec(), mixedLegacy)
+	if !changed {
+		t.Fatal("mixed legacy upgrade must report changed=true")
+	}
+	if !strings.Contains(mixedUpgraded, "user-post-hook") {
+		t.Fatalf("third-party PostInvocation hook was lost:\n%s", mixedUpgraded)
+	}
+	if count := strings.Count(mixedUpgraded, "memctl"); count != 2 {
+		t.Fatalf("expected two managed commands after mixed legacy upgrade, got %d:\n%s", count, mixedUpgraded)
+	}
+
+	// A comment adjacent to a removed legacy member refuses automatic merge.
+	commentedLegacy := `{
+  "agent-memory": {
+    "SessionStart": [
+      { "type": "command", "command": "\"$HOME/.agent-memory/bin/memctl\" start --agent antigravity --stdin --agy", "timeout": 30 }
+    ],
+    // keep this note
+    "PostInvocation": [
+      { "type": "command", "command": "\"$HOME/.agent-memory/bin/memctl\" sync --agent antigravity --stdin --agy", "timeout": 30 }
+    ],
+    "Stop": [
+      { "type": "command", "command": "\"$HOME/.agent-memory/bin/memctl\" sync --agent antigravity --stdin --agy", "timeout": 30 }
+    ]
+  }
+}
+`
+	if _, _, err := mergeContent(FormatJSON, antigravitySpec(), loadAsset(t, antigravitySpec().Asset), []byte(commentedLegacy)); !IsManualMerge(err) {
+		t.Fatalf("commented legacy member removal must request manual merge, got %v", err)
 	}
 }

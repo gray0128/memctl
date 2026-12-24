@@ -338,14 +338,30 @@ func TestW3DoctorWorkspaceAndPreparePinStaleAnchorsWithZeroModelCalls(t *testing
 			}
 		}
 	}
-	if counts["STALE_CODE_ANCHOR"] != 3 {
-		t.Fatalf("STALE_CODE_ANCHOR count = %d, want 3: %+v", counts["STALE_CODE_ANCHOR"], report.Issues)
+	if counts["STALE_CODE_ANCHOR"] != 2 {
+		t.Fatalf("STALE_CODE_ANCHOR count = %d, want 2 (scoped to atlas-ws, excluding notes/other.md): %+v", counts["STALE_CODE_ANCHOR"], report.Issues)
 	}
 	if counts["STALE_HYPOTHESIS"] != 1 {
 		t.Fatalf("STALE_HYPOTHESIS count = %d, want 1: %+v", counts["STALE_HYPOTHESIS"], report.Issues)
 	}
 	if counts["CONTRADICTION_CANDIDATE"] != 1 {
 		t.Fatalf("CONTRADICTION_CANDIDATE count = %d, want 1: %+v", counts["CONTRADICTION_CANDIDATE"], report.Issues)
+	}
+
+	// 1b. `memctl doctor --workspace <ws> --all-projects --json` opts back into scanning unrelated notes/other.md.
+	docAll := runMemctl(t, bin, home, env, "doctor", "--workspace", ws, "--all-projects", "--json")
+	if docAll.code != 0 {
+		t.Fatalf("doctor --workspace --all-projects failed: code=%d stderr=%q", docAll.code, docAll.stderr)
+	}
+	reportAll := decodeDoctorReport(t, docAll.stdout)
+	allStale := 0
+	for _, issue := range reportAll.Issues {
+		if issue.Code == "STALE_CODE_ANCHOR" {
+			allStale++
+		}
+	}
+	if allStale != 3 {
+		t.Fatalf("doctor --all-projects STALE_CODE_ANCHOR count = %d, want 3: %+v", allStale, reportAll.Issues)
 	}
 
 	// 2. `memctl dream --prepare` from <ws> runs locally (zero model calls), emits STALE_CODE_ANCHOR,
@@ -363,7 +379,7 @@ func TestW3DoctorWorkspaceAndPreparePinStaleAnchorsWithZeroModelCalls(t *testing
 	for _, f := range bundle.Findings {
 		findingCounts[f.Code]++
 	}
-	if findingCounts["STALE_CODE_ANCHOR"] != 3 || findingCounts["STALE_HYPOTHESIS"] != 1 || findingCounts["CONTRADICTION_CANDIDATE"] != 1 {
+	if findingCounts["STALE_CODE_ANCHOR"] != 2 || findingCounts["STALE_HYPOTHESIS"] != 1 || findingCounts["CONTRADICTION_CANDIDATE"] != 1 {
 		t.Fatalf("prepare finding counts = %v (%+v)", findingCounts, bundle.Findings)
 	}
 	if !strings.Contains(strings.Join(bundle.Rules.Tasks, "\n"), "STALE_CODE_ANCHOR") {
@@ -387,7 +403,7 @@ func TestW3DoctorWorkspaceAndPreparePinStaleAnchorsWithZeroModelCalls(t *testing
 			regularIdx = i
 		}
 	}
-	if stalePinned != 3 || regularIdx < 0 || lastPinnedIdx >= regularIdx {
+	if stalePinned != 2 || regularIdx < 0 || lastPinnedIdx >= regularIdx {
 		t.Fatalf("pinned ordering invalid (stalePinned=%d lastPinnedIdx=%d regularIdx=%d): %+v",
 			stalePinned, lastPinnedIdx, regularIdx, bundle.RelatedExistingEntries)
 	}

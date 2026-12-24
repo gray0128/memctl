@@ -349,24 +349,27 @@ func TestPrepareLocalDetectsStaleAnchorsAndPinsToTop(t *testing.T) {
 			if f.Severity != "warning" {
 				t.Fatalf("STALE_CODE_ANCHOR severity = %q, want warning", f.Severity)
 			}
+			if f.Path == "notes/unrelated.md" {
+				t.Fatalf("unrelated project note must not be flagged against atlas-ws: %+v", f)
+			}
 		}
 	}
-	if staleFindings != 3 {
-		t.Fatalf("STALE_CODE_ANCHOR findings = %d, want 3: %+v", staleFindings, bundle.Findings)
+	if staleFindings != 2 {
+		t.Fatalf("STALE_CODE_ANCHOR findings = %d, want 2 (notes/atlas-ws.md only): %+v", staleFindings, bundle.Findings)
 	}
 	if !strings.Contains(strings.Join(bundle.Rules.Tasks, "\n"), doctor.CodeStaleCodeAnchor) {
 		t.Fatalf("rules.tasks missing STALE_CODE_ANCHOR: %v", bundle.Rules.Tasks)
 	}
-	if len(bundle.RelatedExistingEntries) != 4 {
-		t.Fatalf("relatedExistingEntries len = %d, want 4: %+v", len(bundle.RelatedExistingEntries), bundle.RelatedExistingEntries)
+	if len(bundle.RelatedExistingEntries) != 3 {
+		t.Fatalf("relatedExistingEntries len = %d, want 3: %+v", len(bundle.RelatedExistingEntries), bundle.RelatedExistingEntries)
 	}
-	// First 3 entries must be the stale-anchor entries pinned ahead of the non-stale BM25 match.
-	for i := 0; i < 3; i++ {
+	// First 2 entries must be the stale-anchor entries pinned ahead of the non-stale BM25 match.
+	for i := 0; i < 2; i++ {
 		if len(bundle.RelatedExistingEntries[i].StaleAnchors) == 0 {
 			t.Fatalf("relatedExistingEntries[%d] should be a pinned stale-anchor entry: %+v", i, bundle.RelatedExistingEntries[i])
 		}
 	}
-	if len(bundle.RelatedExistingEntries[3].StaleAnchors) != 0 || !strings.Contains(bundle.RelatedExistingEntries[3].FactText, "redis eviction policy") {
-		t.Fatalf("expected non-stale BM25 match last: %+v", bundle.RelatedExistingEntries[3])
+	if len(bundle.RelatedExistingEntries[2].StaleAnchors) != 0 || !strings.Contains(bundle.RelatedExistingEntries[2].FactText, "redis eviction policy") {
+		t.Fatalf("expected non-stale BM25 match last: %+v", bundle.RelatedExistingEntries[2])
 	}
 }

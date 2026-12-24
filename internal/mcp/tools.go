@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strings"
 
@@ -15,6 +16,10 @@ import (
 
 // DefaultEntryPoint is the file memory_read returns when no path is given.
 const DefaultEntryPoint = vault.EntryPointName
+
+// DefaultMCPEntriesLimit is the default page size for memory_entries when the
+// caller omits limit (or passes 0).
+const DefaultMCPEntriesLimit = 15
 
 // Service is the application surface the tools need. *app.App implements it.
 type Service interface {
@@ -72,7 +77,7 @@ func (s *Server) Tools() []Tool {
 	return []Tool{
 		{
 			Name:        "memory_read",
-			Description: "Read one file from the shared memory repository and return its rawContent, fileRevision baseline and 1-hop relatedFiles graph hints. Use before memory_write when rewriting or deleting existing entries; daily single-entry additions via memory_append do not need a prior read. The default file is MEMORY.md.",
+			Description: "Read one file from the shared memory repository and return its rawContent, fileRevision baseline and 1-hop relatedFiles graph hints. Optionally read a partial slice by heading or 1-based startLine/endLine (returns partial: true, startLine, endLine, totalLines while preserving the full fileRevision). A full read without heading/startLine/endLine is required before memory_write when rewriting or deleting existing entries; daily single-entry additions via memory_append do not need a prior read. The default file is MEMORY.md.",
 			Annotations: readOnlyAnnotations(),
 			InputSchema: map[string]any{
 				"type": "object",
@@ -80,6 +85,22 @@ func (s *Server) Tools() []Tool {
 					"path": map[string]any{
 						"type":        "string",
 						"description": "Repository-relative path, for example MEMORY.md or notes/topic.md.",
+					},
+					"heading": map[string]any{
+						"type":        "string",
+						"description": "Optional Markdown heading to read only that section (cannot be combined with startLine/endLine). Do not pass this before memory_write.",
+					},
+					"startLine": map[string]any{
+						"type":        "integer",
+						"description": "Optional 1-based inclusive start line (cannot be combined with heading). Do not pass this before memory_write.",
+					},
+					"endLine": map[string]any{
+						"type":        "integer",
+						"description": "Optional 1-based inclusive end line (cannot be combined with heading). Do not pass this before memory_write.",
+					},
+					"sid": map[string]any{
+						"type":        "string",
+						"description": "Session id of the calling agent session, copied from the source tag the host injected. Used for telemetry attribution only when the server started without --sid.",
 					},
 				},
 				"additionalProperties": false,
@@ -126,11 +147,19 @@ func (s *Server) Tools() []Tool {
 					},
 					"limit": map[string]any{
 						"type":        "integer",
-						"description": "Page size, 1-200. Defaults to 50.",
+						"description": "Page size, 1-200. Defaults to 15.",
 					},
 					"offset": map[string]any{
 						"type":        "integer",
 						"description": "Number of matching entries to skip.",
+					},
+					"includeRaw": map[string]any{
+						"type":        "boolean",
+						"description": "When true, include rawLine and metadata for each entry. Defaults to false (compact projection).",
+					},
+					"sid": map[string]any{
+						"type":        "string",
+						"description": "Session id of the calling agent session, copied from the source tag the host injected. Used for telemetry attribution only when the server started without --sid.",
 					},
 				},
 				"additionalProperties": false,
@@ -275,7 +304,7 @@ func (s *Server) Tools() []Tool {
 								"kind": map[string]any{
 									"type":        "string",
 									"enum":        []string{"state", "event", "procedural"},
-									"description": "append_entry and replace_entry: optional lifecycle kind written as `kind: <kind>`. replace_entry keeps the primary target's kind when omitted. An existing kind: event entry cannot be replaced or deleted (EVENT_PROTECTED).",
+									"description": "append_entry and replace_entry: optional lifecycle kind written as `kind: <kind>`. Use state for evolving drafts, current architecture or active constraints (rewritten in place); use event strictly for sealed releases, merges or incident milestones (recommended <= 600 B; protected by EVENT_PROTECTED). replace_entry keeps the primary target's kind when omitted.",
 								},
 								"status": map[string]any{
 									"type":        "string",
@@ -339,7 +368,7 @@ func (s *Server) Tools() []Tool {
 		},
 		{
 			Name:        "memory_write",
-			Description: "Write one full file to the shared memory repository through the managed transaction. Prefer memory_append for daily single-entry additions so you do not need to read or supply a fileRevision baseline; use memory_write only when rewriting, reordering or deleting existing lines. The base revision must come from memory_read; use absent to create a new file. A stale base is rejected instead of overwriting another update. Indented lines directly under a bullet belong to that entry, so keep them with it. Deleting an entry marked kind: event or changing its fact text or added date is refused with EVENT_PROTECTED; moving it unchanged to another file is allowed.",
+			Description: "Write one full file to the shared memory repository through the managed transaction. Prefer memory_append for daily single-entry additions so you do not need to read or supply a fileRevision baseline; use memory_write only when rewriting, reordering or deleting existing lines. Always pass a fileRevision from a full memory_read (no heading/startLine/endLine slice); use absent to create a new file. A stale base is rejected instead of overwriting another update. Indented lines directly under a bullet belong to that entry, so keep them with it. Use kind: state for evolving drafts, current architecture or active constraints (rewritten in place); reserve kind: event strictly for sealed releases, merges or incident milestones (recommended <= 600 B). Deleting an entry marked kind: event or changing its fact text or added date is refused with EVENT_PROTECTED; moving it unchanged to another file is allowed.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -389,7 +418,7 @@ func (s *Server) Tools() []Tool {
 					"kind": map[string]any{
 						"type":        "string",
 						"enum":        []string{"state", "event", "procedural"},
-						"description": "Optional lifecycle kind written as `kind: <kind>`: state for a current fact that is rewritten when it changes, event for an append-only decision, release or incident (later deletes and rewrites are refused with EVENT_PROTECTED), procedural for a verified recipe.",
+						"description": "Optional lifecycle kind written as `kind: <kind>`: state for evolving drafts, current architecture, preferences or active constraints (rewritten in place when changed); event strictly for sealed releases, merges or incident milestones (recommended <= 600 B; later deletes and rewrites are refused with EVENT_PROTECTED); procedural for a verified recipe.",
 					},
 					"status": map[string]any{
 						"type":        "string",
@@ -405,6 +434,10 @@ func (s *Server) Tools() []Tool {
 						"type":        "string",
 						"description": "Optional one-line summary appended as '— <indexSummary>' when adding a new [[link]] to MEMORY.md ## Index.",
 					},
+					"project": map[string]any{
+						"type":        "string",
+						"description": "Optional project name written as `[project: <name>]` in MEMORY.md ## Index (also tags an existing bare index line idempotently).",
+					},
 					"sid": map[string]any{
 						"type":        "string",
 						"description": "Session id of the calling agent session, copied from the source tag the host injected. Recorded as the commit session only when the server started without --sid; a stdio MCP server cannot observe the session otherwise.",
@@ -419,7 +452,11 @@ func (s *Server) Tools() []Tool {
 
 // readArgs is the memory_read argument object.
 type readArgs struct {
-	Path string `json:"path"`
+	Path      string `json:"path"`
+	Heading   string `json:"heading"`
+	StartLine *int   `json:"startLine"`
+	EndLine   *int   `json:"endLine"`
+	SID       string `json:"sid"`
 }
 
 // entriesArgs is the memory_entries argument object.
@@ -434,6 +471,66 @@ type entriesArgs struct {
 	To                 string `json:"to"`
 	Limit              int    `json:"limit"`
 	Offset             int    `json:"offset"`
+	IncludeRaw         bool   `json:"includeRaw"`
+	SID                string `json:"sid"`
+}
+
+// mcpEntryDTO is the compact MCP-only projection of app.MemoryEntryDTO when
+// includeRaw is false. It omits rawLine and metadata to reduce context size
+// without altering the shared app.MemoryEntryDTO contract.
+type mcpEntryDTO struct {
+	ID           string             `json:"id"`
+	FilePath     string             `json:"filePath"`
+	FileRevision string             `json:"fileRevision"`
+	LineNumber   int                `json:"lineNumber"`
+	FactText     string             `json:"factText"`
+	DetailLines  []string           `json:"detailLines,omitempty"`
+	Sources      []app.SourceRefDTO `json:"sources,omitempty"`
+	Heading      string             `json:"heading,omitempty"`
+	AddedDate    string             `json:"addedDate,omitempty"`
+	VerifiedDate string             `json:"verifiedDate,omitempty"`
+	Kind         string             `json:"kind,omitempty"`
+	Status       string             `json:"status,omitempty"`
+	Anchors      []string           `json:"anchors,omitempty"`
+	InlineLinks  []app.WikiLinkDTO  `json:"inlineLinks,omitempty"`
+}
+
+// mcpEntryPage is the compact MCP-only projection of app.EntryPage.
+type mcpEntryPage struct {
+	Revision       string                 `json:"revision"`
+	Items          []mcpEntryDTO          `json:"items"`
+	Total          int                    `json:"total"`
+	RelatedFiles   []app.RelatedFileDTO   `json:"relatedFiles,omitempty"`
+	TranscriptHits []app.TranscriptHitDTO `json:"transcriptHits,omitempty"`
+}
+
+func projectMCPEntryPage(page app.EntryPage) mcpEntryPage {
+	items := make([]mcpEntryDTO, len(page.Items))
+	for i, item := range page.Items {
+		items[i] = mcpEntryDTO{
+			ID:           item.ID,
+			FilePath:     item.FilePath,
+			FileRevision: item.FileRevision,
+			LineNumber:   item.LineNumber,
+			FactText:     item.FactText,
+			DetailLines:  item.DetailLines,
+			Sources:      item.Sources,
+			Heading:      item.Heading,
+			AddedDate:    item.AddedDate,
+			VerifiedDate: item.VerifiedDate,
+			Kind:         item.Kind,
+			Status:       item.Status,
+			Anchors:      item.Anchors,
+			InlineLinks:  item.InlineLinks,
+		}
+	}
+	return mcpEntryPage{
+		Revision:       page.Revision,
+		Items:          items,
+		Total:          page.Total,
+		RelatedFiles:   page.RelatedFiles,
+		TranscriptHits: page.TranscriptHits,
+	}
 }
 
 // writeArgs is the memory_write argument object.
@@ -454,6 +551,7 @@ type appendArgs struct {
 	Status       string   `json:"status"`
 	Anchors      []string `json:"anchors"`
 	IndexSummary string   `json:"indexSummary"`
+	Project      string   `json:"project"`
 	SID          string   `json:"sid"`
 }
 
@@ -482,7 +580,7 @@ func (s *Server) sessionForWithOrigin(candidate string) (string, string, error) 
 		}
 		return s.session.SessionID, origin, nil
 	}
-	sid := strings.TrimSpace(candidate)
+	sid := hookio.NormalizeSID(candidate, s.session.Agent)
 	if sid == "" {
 		return "", "", nil
 	}
@@ -523,7 +621,8 @@ func (s *Server) CallTool(ctx context.Context, name string, params json.RawMessa
 	}
 }
 
-// memoryRead reads one file and returns the same fields as `read --json`.
+// memoryRead reads one file (or an optional heading / line-range slice) and
+// returns the same baseline fields as `read --json`.
 func (s *Server) memoryRead(ctx context.Context, params json.RawMessage) (CallToolResult, *JSONRPCError) {
 	var args readArgs
 	if len(params) > 0 {
@@ -531,15 +630,58 @@ func (s *Server) memoryRead(ctx context.Context, params json.RawMessage) (CallTo
 			return CallToolResult{}, &JSONRPCError{Code: codeInvalidParams, Message: "invalid arguments: " + err.Error()}
 		}
 	}
+	heading := strings.TrimSpace(args.Heading)
+	hasLineRange := args.StartLine != nil || args.EndLine != nil
+	if heading != "" && hasLineRange {
+		return textResult("INVALID_ARGUMENT: heading cannot be combined with startLine or endLine", true), nil
+	}
+	if args.StartLine != nil && *args.StartLine < 1 {
+		return textResult("INVALID_ARGUMENT: startLine must be >= 1", true), nil
+	}
+	if args.EndLine != nil && *args.EndLine < 1 {
+		return textResult("INVALID_ARGUMENT: endLine must be >= 1", true), nil
+	}
+	if args.StartLine != nil && args.EndLine != nil && *args.StartLine > *args.EndLine {
+		return textResult("INVALID_ARGUMENT: startLine must not exceed endLine", true), nil
+	}
+	telemetrySID, err := s.sessionFor(args.SID)
+	if err != nil {
+		return textResult(errorText(err), true), nil
+	}
 	path := args.Path
 	if path == "" {
 		path = DefaultEntryPoint
 	}
 
-	ctx = app.WithTelemetryContext(ctx, "mcp", s.session.SessionID)
+	ctx = app.WithTelemetryContext(ctx, "mcp", telemetrySID)
 	file, err := s.service.ReadFile(ctx, path)
 	if err != nil {
 		return textResult(errorText(err), true), nil
+	}
+	if heading == "" && !hasLineRange {
+		payload := struct {
+			FilePath      string              `json:"filePath"`
+			FileRevision  string              `json:"fileRevision"`
+			RawContent    string              `json:"rawContent"`
+			HiddenExpired int                 `json:"hiddenExpired,omitempty"`
+			RelatedFiles  []vault.RelatedFile `json:"relatedFiles,omitempty"`
+		}{
+			FilePath:      file.RelPath,
+			FileRevision:  file.FileRevision,
+			RawContent:    file.RawContent,
+			HiddenExpired: file.HiddenExpired,
+			RelatedFiles:  file.RelatedFiles,
+		}
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return textResult(errorText(err), true), nil
+		}
+		return textResult(string(encoded), false), nil
+	}
+
+	sliced, startLine, endLine, totalLines, found := sliceFileContent(file.RawContent, heading, args.StartLine, args.EndLine)
+	if heading != "" && !found {
+		return textResult(fmt.Sprintf("NOT_FOUND: heading %q not found in %s", heading, file.RelPath), true), nil
 	}
 	payload := struct {
 		FilePath      string              `json:"filePath"`
@@ -547,12 +689,20 @@ func (s *Server) memoryRead(ctx context.Context, params json.RawMessage) (CallTo
 		RawContent    string              `json:"rawContent"`
 		HiddenExpired int                 `json:"hiddenExpired,omitempty"`
 		RelatedFiles  []vault.RelatedFile `json:"relatedFiles,omitempty"`
+		Partial       bool                `json:"partial"`
+		StartLine     int                 `json:"startLine"`
+		EndLine       int                 `json:"endLine"`
+		TotalLines    int                 `json:"totalLines"`
 	}{
 		FilePath:      file.RelPath,
 		FileRevision:  file.FileRevision,
-		RawContent:    file.RawContent,
+		RawContent:    sliced,
 		HiddenExpired: file.HiddenExpired,
 		RelatedFiles:  file.RelatedFiles,
+		Partial:       true,
+		StartLine:     startLine,
+		EndLine:       endLine,
+		TotalLines:    totalLines,
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -561,8 +711,137 @@ func (s *Server) memoryRead(ctx context.Context, params json.RawMessage) (CallTo
 	return textResult(string(encoded), false), nil
 }
 
-// memoryEntries lists one page of entries. It returns the same shape the Web UI
-// reads from GET /api/v1/entries, so an agent and a human see identical results.
+func sliceFileContent(raw, heading string, startArg, endArg *int) (content string, startLine, endLine, totalLines int, found bool) {
+	var lines []string
+	trailingNewline := false
+	if raw != "" {
+		trailingNewline = strings.HasSuffix(raw, "\n")
+		trimmed := raw
+		if trailingNewline {
+			trimmed = raw[:len(raw)-1]
+		}
+		lines = strings.Split(trimmed, "\n")
+	}
+	totalLines = len(lines)
+
+	if heading != "" {
+		target := normalizeHeadingText(heading)
+		startIdx, endIdx := -1, totalLines
+		targetLevel := 0
+		inFence := false
+		fenceChar := byte(0)
+		fenceLen := 0
+		for i, line := range lines {
+			if fc, fl, ok := parseFenceMarker(line); ok {
+				if !inFence {
+					inFence = true
+					fenceChar = fc
+					fenceLen = fl
+				} else if fc == fenceChar && fl >= fenceLen {
+					inFence = false
+					fenceChar = 0
+					fenceLen = 0
+				}
+				continue
+			}
+			if inFence {
+				continue
+			}
+			level, text, isHeading := parseATXHeading(line)
+			if !isHeading {
+				continue
+			}
+			if startIdx < 0 {
+				if strings.EqualFold(text, target) {
+					startIdx = i
+					targetLevel = level
+				}
+			} else if level <= targetLevel {
+				endIdx = i
+				break
+			}
+		}
+		if startIdx < 0 {
+			return "", 0, 0, totalLines, false
+		}
+		startLine = startIdx + 1
+		endLine = endIdx
+		part := strings.Join(lines[startIdx:endIdx], "\n")
+		if part != "" && (trailingNewline || endIdx < totalLines) {
+			part += "\n"
+		}
+		return part, startLine, endLine, totalLines, true
+	}
+
+	startLine = 1
+	if startArg != nil {
+		startLine = *startArg
+	}
+	endLine = totalLines
+	if endArg != nil {
+		endLine = *endArg
+	}
+	if endLine > totalLines {
+		endLine = totalLines
+	}
+	if totalLines == 0 {
+		return "", 0, 0, 0, true
+	}
+	if startLine > totalLines {
+		return "", startLine, totalLines, totalLines, true
+	}
+	part := strings.Join(lines[startLine-1:endLine], "\n")
+	if part != "" && (trailingNewline || endLine < totalLines) {
+		part += "\n"
+	}
+	return part, startLine, endLine, totalLines, true
+}
+
+func normalizeHeadingText(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimLeft(s, "#")
+	return strings.TrimSpace(s)
+}
+
+func parseATXHeading(line string) (level int, text string, ok bool) {
+	trimmed := strings.TrimRight(line, "\r")
+	spaces := 0
+	for spaces < len(trimmed) && spaces < 3 && trimmed[spaces] == ' ' {
+		spaces++
+	}
+	rest := trimmed[spaces:]
+	for level < len(rest) && level < 6 && rest[level] == '#' {
+		level++
+	}
+	if level == 0 || level >= len(rest) || (rest[level] != ' ' && rest[level] != '\t') {
+		return 0, "", false
+	}
+	return level, strings.TrimSpace(rest[level:]), true
+}
+
+func parseFenceMarker(line string) (char byte, count int, ok bool) {
+	trimmed := strings.TrimRight(line, "\r")
+	spaces := 0
+	for spaces < len(trimmed) && spaces < 3 && trimmed[spaces] == ' ' {
+		spaces++
+	}
+	rest := trimmed[spaces:]
+	if len(rest) < 3 || (rest[0] != '`' && rest[0] != '~') {
+		return 0, 0, false
+	}
+	char = rest[0]
+	for count < len(rest) && rest[count] == char {
+		count++
+	}
+	if count < 3 {
+		return 0, 0, false
+	}
+	return char, count, true
+}
+
+// memoryEntries lists one page of entries. By default it returns a compact
+// MCP-local projection omitting rawLine and metadata; includeRaw=true returns
+// the full app.EntryPage shape shared with the Web UI.
 func (s *Server) memoryEntries(ctx context.Context, params json.RawMessage) (CallToolResult, *JSONRPCError) {
 	var args entriesArgs
 	if len(params) > 0 {
@@ -573,7 +852,15 @@ func (s *Server) memoryEntries(ctx context.Context, params json.RawMessage) (Cal
 	if args.Limit < 0 || args.Offset < 0 {
 		return textResult("INVALID_ARGUMENT: limit and offset must not be negative", true), nil
 	}
-	ctx = app.WithTelemetryContext(ctx, "mcp", s.session.SessionID)
+	telemetrySID, err := s.sessionFor(args.SID)
+	if err != nil {
+		return textResult(errorText(err), true), nil
+	}
+	limit := args.Limit
+	if limit == 0 {
+		limit = DefaultMCPEntriesLimit
+	}
+	ctx = app.WithTelemetryContext(ctx, "mcp", telemetrySID)
 	page, err := s.service.ListEntries(ctx, app.EntryQuery{
 		Q:                  args.Q,
 		Agent:              args.Agent,
@@ -583,13 +870,17 @@ func (s *Server) memoryEntries(ctx context.Context, params json.RawMessage) (Cal
 		IncludeTranscripts: args.IncludeTranscripts,
 		From:               args.From,
 		To:                 args.To,
-		Limit:              args.Limit,
+		Limit:              limit,
 		Offset:             args.Offset,
 	})
 	if err != nil {
 		return textResult(errorText(err), true), nil
 	}
-	encoded, err := json.Marshal(page)
+	var payload any = page
+	if !args.IncludeRaw {
+		payload = projectMCPEntryPage(page)
+	}
+	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return textResult(errorText(err), true), nil
 	}
@@ -684,6 +975,7 @@ func (s *Server) memoryAppend(ctx context.Context, params json.RawMessage) (Call
 			Status:        args.Status,
 			Anchors:       args.Anchors,
 			IndexSummary:  args.IndexSummary,
+			Project:       args.Project,
 			Agent:         s.session.Agent,
 			SessionID:     sessionID,
 			SessionOrigin: sessionOrigin,

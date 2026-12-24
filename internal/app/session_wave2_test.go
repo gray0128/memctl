@@ -387,3 +387,140 @@ func TestSessionDreamHint(t *testing.T) {
 		}
 	})
 }
+
+func TestDriftedReadyProposalSkippedLockFreeAndMarkedReadOnly(t *testing.T) {
+	service, repo := newTestService(t)
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	service.SetClock(fixedClock(t, t0))
+
+	repoID := config.RepoID(service.RepoPath())
+	cache := corpus.OpenCache(service.StateDir(), repoID)
+	for i := 1; i <= 5; i++ {
+		if err := cache.Save(corpus.Digest{
+			SchemaVersion: corpus.SchemaVersion,
+			Agent:         "antigravity",
+			SessionID:     fmt.Sprintf("drift-sess-%d", i),
+			SourceTag:     fmt.Sprintf("agent://dev/antigravity/drift-sess-%d", i),
+			Date:          t0.Format("2006-01-02"),
+			UpdatedAt:     t0.Add(-time.Hour).Format(time.RFC3339),
+			CwdBase:       "memctl",
+			CwdKey:        "sha256:proj",
+			Turns:         []corpus.Turn{{User: "u", Assistant: "a"}},
+		}); err != nil {
+			t.Fatalf("save digest %d: %v", i, err)
+		}
+	}
+
+	if err := os.MkdirAll(filepath.Join(repo, "notes"), 0o700); err != nil {
+		t.Fatalf("mkdir notes: %v", err)
+	}
+	proposal := proposeLocalWithOps(t, service, t0, dream.DreamOperation{
+		Op:             dream.OpAppendEntry,
+		Path:           "notes/drift.md",
+		Fact:           "fact awaiting review",
+		SessionIndices: []int{0},
+	})
+	if proposal.Status != dream.StatusReady {
+		t.Fatalf("proposal status = %q, want ready", proposal.Status)
+	}
+
+	proposalFile := filepath.Join(dream.OpenStore(service.StateDir(), repoID).Dir(), proposal.ProposalID+".json")
+	origBytes, err := os.ReadFile(proposalFile)
+	if err != nil {
+		t.Fatalf("read proposal file: %v", err)
+	}
+	origStat, err := os.Stat(proposalFile)
+	if err != nil {
+		t.Fatalf("stat proposal file: %v", err)
+	}
+
+	// BaseHead == HEAD: hint surfaces ready proposal and HeadDrifted is false.
+	outMatched, err := service.PrepareSession(ctx, SessionOptions{Agent: "antigravity", SessionID: "s-matched"})
+	if err != nil {
+		t.Fatalf("PrepareSession (matched): %v", err)
+	}
+	wantReady := "[agent-memory] dream: 1 ready proposal(s) pending review; run 'memctl dream --list' or open 'memctl ui'\n"
+	if !strings.HasSuffix(outMatched.Body, wantReady) {
+		t.Fatalf("expected ready hint %q, got:\n%s", wantReady, outMatched.Body)
+	}
+	listMatched, err := service.DreamList(ctx, 10)
+	if err != nil || len(listMatched) != 1 || listMatched[0].HeadDrifted {
+		t.Fatalf("DreamList (matched) = %+v, err=%v, want HeadDrifted=false", listMatched, err)
+	}
+	showMatched, err := service.DreamProposal(ctx, proposal.ProposalID)
+	if err != nil || showMatched.HeadDrifted {
+		t.Fatalf("DreamProposal (matched) = %+v, err=%v, want HeadDrifted=false", showMatched, err)
+	}
+
+	// Advance HEAD via AppendEntry.
+	if _, err := service.AppendEntry(ctx, AppendEntryRequest{
+		FilePath: "MEMORY.md",
+		FactText: "advance HEAD after proposal",
+		Agent:    "antigravity",
+		Device:   "dev",
+	}); err != nil {
+		t.Fatalf("AppendEntry: %v", err)
+	}
+
+	// Hold .git/memctl.lock to simulate sync=busy and verify lock-free check.
+	gitDir, err := git.GitDir(ctx, repo)
+	if err != nil {
+		t.Fatalf("GitDir: %v", err)
+	}
+	held, ok, err := lock.TryAcquire(gitDir)
+	if err != nil || !ok {
+		t.Fatalf("TryAcquire: ok=%v err=%v", ok, err)
+	}
+	defer held.Release()
+
+	outDrifted, err := service.PrepareSession(ctx, SessionOptions{
+		Agent:           "antigravity",
+		SessionID:       "s-drifted",
+		NonBlockingLock: true,
+	})
+	if err != nil {
+		t.Fatalf("PrepareSession (drifted): %v", err)
+	}
+	if outDrifted.SyncState != SessionSyncBusy {
+		t.Fatalf("outDrifted.SyncState = %q, want %q", outDrifted.SyncState, SessionSyncBusy)
+	}
+	if strings.Contains(outDrifted.Body, "ready proposal(s) pending review") {
+		t.Fatalf("drifted ready proposal should be skipped in hint:\n%s", outDrifted.Body)
+	}
+	if !strings.Contains(outDrifted.Body, "unconsumed session(s) ready") {
+		t.Fatalf("expected unconsumed session hint after skipping drifted proposal:\n%s", outDrifted.Body)
+	}
+
+	// DreamList and DreamProposal report status=ready and headDrifted=true in memory only.
+	listDrifted, err := service.DreamList(ctx, 10)
+	if err != nil || len(listDrifted) != 1 {
+		t.Fatalf("DreamList (drifted) = %+v, err=%v", listDrifted, err)
+	}
+	if listDrifted[0].Status != dream.StatusReady || !listDrifted[0].HeadDrifted {
+		t.Fatalf("DreamList[0] = status:%q headDrifted:%v, want ready/true", listDrifted[0].Status, listDrifted[0].HeadDrifted)
+	}
+	showDrifted, err := service.DreamProposal(ctx, proposal.ProposalID)
+	if err != nil {
+		t.Fatalf("DreamProposal (drifted): %v", err)
+	}
+	if showDrifted.Status != dream.StatusReady || !showDrifted.HeadDrifted {
+		t.Fatalf("DreamProposal = status:%q headDrifted:%v, want ready/true", showDrifted.Status, showDrifted.HeadDrifted)
+	}
+
+	// Verify proposal JSON on disk was not modified (bytes and mtime unchanged).
+	afterBytes, err := os.ReadFile(proposalFile)
+	if err != nil {
+		t.Fatalf("read proposal file after: %v", err)
+	}
+	afterStat, err := os.Stat(proposalFile)
+	if err != nil {
+		t.Fatalf("stat proposal file after: %v", err)
+	}
+	if string(afterBytes) != string(origBytes) {
+		t.Fatalf("proposal file content changed on disk:\n--- before ---\n%s\n--- after ---\n%s", origBytes, afterBytes)
+	}
+	if !afterStat.ModTime().Equal(origStat.ModTime()) {
+		t.Fatalf("proposal file mtime changed: before=%v after=%v", origStat.ModTime(), afterStat.ModTime())
+	}
+}

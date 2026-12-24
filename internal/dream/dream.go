@@ -67,15 +67,19 @@ const RunnerLocal = "local-agent"
 // section 2.3. It is persisted under $STATE/repos/<repoId>/proposals and stays
 // queryable after the generating process exits.
 type Proposal struct {
-	ProposalID   string   `json:"proposalId"`
-	RepoID       string   `json:"repoId"`
-	BaseRevision string   `json:"baseRevision"`
-	BaseHead     string   `json:"baseHead"`
-	Runner       string   `json:"runner"`
-	Status       string   `json:"status"`
-	PatchHash    string   `json:"patchHash,omitempty"`
-	Diff         string   `json:"diff,omitempty"`
-	Changes      []Change `json:"changes,omitempty"`
+	ProposalID   string `json:"proposalId"`
+	RepoID       string `json:"repoId"`
+	BaseRevision string `json:"baseRevision"`
+	BaseHead     string `json:"baseHead"`
+	Runner       string `json:"runner"`
+	Status       string `json:"status"`
+	// HeadDrifted is a derived read-only flag populated when a ready proposal's
+	// baseHead no longer matches the repository's current branch commit. It is
+	// never persisted to disk.
+	HeadDrifted bool     `json:"headDrifted,omitempty"`
+	PatchHash   string   `json:"patchHash,omitempty"`
+	Diff        string   `json:"diff,omitempty"`
+	Changes     []Change `json:"changes,omitempty"`
 	// SessionsScanned and NewMemoriesExtracted are only recorded for a
 	// local-agent proposal: how many unconsumed digests the bundle carried and
 	// how many candidates survived the provenance guard.

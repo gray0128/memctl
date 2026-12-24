@@ -110,7 +110,7 @@ func runEntries(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, "entries", err)
 	}
 	query.Channel = "cli"
-	query.SessionID = hookio.ResolveSID("", os.Getenv, hookio.Input{})
+	query.SessionID = hookio.NormalizeSID(hookio.ResolveSID("", os.Getenv, hookio.Input{}), hookio.ResolveAgent("", os.Getenv))
 	page, err := app.New(cfg).ListEntries(context.Background(), query)
 	if err != nil {
 		return fail(stderr, "entries", err)

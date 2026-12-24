@@ -21,22 +21,22 @@ memctl <subcommand> [flags] [-- command...]
 | 命令 | 参数 | 行为 |
 | --- | --- | --- |
 | `init [remote-url]` | `--confirm-private` | 按初始化分支创建、克隆或复用；无 URL 默认仅本地；提供 URL 时要求显式私有性与所有权确认 |
-| `start` | `--agent NAME --sid ID --stdin --json --agy` | 尝试同步并按 **`Static-First, Volatile-Last`** 顺序输出精简内嵌指引（`≤ 30` 行 / `1,500 B`）、可选 `$STATE/INSTRUCTIONS.md`、受 `200` 行 / `25 KiB` 预算与无关索引折叠（`> 20` 条）约束的 `MEMORY.md`、按归一化项目根 `cwdBase` 预加载的 `CURRENT PROJECT MEMORY (<cwdBase>)` 仪表盘（跳过 `kind: event` 与过期条目，按 `EffectiveRecencyDate = max(added, verified)` 倒序），以及末尾动态状态、`source tag` 与单行 Dreaming 就绪/漂移提示（锁忙时无锁回退读取 `refs/heads/<branch>` 提交树快照并执行到期隐藏投影）；不捕获外部编辑；`--agy` 输出 Antigravity 的 `injectSteps` envelope |
+| `start` | `--agent NAME --sid ID --stdin --json --agy` | 尝试同步并按 **`Static-First, Volatile-Last`** 顺序输出精简内嵌指引（`≤ 30` 行 / `1,500 B`）、可选 `$STATE/INSTRUCTIONS.md`、受 `200` 行 / `25 KiB` 预算与无关索引折叠（`> 20` 条）约束的 `MEMORY.md`、按归一化项目根 `cwdBase` 预加载的 `CURRENT PROJECT MEMORY (<cwdBase>)` 仪表盘（跳过 `kind: event` 与过期条目，按 `EffectiveRecencyDate = max(added, verified)` 倒序），以及末尾动态状态、`source tag` 与单行 Dreaming 就绪/漂移提示（锁忙时无锁回退读取 `refs/heads/<branch>` 提交树快照并执行到期隐藏投影）；不捕获外部编辑；`--agy` 输出 Antigravity 的 `injectSteps` envelope（非主会话默认跳过时输出 `{"injectSteps":[]}`） |
 | `context` | 同 start，另有 `--once` | 按会话缓存同步成功与注入状态；默认每轮注入，`--once` 只控制正文重复输出 |
 | `pull` | `--agent NAME --sid ID --stdin --once` | 与 start 使用同一同步流程，保持 stdout 为空；保留名字但实际可补推本地提交 |
-| `sync` / `end` | `--agent NAME --sid ID --stdin --transcript PATH` | 自动路径尽力触发后台同步，并顺带将当前会话日志确定性蒸馏与脱敏写入本地缓存（`AGENT_MEMORY_CORPUS=0` 时跳过，见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md)），stdout 为空；`sync --agy` 输出 `{}` 供 Antigravity Hook 使用；`sync --corpus-only` 仅蒸馏本地会话缓存而不执行 Git 或远端同步（供 `PreCompact` 使用，不能与 `--wait` 或 `--capture` 联用） |
+| `sync` / `end` | `--agent NAME --sid ID --stdin --transcript PATH` | 自动路径尽力触发后台同步，并顺带将当前会话日志确定性蒸馏与脱敏写入本地缓存（`AGENT_MEMORY_CORPUS=0` 时跳过，见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md)），stdout 为空；`sync --agy` 无论正常同步还是跳过，统一输出 `{"decision":""}` 供 Antigravity `Stop` Hook 使用；`sync --corpus-only` 仅蒸馏本地会话缓存而不执行 Git 或远端同步（供 `PreCompact` 使用，不能与 `--wait` 或 `--capture` 联用） |
 | `sync` | 另有 `--wait --capture` | `--wait` 等待同步结果；`--capture` 显式接收串行外部编辑；可组合，两者都不适用于低延迟 Hook |
 | `tag` | `--agent NAME --sid ID` | 输出 `agent://<device>/<agent>/<sid>`；身份不能唯一确定时失败 |
 | `wrap` | `--agent NAME -- <cmd...>` | 运行前同步，向子进程传入会话环境，结束后尽力同步，透传退出码和信号语义 |
 | `read <path>` | `--json` | 默认输出完整原文；JSON 输出 `{filePath, fileRevision, rawContent}`（含可选 `hiddenExpired` 与一跳图谱关联邻居 `relatedFiles`），供受管编辑与顺藤摸瓜导航；当仓库排他锁被后台同步占用且无未决冲突或未完成事务时，无锁回退读取 `refs/heads/<branch>` 提交树快照并执行到期隐藏投影与 `relatedFiles` 计算；默认记录本地脱敏读取遥测（`AGENT_MEMORY_TELEMETRY=0` 可关闭） |
 | `entries` | `--q TEXT --file PATH --project NAME --include-transcripts --agent NAME --device NAME --from DATE --to DATE --limit N --offset N --json` | 只读检索已解析条目：`--q` 非空时使用纯 Go 中英文混合内存分词器跨 `FilePath`（`2.0`）、`Heading`（`1.8`）、`FactText`（`1.5`）与 `DetailLines`（`1.0`）执行多字段权重 BM25 加短语与有效近度日期（`EffectiveRecencyDate = max(added, verified)`）新鲜度排序（AND 全词项命中优先，不足补充 `>= 50%` OR 覆盖），`--q` 为空时保持默认路径与行号顺序；`--project` 按项目名过滤（匹配 `notes/<name>.md`、`notes/<name>-*.md`、`MEMORY.md` `## Index` 的 `[project: <name>]` 关联文件或条目级 `[project: <name>]`）；`--include-transcripts` 在 `--q` 非空时扫描本地 `cache/corpus/` 最近 14 天内的 `SessionDigest` 返回最多 10 条脱敏会话摘要片段；锁忙时无锁回退读取 `refs/heads/<branch>` 提交树快照并过滤到期条目；默认记录本地脱敏检索遥测；JSON 输出 `{revision, items, total, relatedFiles?, transcriptHits?}`，纯文本输出逐行 `path:line\tfact`（存在会话轨迹命中时追加 `--- <N> transcript hit(s)` 与 `transcript:<agent>/<sessionId>#<turnIndex>\t[<cwdBase>]\t<snippet>`）；与 `GET /api/v1/entries` 和 MCP `memory_entries` 共用同一实现 |
-| `add <path>` | `--fact TEXT [--heading TEXT] [--until YYYY-MM-DD] [--kind state\|event\|procedural] [--status verified\|hypothesis] [--anchors LIST] [--index-summary TEXT] [--agent NAME] [--sid ID] [--json]` | 在仓库排他锁内向 `<path>` 匹配的 `heading` 小节末尾追加单行记忆（小节不存在则在文件末尾新建），执行写时相对时间词守卫（`CheckRelativeTime`），由服务端拼装 `[source: ...; added: YYYY-MM-DD]`（含可选 `; until: YYYY-MM-DD`、`; kind: <kind>`、`; status: <status>`、`; anchors: ...`；非法枚举值返回 `INVALID_ARGUMENT`）；当 `<path>` 非 `MEMORY.md` 且根索引尚未包含指向该文件的 `[[...]]` 链接时，同事务在 `MEMORY.md` 的 `## Index` 末尾幂等追加 `- [[<linkTarget>]] — <indexSummary>`；无需预先传入 `fileRevision`；默认输出 `transaction:`/`commit:`/`revision:`/`sync:`/`file:`/`line:`/`indexUpdated:` 七行，`--json` 输出 `{transaction, commit, revision, sync, indexUpdated, entry}` |
+| `add <path>` | `--fact TEXT [--heading TEXT] [--until YYYY-MM-DD] [--kind state\|event\|procedural] [--status verified\|hypothesis] [--anchors LIST] [--project NAME] [--index-summary TEXT] [--agent NAME] [--sid ID] [--json]` | 在仓库排他锁内向 `<path>` 匹配的 `heading` 小节末尾追加单行记忆（小节不存在则在文件末尾新建），执行写时相对时间词守卫（`CheckRelativeTime`），由服务端拼装 `[source: ...; added: YYYY-MM-DD]`（含可选 `; until: YYYY-MM-DD`、`; kind: <kind>`、`; status: <status>`、`; anchors: ...`；非法枚举值返回 `INVALID_ARGUMENT`）；当 `<path>` 非 `MEMORY.md` 时同事务维护 `MEMORY.md` 的 `## Index` 链接：尚无指向该文件的 `[[...]]` 链接时幂等追加 `- [[<linkTarget>]] — <indexSummary>`，传入 `--project NAME`（单行且不含 `[`、`]`、`;`）时对新建索引行及已有但尚未满足 `vault.MatchIndexLine` 的索引行在同一事务内幂等补标 `[project: <name>]`；无需预先传入 `fileRevision`；默认输出 `transaction:`/`commit:`/`revision:`/`sync:`/`file:`/`line:`/`indexUpdated:` 七行，`--json` 输出 `{transaction, commit, revision, sync, indexUpdated, entry}` |
 | `write <path>` | `--base REV --stdin [--force-delete-event] --agent NAME --sid ID` | stdin 为文件原文，不是 Hook JSON；基线为修订或 `absent`，原子受管写入并本地提交；含到期隐藏占位符时原样恢复隐藏顶层行及其 `detailLines`；默认拒绝删除或篡改 `kind: event` 条目的归一化事实正文与 `added` 日期（返回 `EVENT_PROTECTED`，同事务跨文件原样迁移放行），显式传入 `--force-delete-event` 时允许强制删除 |
 | `resolve` | `--json`、`--apply FILE --conflict ID` 或 `--abort --conflict ID` | 默认查看快照；应用 JSON 文件中的 `baseRevision/resolvedFiles`，或中止当前解决过程 |
 | `recover` | `--status` 或 `--rollback` | 查看或恢复本工具未完成事务；不接管外部 Git 操作 |
 | `ui` | `--port 18420 --no-open --readonly` | 启动本地 UI；`--readonly` 在服务端禁止全部 POST/PUT/PATCH/DELETE，包括 sync、Dreaming 与安装 |
-| `doctor` | `--json --fix [--workspace DIR]` 或 `--telemetry [--days N] [--json]` | 默认只读诊断（含非阻塞 `warning` 级的 `UNCONFIRMED_HYPOTHESIS`、`STALE_HYPOTHESIS`、`CONTRADICTION_CANDIDATE`、`TOPIC_BLOAT` 与 `NEAR_DUPLICATE`，传入 `--workspace DIR` 时检查 `STALE_CODE_ANCHOR`；仅含 `warning`/`info` 时退出码保持 `0`）；`--fix` 在当前基线上执行支持的确定性修复，不自动消除矛盾事实；`--telemetry`（可配 `--days N`，默认 7，不可与 `--fix` 或 `--workspace` 联用）只读汇总 `AGENT_MEMORY_STATE` 下的本地脱敏检索与读取遥测 |
-| `dream` | `--prepare [--project KEY] [--max-bytes N] [--include-all-files] [--agent NAME --sid ID] [--json]`、`--propose --stdin` 或 `--list [--limit N]` | 本地单轨 Dreaming 入口（见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md)）：`--prepare` 先刷新带稳定 `--agent`/`--sid` 的当前会话摘要并触发本机存量多会话补扫，按当前项目（或 `--project` 指定的 `cwdBase`/`cwdKey`）优先输出当前基线、静态诊断（含 `UNCONFIRMED_HYPOTHESIS`、`STALE_HYPOTHESIS`、`STALE_CODE_ANCHOR`、`CONTRADICTION_CANDIDATE`、`TOPIC_BLOAT`、`NEAR_DUPLICATE`）、受管文件（默认仅完整返回 `MEMORY.md` 与当前/会话项目关联主题文件，其余主题文件折叠为 `{path, revision, title, headings, lineCount, omitted}` 摘要，传入 `--include-all-files` 展开全库）、最多 12 个未消费 `SessionDigest[]`（默认累计 96 KiB，含 `toolOutcomes`）、最多 20 条关联已有条目 `relatedExistingEntries`（空会话时仍置顶召回假设与漂移锚点）及 `rules.tasks`，并把该批会话写成 `cache/dream/prepare-<bundleId>.json`（及兼容 `prepare.json`）快照；`--propose --stdin` 按该快照校验结构化 `operations[]`（支持 `targetEntryIds` 跨文件无会话基线归并、`replace_entry` 可选 `sessionIndices`、`detailLines`、`anchors`、`verified: true` 与相对时间守卫）、整文件 `files[]` + `newMemories[]`（互斥）或 `reviewedSessionIndices`（含纯审阅提案），生成本地 `ready` 提案；`--list` 按创建时间倒序列出已持久化提案（默认 50 条，最多 200）；三者都不写主库，也不要求远端或内置模型密钥；`--propose` 校验父目录存在（`NOT_FOUND`）、30 天删除闸门（`DELETION_DEFERRED`）、`kind: event` 守卫（`EVENT_PROTECTED`）与链接/孤立文件规则（`UNSUPPORTED`） |
+| `doctor` | `--json --fix [--workspace DIR [--all-projects]]` 或 `--telemetry [--days N] [--json]` | 默认只读诊断（含非阻塞 `warning` 级的 `UNCONFIRMED_HYPOTHESIS`、`STALE_HYPOTHESIS`、`CONTRADICTION_CANDIDATE`、`TOPIC_BLOAT` 与 `NEAR_DUPLICATE`，传入 `--workspace DIR` 时检查 `STALE_CODE_ANCHOR` 且默认仅扫描归属该工作区项目的主题文件，显式配合 `--all-projects` 时才跨全部项目扫描锚点；仅含 `warning`/`info` 时退出码保持 `0`）；`--fix` 在当前基线上执行支持的确定性修复，不自动消除矛盾事实；`--telemetry`（可配 `--days N`，默认 7，不可与 `--fix` 或 `--workspace` 联用）只读汇总 `AGENT_MEMORY_STATE` 下的本地脱敏检索与读取遥测 |
+| `dream` | `--prepare [--project KEY] [--max-bytes N] [--include-all-files] [--agent NAME --sid ID] [--json]`、`--propose --stdin` 或 `--list [--limit N]` | 本地单轨 Dreaming 入口（见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md)）：`--prepare` 先刷新带稳定 `--agent`/`--sid` 的当前会话摘要并触发本机存量多会话补扫，按当前项目（或 `--project` 指定的 `cwdBase`/`cwdKey`）优先输出当前基线、静态诊断（含 `UNCONFIRMED_HYPOTHESIS`、`STALE_HYPOTHESIS`、`STALE_CODE_ANCHOR`、`CONTRADICTION_CANDIDATE`、`TOPIC_BLOAT`、`NEAR_DUPLICATE`）、受管文件（默认仅完整返回 `MEMORY.md` 与当前/会话项目关联主题文件，其余主题文件折叠为 `{path, revision, title, headings, lineCount, omitted}` 摘要，传入 `--include-all-files` 展开全库）、最多 12 个未消费 `SessionDigest[]`（默认累计 96 KiB，含 `toolOutcomes`）、最多 20 条关联已有条目 `relatedExistingEntries`（空会话时仍置顶召回假设与漂移锚点）及 `rules.tasks`，并把该批会话写成 `cache/dream/prepare-<bundleId>.json`（及兼容 `prepare.json`）快照；`--propose --stdin` 按该快照校验结构化 `operations[]`（支持 `targetEntryIds` 跨文件无会话基线归并、`replace_entry` 可选 `sessionIndices`、`detailLines`、`anchors`、`verified: true` 与相对时间守卫）、整文件 `files[]` + `newMemories[]`（互斥）或 `reviewedSessionIndices`（含纯审阅提案），生成本地 `ready` 提案；`--list` 按创建时间倒序列出已持久化提案（默认 50 条，最多 200），并对 `status == "ready"` 且 `baseHead != HEAD` 的提案只读派生返回 `headDrifted: true`（不改写磁盘文件）；三者都不写主库，也不要求远端或内置模型密钥；`--propose` 校验父目录存在（`NOT_FOUND`）、30 天删除闸门（`DELETION_DEFERRED`）、`kind: event` 守卫（`EVENT_PROTECTED`）与链接/孤立文件规则（`UNSUPPORTED`） |
 | `dream` | `--show ID`、`--apply ID --patch-hash HASH` | 查看或确认已有提案（`--apply` 不重新调用模型；有文件变更时提交主库，纯审阅提案在锁内核验基线后标为 `applied` 并写回关联 `SessionDigest` 消费状态） |
 | `install [agent...]` | `--all --dry-run --status` | 探测、预览或应用版本匹配的接入配置，备份并幂等合并；没有 CLI 的桌面宿主（WorkBuddy）按状态目录探测，状态行显示 `host=app` |
 | `dsh` | `plugin-path` 或 `plugin-dir` | 把内嵌的 `memctl-dsh` 写成状态目录下的绝对 tarball 或目录路径，供 DSH「插件 → 添加插件」安装；只写状态目录，不修改 DSH profile |
@@ -145,9 +145,13 @@ OMP 复用同一份 `memctl-pi`：`omp plugin install <memctl pi plugin-dir 输�
 | `DSH_SESSION_ID` | dsh 导出到会话 shell 的会话 ID；MCP 与 Hook 子进程不继承该变量 |
 | `PI_SESSION_ID` | pi 与 OMP 注入到宿主 bash 工具的会话 ID；原生扩展显式传 SID，该变量只覆盖宿主会话内手工执行的 CLI |
 | `DELTA_CURRENT_THREAD_ID` | Delta 注入到 Agent 每条命令的线程 ID；Delta 没有生命周期 Hook，这是该宿主唯一的会话身份来源 |
+| `ANTIGRAVITY_CONVERSATION_ID` | Antigravity 注入到终端 `run_command` 子进程的会话 ID；与 `PI_SESSION_ID`、`DELTA_CURRENT_THREAD_ID` 并列，走 `Session-Origin: env` |
+| `AGENT_MEMORY_INCLUDE_SUBAGENTS` | 默认关闭；设为 `1` 时允许 Antigravity 非主会话（子智能体与 `run_workflow` `self` 节点）执行 `SessionStart` 注入与 `cache/corpus` 采集 |
 | `MEMCTL_LANG` | 无默认值；帮助语言 `en` 或 `zh`，接受带地区或编码的写法；优先于 `LC_ALL`/`LC_MESSAGES`/`LANG`，仅影响帮助文本 |
 
-SID 优先级为 `--sid` → `AGENT_MEMORY_SID` → `DSH_HOOK_SESSION_ID` → `DSH_SESSION_ID` → `PI_SESSION_ID` → `DELTA_CURRENT_THREAD_ID` → 有 `--stdin` 时 JSON 的 `session_id/sessionId/sessionID/conversationId`。空值跳过，非字符串返回协议错误。宿主私有变量按固定顺序参与回退，不按宿主探测结果分支：同一进程同时设置多个变量时，顺序决定结果。其他宿主变量由 adapter 显式映射到 `--sid`，例如旧 `pi-yaml-hooks` 接入的 `PI_SESSION_ID`；原生 `memctl-pi` 直接传 `ctx.sessionManager.getSessionId()`，不读取该环境变量。Delta 的线程 ID 不参与 Agent 名称推断，也不使用可改的 `DELTA_THREAD_TITLE`。完整接入面见 [13. Delta 宿主接入](./13-delta-integration.md#4-会话身份)。
+SID 优先级为 `--sid` → `AGENT_MEMORY_SID` → `DSH_HOOK_SESSION_ID` → `DSH_SESSION_ID` → `PI_SESSION_ID` → `DELTA_CURRENT_THREAD_ID` → `ANTIGRAVITY_CONVERSATION_ID` → 有 `--stdin` 时 JSON 的 `session_id/sessionId/sessionID/conversationId`。空值跳过，非字符串返回协议错误。经上述环境变量解析的 SID 记录 `Session-Origin: env`。宿主私有变量按固定顺序参与回退，不按宿主探测结果分支：同一进程同时设置多个变量时，顺序决定结果。其他宿主变量由 adapter 显式映射到 `--sid`，例如旧 `pi-yaml-hooks` 接入的 `PI_SESSION_ID`；原生 `memctl-pi` 直接传 `ctx.sessionManager.getSessionId()`，不读取该环境变量。Delta 的线程 ID 不参与 Agent 名称推断，也不使用可改的 `DELTA_THREAD_TITLE`。完整接入面见 [13. Delta 宿主接入](./13-delta-integration.md#4-会话身份)。
+
+当 `--sid` 或 MCP 工具参数 `sid` 传入完整 `agent://<device>/<agent>/<sid>` URI 且其中 `<agent>` 与当前调用方 Agent 一致时，`hookio` 与 MCP 入口自动剥离前缀并对末段 `<sid>` 执行 URL 解码，避免生成双重转义的溯源标签；`<agent>` 不一致时不解包。
 
 缺少 SID 时，start/context 仍可只读注入，但来源标签标为不可用，不做跨进程去重；`tag` 返回错误。受管写入允许人工或未知来源，不伪造 source。`wrap` 可以生成随机会话 ID，并向其子进程导出 `AGENT_MEMORY_SID`、`AGENT_MEMORY_AGENT` 和规范化仓库路径。
 
@@ -155,7 +159,7 @@ URI 每一段分别转义；会话缓存键对完整元组做摘要，不用有�
 
 ## 3. Hook 输入输出与时限
 
-只在显式 `--stdin` 时读取 stdin，避免手工调用等待输入。Hook JSON 的输入限额见接口文档；超限立即结束读取并关闭输入，不继续无界缓存。`hookio.ReadInput` 除提取会话 ID 外，还可选提取字符串字段 `cwd`（兼容 `workingDirectory`/`working_directory`）、`transcript_path` 与 `last_assistant_message`，供 `start`/`context` 的当前项目记忆仪表盘预加载与 `sync`/`end` 的本地确定性蒸馏使用（见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md#22-本地会话采集与确定性蒸馏internalcorpus)）。日志只记录错误类型，不记录 payload。
+只在显式 `--stdin` 时读取 stdin，避免手工调用等待输入。Hook JSON 的输入限额见接口文档；超限立即结束读取并关闭输入，不继续无界缓存。`hookio.ReadInput` 除提取会话 ID 外，还可选提取字符串字段 `cwd`（兼容 `workingDirectory`/`working_directory`）、`transcript_path`、`last_assistant_message`，以及 Antigravity `HookArgsCommon` 的 `parentConversationId`、`rootConversationId`、`agentName` 与 `trajectorySource`，供 `start`/`context` 的当前项目记忆仪表盘预加载、`sync`/`end` 的本地确定性蒸馏与非主会话隔离使用（见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md#22-本地会话采集与确定性蒸馏internalcorpus)）。日志只记录错误类型，不记录 payload。
 
 `start --json` 示例：
 
@@ -168,7 +172,9 @@ URI 每一段分别转义；会话缓存键对完整元组做摘要，不用有�
 }
 ```
 
-`context --json` 使用 `UserPromptSubmit`。`start --agy` 输出 Antigravity 要求的另一种 envelope：
+`context --json` 使用 `UserPromptSubmit`。Antigravity 适配器仅保留 `SessionStart`（`start --agy`）与 `Stop`（`sync --agy`），不再绑定 `PostInvocation`；主会话判定为 `parentConversationId == ""`、`rootConversationId == ""` 或等于 `conversationId`，且 `agentName == ""`（委派子智能体与 `run_workflow` 派生的 `self` 节点默认跳过全量注入与 `cache/corpus` 入池，除非显式设置 `AGENT_MEMORY_INCLUDE_SUBAGENTS=1`）。Antigravity 按严格 `protojson` 解析 `stdout`（未知顶层键会触发解码错误）：
+
+- `start --agy` 正常注入时输出 `injectSteps` envelope：
 
 ```json
 {
@@ -181,6 +187,9 @@ URI 每一段分别转义；会话缓存键对完整元组做摘要，不用有�
   ]
 }
 ```
+
+- `start --agy` 非主会话跳过时输出 `{"injectSteps":[]}`。
+- `sync --agy` 无论正常同步还是跳过，统一输出 `{"decision":""}`（匹配 `StopHookResult`）。
 
 各 adapter 决定是否能消费对应 envelope；不是所有宿主都支持相同结构。start/context 的 stdout 只包含上下文或单个 JSON 对象，Git 输出与诊断进入脱敏 stderr。
 
@@ -213,7 +222,7 @@ CLI 不预加载 Web 路由、全库 AST 或 watcher。原方案的「冷启动 
 | Claude Code | `Stop`；`PreCompact`（`sync --corpus-only`）；`StopFailure` 为待补事件 | `SessionEnd`：`clear`、`resume`、`logout`、`prompt_input_exit`、`other` | 默认 1.5 秒；宿主不等待输出；`Stop` 不覆盖用户中断；`PreCompact`（timeout 15s）只写本地语料缓存 |
 | Codex | `Stop`；`PreCompact`（`sync --corpus-only`） | `SessionEnd`：归档或删除仍打开的会话、正常关闭、无客户端连接且空闲 30 分钟 | 默认 1 秒、上限 3 秒；`reason` 目前只有 `other`；切换走不结束；`PreCompact`（timeout 15s）只写本地语料缓存 |
 | Grok | `Stop`/`StopFailure`；`PreCompact` 为待补事件 | `SessionEnd` | 默认超时 5 秒 |
-| Antigravity | `PostInvocation`；`Stop` | 待真实宿主确认 `Stop` 的语义；当前模板不写 `SessionEnd` | 未确认前不新增映射 |
+| Antigravity | `Stop`（已移除 `PostInvocation`） | 当前模板不写 `SessionEnd` | `SessionStart` 走 `start --agy`（跳过输出 `{"injectSteps":[]}`），`Stop` 走 `sync --agy`（统一输出 `{"decision":""}`）；按 `HookArgsCommon` 默认跳过非主会话（`AGENT_MEMORY_INCLUDE_SUBAGENTS=1` 可显式开启） |
 | Command Code | `Stop` | 无 `SessionEnd` | 只保证回合级同步，不宣称收尾已验证 |
 | CodeBuddy | `Stop`；`PreCompact`（`sync --corpus-only`） | `SessionEnd`：`clear`、`logout`、`prompt_input_exit`、`other` | 事件与输入结构与 Claude Code 同构；`-p`（print）模式实测只触发 `SessionStart`、`UserPromptSubmit` 与 `Stop`，不触发 `SessionEnd` |
 | WorkBuddy | `Stop`；`PreCompact`（`sync --corpus-only`） | `SessionEnd`（与 CodeBuddy 同一引擎；桌面应用内未实测） | 无 CLI，按 `$HOME/.workbuddy` 目录探测；agent 以 `CODEBUDDY_CONFIG_DIR=$HOME/.workbuddy` 启动，读同一份 `hooks` 事件表 |

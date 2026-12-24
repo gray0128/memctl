@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -33,6 +34,7 @@ const (
 type CheckOptions struct {
 	Now                 func() time.Time
 	WorkspacePath       string
+	AllProjects         bool
 	HypothesisStaleDays int
 }
 
@@ -90,18 +92,23 @@ type anchorSpec struct {
 }
 
 // StaleCodeAnchors checks explicit `anchors:` metadata and safe backtick code
-// anchors on unexpired non-index entries against workspaceRoot without
-// modifying either repository.
+// anchors on unexpired non-index entries scoped to workspaceRoot's project
+// without modifying either repository.
 func StaleCodeAnchors(ctx context.Context, workspaceRoot string, files []vault.ParsedFile, now time.Time) []StaleAnchorFinding {
+	return StaleCodeAnchorsWithOptions(ctx, workspaceRoot, files, now, false)
+}
+
+// StaleCodeAnchorsWithOptions checks explicit `anchors:` metadata and safe
+// backtick code anchors against workspaceRoot. When allProjects is false and
+// files represents a multi-file repository or contains MEMORY.md, only entries
+// belonging to workspaceRoot's project are checked.
+func StaleCodeAnchorsWithOptions(ctx context.Context, workspaceRoot string, files []vault.ParsedFile, now time.Time, allProjects bool) []StaleAnchorFinding {
 	ws := strings.TrimSpace(workspaceRoot)
 	if ws == "" {
 		return nil
 	}
-	isGitRepo := false
-	if top, err := git.Run(ctx, ws, "rev-parse", "--show-toplevel"); err == nil && strings.TrimSpace(top) != "" {
-		ws = strings.TrimSpace(top)
-		isGitRepo = true
-	}
+	ws, projectRoot, isGitRepo := normalizeAnchorWorkspace(ctx, ws)
+	cwdBase := filepath.Base(projectRoot)
 	root, err := os.OpenRoot(ws)
 	if err != nil {
 		return nil
@@ -110,6 +117,24 @@ func StaleCodeAnchors(ctx context.Context, workspaceRoot string, files []vault.P
 
 	sorted := append([]vault.ParsedFile(nil), files...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].RelPath < sorted[j].RelPath })
+
+	var scopedFiles map[string]bool
+	if !allProjects {
+		hasMemory := false
+		memoryRaw := ""
+		paths := make([]string, 0, len(sorted))
+		for _, f := range sorted {
+			paths = append(paths, f.RelPath)
+			if vault.IsEntryPoint(f.RelPath) {
+				hasMemory = true
+				memoryRaw = f.Raw()
+			}
+		}
+		if hasMemory || len(sorted) > 1 {
+			linkIdx := vault.NewLinkIndex(paths)
+			scopedFiles = vault.ProjectIndexFiles(memoryRaw, cwdBase, linkIdx)
+		}
+	}
 
 	type statResult struct {
 		isDir bool
@@ -201,6 +226,9 @@ func StaleCodeAnchors(ctx context.Context, workspaceRoot string, files []vault.P
 	var findings []StaleAnchorFinding
 	for _, file := range sorted {
 		if !memoryText(file.RelPath) {
+			continue
+		}
+		if scopedFiles != nil && !scopedFiles[file.RelPath] && !vault.IsProjectNotePath(file.RelPath, cwdBase) {
 			continue
 		}
 		for _, entry := range file.Entries {
@@ -445,12 +473,54 @@ func isWordByte(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
 }
 
-func checkStaleCodeAnchors(ctx context.Context, workspaceRoot string, parsed map[string]vault.ParsedFile, now time.Time) []Issue {
+func normalizeAnchorWorkspace(ctx context.Context, ws string) (worktreeRoot, projectRoot string, isGitRepo bool) {
+	resolved := evalSymlinksSafe(ws)
+	worktreeRoot = resolved
+	projectRoot = resolved
+
+	if out, err := git.Run(ctx, ws, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"); err == nil {
+		lines := strings.Split(strings.TrimSpace(out), "\n")
+		if len(lines) == 2 {
+			common := strings.TrimSpace(lines[0])
+			top := strings.TrimSpace(lines[1])
+			if filepath.IsAbs(top) && top != "" {
+				worktreeRoot = evalSymlinksSafe(top)
+				projectRoot = worktreeRoot
+				isGitRepo = true
+			}
+			if filepath.IsAbs(common) && filepath.Base(common) == ".git" {
+				projectRoot = evalSymlinksSafe(filepath.Dir(common))
+				isGitRepo = true
+			}
+			if isGitRepo {
+				return worktreeRoot, projectRoot, true
+			}
+		}
+	}
+	if top, err := git.Run(ctx, ws, "rev-parse", "--show-toplevel"); err == nil && strings.TrimSpace(top) != "" {
+		worktreeRoot = evalSymlinksSafe(strings.TrimSpace(top))
+		projectRoot = worktreeRoot
+		isGitRepo = true
+	}
+	return worktreeRoot, projectRoot, isGitRepo
+}
+
+func evalSymlinksSafe(p string) string {
+	if p == "" {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(p); err == nil && resolved != "" {
+		return resolved
+	}
+	return p
+}
+
+func checkStaleCodeAnchors(ctx context.Context, workspaceRoot string, parsed map[string]vault.ParsedFile, now time.Time, allProjects bool) []Issue {
 	files := make([]vault.ParsedFile, 0, len(parsed))
 	for _, file := range parsed {
 		files = append(files, file)
 	}
-	findings := StaleCodeAnchors(ctx, workspaceRoot, files, now)
+	findings := StaleCodeAnchorsWithOptions(ctx, workspaceRoot, files, now, allProjects)
 	issues := make([]Issue, 0, len(findings))
 	for _, f := range findings {
 		issues = append(issues, Issue{

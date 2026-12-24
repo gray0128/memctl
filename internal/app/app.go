@@ -15,7 +15,6 @@ import (
 	"github.com/gray0128/memctl/internal/config"
 	"github.com/gray0128/memctl/internal/dream"
 	"github.com/gray0128/memctl/internal/git"
-	"github.com/gray0128/memctl/internal/hookio"
 	"github.com/gray0128/memctl/internal/memerr"
 	"github.com/gray0128/memctl/internal/state"
 	"github.com/gray0128/memctl/internal/vault"
@@ -266,19 +265,18 @@ func (a *App) recordReadTelemetry(ctx context.Context, relPath string) {
 	if a == nil || a.cfg.StateDir == "" || relPath == "" {
 		return
 	}
-	channel := "app"
-	sessionID := ""
-	if meta, ok := TelemetryFromContext(ctx); ok {
-		if meta.Channel != "" {
-			channel = meta.Channel
-		}
-		sessionID = meta.SessionID
-	} else {
-		sessionID = hookio.ResolveSID("", os.Getenv, hookio.Input{})
+	meta, ok := TelemetryFromContext(ctx)
+	if !ok {
+		return
+	}
+	switch meta.Channel {
+	case "mcp", "cli", "web":
+	default:
+		return
 	}
 	state.RecordRead(a.cfg.StateDir, config.RepoID(a.cfg.RepoPath), state.ReadTelemetryInput{
-		Channel:   channel,
-		SessionID: sessionID,
+		Channel:   meta.Channel,
+		SessionID: meta.SessionID,
 		Path:      relPath,
 		Now:       a.clock(),
 	})

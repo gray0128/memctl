@@ -40,6 +40,21 @@ func TestAppendTrailers(t *testing.T) {
 	if strings.Contains(withoutSession, "Session-Origin:") {
 		t.Fatalf("Session-Origin rendered without SessionID: %q", withoutSession)
 	}
+	injected := Source{
+		Agent:         "antigravity\nEvil: 1",
+		SessionID:     "sid\r\nAgent: forged",
+		SessionOrigin: "host-flag\nX: 2",
+		Device:        "laptop\x00box",
+	}.Trailers()
+	wantInjected := []string{
+		"Agent: antigravityEvil: 1",
+		"Session: sidAgent: forged",
+		"Session-Origin: host-flagX: 2",
+		"Device: laptopbox",
+	}
+	if strings.Join(injected, "|") != strings.Join(wantInjected, "|") {
+		t.Fatalf("sanitized Trailers = %q, want %q", injected, wantInjected)
+	}
 }
 
 // TestParseLogReadsAppendedTrailers closes the loop between the writer and the

@@ -119,9 +119,17 @@ func runSessionCommand(cmd string, flags sessionFlags, event string, stdin io.Re
 			fmt.Fprintf(stderr, "memctl %s: %v\n", cmd, err)
 			return ExitUsageError
 		}
+		if payload.IsSubagentOrWorkflow() && !hookio.IncludeSubagents(os.Getenv) {
+			if cmd != "pull" && flags.agy {
+				if err := hookio.EncodeEmptyInjectSteps(stdout); err != nil {
+					return fail(stderr, cmd, err)
+				}
+			}
+			return ExitOK
+		}
 	}
 	agent := hookio.ResolveAgent(flags.agent, os.Getenv)
-	sid := hookio.ResolveSID(flags.sid, os.Getenv, payload)
+	sid := hookio.NormalizeSID(hookio.ResolveSID(flags.sid, os.Getenv, payload), agent)
 
 	service := app.New(cfg)
 	outcome, err := service.PrepareSession(context.Background(), app.SessionOptions{
@@ -159,6 +167,10 @@ func runSessionCommand(cmd string, flags sessionFlags, event string, stdin io.Re
 			}
 		}
 		service.MarkSessionInjected(agent, sid)
+	} else if cmd != "pull" && flags.agy {
+		if err := hookio.EncodeEmptyInjectSteps(stdout); err != nil {
+			return fail(stderr, cmd, err)
+		}
 	}
 
 	if !flags.useStdin && outcome.HookFailed {
@@ -212,7 +224,10 @@ func runTag(args []string, stdout, stderr io.Writer) int {
 	}
 
 	agent := hookio.ResolveAgent(agentFlag, os.Getenv)
-	sid := hookio.ResolveSID(sidFlag, os.Getenv, hookio.Input{})
+	sid := hookio.NormalizeSID(hookio.ResolveSID(sidFlag, os.Getenv, hookio.Input{}), agent)
+	if hookio.HasControlChar(sid) {
+		return fail(stderr, "tag", memerr.New(memerr.InvalidArgument, "sid contains a control character"))
+	}
 	if sid == "" {
 		fmt.Fprintln(stderr, "memctl tag: NO_SESSION_ID: a stable session id is required; pass --sid or set AGENT_MEMORY_SID")
 		return ExitError
@@ -263,7 +278,10 @@ func runWrap(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	agent := hookio.ResolveAgent(agentFlag, os.Getenv)
-	sid := hookio.ResolveSID(sidFlag, os.Getenv, hookio.Input{})
+	sid := hookio.NormalizeSID(hookio.ResolveSID(sidFlag, os.Getenv, hookio.Input{}), agent)
+	if hookio.HasControlChar(sid) {
+		return fail(stderr, "wrap", memerr.New(memerr.InvalidArgument, "sid contains a control character"))
+	}
 	if sid == "" {
 		sid, err = newWrappedSessionID()
 		if err != nil {

@@ -264,6 +264,7 @@ func (s *Service) PrepareLocal(ctx context.Context, req PrepareRequest) (DreamPr
 			Cwd:               cwd,
 			Project:           project,
 			Device:            req.Device,
+			RepoPath:          s.Source.RepoPath,
 			WroteMemory:       s.wroteMemory,
 			SuspiciousMatcher: s.suspiciousMatcher(),
 			Now:               s.timeNow,

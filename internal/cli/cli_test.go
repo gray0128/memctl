@@ -319,3 +319,66 @@ func TestInitRemoteFailureIsNotReportedAsSuccess(t *testing.T) {
 		t.Fatalf("failed remote init created a repository, stat err = %v", err)
 	}
 }
+
+func TestSyncAgyEdgePathsEmitStopDecision(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "memory")
+	t.Setenv("HOME", home)
+	t.Setenv("AGENT_MEMORY_DIR", repo)
+	t.Setenv("AGENT_MEMORY_BACKGROUND", "0")
+	t.Setenv("AGENT_MEMORY_CORPUS", "0")
+
+	var stdout, stderr bytes.Buffer
+	code := cli.Run([]string{"init"}, strings.NewReader(""), &stdout, &stderr, "v-test")
+	if code != cli.ExitOK {
+		t.Fatalf("init: code=%d stderr=%q", code, stderr.String())
+	}
+
+	// (a) Invalid JSON on stdin with --agy still emits {"decision":""}.
+	stdout.Reset()
+	stderr.Reset()
+	code = cli.Run([]string{"sync", "--agent", "antigravity", "--stdin", "--agy"}, strings.NewReader("{bad-json"), &stdout, &stderr, "v-test")
+	if code != cli.ExitUsageError {
+		t.Fatalf("sync invalid json: code=%d, want %d", code, cli.ExitUsageError)
+	}
+	if stdout.String() != "{\"decision\":\"\"}\n" {
+		t.Fatalf("sync invalid json --agy stdout = %q, want {\"decision\":\"\"}\\n", stdout.String())
+	}
+
+	// (b) --capture --agy emits {"decision":""} without plain-text stdout.
+	stdout.Reset()
+	stderr.Reset()
+	code = cli.Run([]string{"sync", "--capture", "--agent", "antigravity", "--agy"}, strings.NewReader(""), &stdout, &stderr, "v-test")
+	if code != cli.ExitOK {
+		t.Fatalf("sync --capture --agy: code=%d stderr=%q", code, stderr.String())
+	}
+	if stdout.String() != "{\"decision\":\"\"}\n" {
+		t.Fatalf("sync --capture --agy stdout = %q, want {\"decision\":\"\"}\\n", stdout.String())
+	}
+
+	// (c) --capture --agy with bad %0A SID rejects with INVALID_ARGUMENT and still emits {"decision":""}.
+	stdout.Reset()
+	stderr.Reset()
+	code = cli.Run([]string{"sync", "--capture", "--agent", "antigravity", "--sid", "agent://d/antigravity/a%0Ab", "--agy"}, strings.NewReader(""), &stdout, &stderr, "v-test")
+	if code != cli.ExitError {
+		t.Fatalf("sync --capture bad sid: code=%d, want %d", code, cli.ExitError)
+	}
+	if stdout.String() != "{\"decision\":\"\"}\n" {
+		t.Fatalf("sync --capture bad sid --agy stdout = %q, want {\"decision\":\"\"}\\n", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "INVALID_ARGUMENT") {
+		t.Fatalf("sync --capture bad sid stderr = %q, want INVALID_ARGUMENT", stderr.String())
+	}
+
+	// (d) --wait --agy with MEMCTL_SYNC_BACKGROUND=1 emits {"decision":""}.
+	t.Setenv("MEMCTL_SYNC_BACKGROUND", "1")
+	stdout.Reset()
+	stderr.Reset()
+	code = cli.Run([]string{"sync", "--wait", "--agent", "antigravity", "--agy"}, strings.NewReader(""), &stdout, &stderr, "v-test")
+	if code != cli.ExitOK {
+		t.Fatalf("sync --wait --agy bg: code=%d stderr=%q", code, stderr.String())
+	}
+	if stdout.String() != "{\"decision\":\"\"}\n" {
+		t.Fatalf("sync --wait --agy bg stdout = %q, want {\"decision\":\"\"}\\n", stdout.String())
+	}
+}
