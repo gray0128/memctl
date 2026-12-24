@@ -117,10 +117,10 @@ MEMCTL_LANG=zh ./bin/memctl help  # 中文帮助；也可用 --lang zh
 
 ## 配套 Skill
 
-[`skills/memctl/`](./skills/memctl/SKILL.md) 是面向 Agent 的使用 Skill，覆盖记忆读取、受管写入与基线冲突、同步与冲突恢复，以及沙箱宿主改用 MCP 工具。在线安装：
+[`skills/memctl/`](./skills/memctl/SKILL.md) 是面向 Agent 的日常读写 Skill，覆盖记忆读取、受管写入与基线冲突、同步与冲突恢复，以及沙箱宿主改用 MCP 工具；[`skills/memctl-curation/`](./skills/memctl-curation/SKILL.md) 是专职记忆整理的配套 Skill，覆盖按内容领域与生命周期分治整理、软件项目开发迭代变更收割、冷归档物理分卷与四层沙箱确定性门禁。在线安装：
 
 ```bash
-npx skills add gray0128/memctl -g -s memctl -a codex pi opencode claude-code -y
+npx skills add gray0128/memctl -g -s memctl -s memctl-curation -a codex pi opencode claude-code -y
 ```
 
 按需替换 `-a` 的宿主列表。读取 `~/.agents/skills` 的宿主（如 DSH、Delta）无需单独指定该目录，但列表里要写它们自己的名字：Delta 在 `skills` CLI 里的名字是 `zed`（`delta` 会被拒绝），DSH 没有对应条目时省略即可。也可把该目录复制或软链接到宿主扫描的 skills 目录，例如 `~/.agents/skills/memctl`；`SKILL.md` 是入口，其余文件按需加载。
@@ -168,7 +168,8 @@ memctl/
   plugins/dsh/         # memctl-dsh Host 插件源文件、Node 单元测试与 go:embed 入口
   plugins/pi/          # memctl-pi 扩展源文件、Node 单元测试与 go:embed 入口
   tests/integration/   # CLI 二进制与跨模块集成测试
-  skills/memctl/       # 面向 Agent 的使用 Skill（SKILL.md 与按需参考）
+  skills/memctl/       # 面向 Agent 的日常读写 Skill（SKILL.md 与按需参考）
+  skills/memctl-curation/ # 面向 Agent 的分场景记忆整理与四层门禁 Skill
   scripts/             # 本机无头整理、跨会话接续、发布打包与集成测试分片
   docs/                # 设计契约、开发循环、任务状态与验收
   脚本化实现参考/        # 只读参考，不作为新实现或发布入口
