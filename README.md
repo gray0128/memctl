@@ -2,7 +2,7 @@
 
 `memctl` 是管理 Agent 记忆仓库的单文件 Go 二进制。记忆以 Markdown 保存在独立的 Git 仓库，`memctl` 负责受管读写、本地提交与远端同步、Hook 上下文注入、内嵌 Web UI，以及需要人工确认的本地交互式和本机无头异步 Dreaming 整理。
 
-当前版本 `v0.21.0`。在线社区文档见 [memctl 文档站](https://gray0128.github.io/memctl/)，逐版改动见 [开发状态](./docs/STATUS.md)，发布产物见 [Releases](https://github.com/gray0128/memctl/releases)。
+当前版本 `v0.21.1`。在线社区文档见 [memctl 文档站](https://gray0128.github.io/memctl/)，逐版改动见 [开发状态](./docs/STATUS.md)，发布产物见 [Releases](https://github.com/gray0128/memctl/releases)。
 
 运行时依赖系统 Git；Node.js 仅用于前端构建；Dreaming 整理全程在本地 `dream --prepare` / `--propose` / `--apply` 协议中复用当前 Agent 会话或通过 [`scripts/dream-headless.sh`](./scripts/dream-headless.sh) 唤醒本机无头 Agent CLI 执行，不在本地读取模型 API 凭据，也不依赖 GitHub Actions。`version`、`help`、`install`、`dsh`、`pi`、`tag` 与 `update` 不访问记忆仓库。各平台与宿主组合的验证状态见 [平台与限制](#平台与限制)。
 
@@ -85,7 +85,7 @@ pi mcp add memctl --exposure direct -- ~/.agent-memory/bin/memctl mcp --agent pi
 | 串行编辑与恢复 | `sync --capture`、`recover --status`、`recover --rollback` | 显式接收串行外部编辑；查看或回滚本工具未完成的事务，不接管外部 Git 操作 |
 | 同步与冲突 | `sync --wait`、`sync --corpus-only`、`resolve` | 前台同步、上下文压缩前增量刷入语料缓存（`PreCompact`）与多阶段冲突解决；断网不撤销已保存的本地内容 |
 | 会话上下文 | `start`、`context`、`pull`、`tag`、`wrap` | Hook 注入（`Static-First, Volatile-Last` 前缀稳定布局）、会话级去重与来源标签；`wrap` 透传被包装程序的退出码与信号 |
-| 诊断与修复 | `doctor`、`doctor --fix` | 只读诊断死链、孤立文件、入口膨胀、冷热分档主题膨胀（`TOPIC_BLOAT`：活跃 `16 KiB` / 冷归档 `48 KiB`）、冷归档热泄漏（`COLD_ARCHIVE_HOT_LEAK`）、裸索引链接（`BARE_INDEX_LINK`）、超长单行（`ENTRY_LINE_BLOAT`）、近似重复（`NEAR_DUPLICATE`）、待复核/老化假设（`UNCONFIRMED_HYPOTHESIS` / `STALE_HYPOTHESIS`）、跨文件冲突候选（`CONTRADICTION_CANDIDATE`）、代码锚点漂移与 `!anchor` 消亡条件（`--workspace DIR [--all-projects]`）、本地使用遥测（`--telemetry`，含冷热驻留摘要）与运行状态；修复只重建缺失的入口文件 |
+| 诊断与修复 | `doctor`、`doctor --fix` | 只读诊断死链、孤立文件、入口膨胀、冷热分档主题膨胀（`TOPIC_BLOAT`：活跃 `16 KiB` / 冷归档 `48 KiB`）、冷归档热泄漏（`COLD_ARCHIVE_HOT_LEAK`）、裸索引链接（`BARE_INDEX_LINK`）、活跃层超长单行（`ENTRY_LINE_BLOAT`）、近似重复（`NEAR_DUPLICATE`）、待复核/老化假设（`UNCONFIRMED_HYPOTHESIS` / `STALE_HYPOTHESIS`）、跨文件冲突候选（`CONTRADICTION_CANDIDATE`）、代码锚点漂移与 `!anchor` 消亡条件（`--workspace DIR [--all-projects]`）、本地使用遥测（`--telemetry`，含冷热驻留摘要）与运行状态；修复只重建缺失的入口文件 |
 | Web UI | `ui` | 概览、知识图谱、条目、冲突解决、审计、诊断、整理、客户端接入 8 个视图；只读模式在服务端拒绝写请求 |
 | Agent 接入 | `install [agent...]` | 探测宿主与插件版本，预览或应用配置合并；没有生命周期 Hook 的宿主（Delta）只探测并列出人工步骤，不写文件；不自动安装第三方插件，不改全局 Git 配置 |
 | MCP 记忆工具 | `mcp` | 在标准输入输出上提供 `memory_read`、`memory_entries`、`memory_append`、`memory_replace`、`memory_delete`、`memory_write`、`memory_dream_prepare` 与 `memory_dream_propose` 8 个工具；由宿主启动，不受 Agent 的 bash 沙箱限制，写入仍经受管事务与基线校验；不写宿主配置 |

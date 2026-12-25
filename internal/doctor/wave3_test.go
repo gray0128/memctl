@@ -50,10 +50,12 @@ func TestWave3R07DoctorAntirotAndConditionAnchors(t *testing.T) {
 	writeRepoFile(t, dir, "notes/archive.md", "# Archive\n")
 	writeRepoFile(t, dir, "notes/myproj-archive.md", "# Hot Archive Trap\n")
 	writeRepoFile(t, dir, "notes/myproj-history-2026.md", "# Hot History Trap\n")
-	// Cold archive containing a diverging apiServer listenPort value must NOT trigger CONTRADICTION_CANDIDATE.
+	// Cold archive containing a diverging apiServer listenPort value and an over-600B
+	// historical fact must NOT trigger CONTRADICTION_CANDIDATE or ENTRY_LINE_BLOAT.
 	writeRepoFile(t, dir, "notes/archive-myproj-p1.md", "# Archive\n\n"+
 		"- apiServer listenPort was :7777 historically [source: s0; added: 2026-01-01; kind: event]\n"+
-		"- apiServer listenPort was :6666 historically [source: s0; added: 2026-01-02]\n")
+		"- apiServer listenPort was :6666 historically [source: s0; added: 2026-01-02]\n"+
+		"- archived long "+longFact+" [source: s0; added: 2026-01-03; kind: event]\n")
 
 	report, err := doctor.CheckWithOptions(context.Background(), dir, doctor.CheckOptions{
 		Now:           func() time.Time { return now },

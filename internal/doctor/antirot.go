@@ -26,6 +26,17 @@ const (
 	// MaxContradictionPairs bounds the listed contradiction candidate pairs.
 	MaxContradictionPairs = 50
 
+	// MaxContradictionIdentifierFiles bounds how many distinct active files an
+	// identifier may appear in before it is treated as a ubiquitous cross-cutting
+	// term rather than a standalone contradiction pairing key.
+	MaxContradictionIdentifierFiles = 4
+
+	// MinValueContradictionJaccard and MinPolarityContradictionJaccard bound the
+	// minimum whole-entry token Jaccard similarity required to report value
+	// divergence or polarity opposition.
+	MinValueContradictionJaccard    = 0.10
+	MinPolarityContradictionJaccard = 0.18
+
 	maxAnchorFileBytes = 2 << 20
 )
 
@@ -701,20 +712,24 @@ func checkStaleCodeAnchors(ctx context.Context, workspaceRoot string, parsed map
 }
 
 var (
-	identFlagRe       = regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])(--[a-z0-9][a-z0-9-]*)\b`)
-	identUpperSnakeRe = regexp.MustCompile(`\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b`)
-	identPathSegRe    = regexp.MustCompile(`(?:^|[\s(\[` + "`" + `'"=:])(/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+)`)
-	identPortRe       = regexp.MustCompile(`(?:^|[^:\d])(:[0-9]{2,5})\b`)
-	identSnakeRe      = regexp.MustCompile(`\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b`)
-	identCamelRe      = regexp.MustCompile(`\b(?:[a-z]+[A-Z][A-Za-z0-9]*|[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*)\b`)
+	identFlagRe           = regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])(--[a-z0-9][a-z0-9-]*)\b`)
+	identUpperSnakeRe     = regexp.MustCompile(`\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b`)
+	identPathSegRe        = regexp.MustCompile(`(?:^|[\s(\[` + "`" + `'"=:])(/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+)`)
+	identSnakeRe          = regexp.MustCompile(`\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b`)
+	identLowerCamelRe     = regexp.MustCompile(`\b[a-z]{2,}[A-Z][A-Za-z0-9]*\b`)
+	identBacktickPascalRe = regexp.MustCompile("`([A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*)`")
+	identAnyCamelRe       = regexp.MustCompile(`\b(?:[a-z]+[A-Z][A-Za-z0-9]*|[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*)\b`)
 
-	dateStripRe     = regexp.MustCompile(`(?:20\d{2}-\d{2}-\d{2}|20\d{2}年\d{1,2}月\d{1,2}日)`)
-	timeStripRe     = regexp.MustCompile(`\b\d{1,2}:\d{2}(?::\d{2})?\b`)
-	urlStripRe      = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://\S+`)
-	ipv4StripRe     = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}\b`)
-	valPortRe       = regexp.MustCompile(`(?:^|[^:\d]):([0-9]{2,5})\b|\bport\s+([0-9]{2,5})\b|端口\s*(?:为|是|:|：)?\s*([0-9]{2,5})`)
-	valVersionRe    = regexp.MustCompile(`\bv?(\d+\.\d+(?:\.\d+)?(?:-[a-z0-9.]+)?)\b`)
-	valNumberUnitRe = regexp.MustCompile(`\b(\d+(?:\.\d+)?(?:ms|s|m|h|d|kb|mb|gb|kib|mib|gib|%)?)\b`)
+	clauseSplitRe     = regexp.MustCompile(`[；;。！]+|\.\s+`)
+	dateStripRe       = regexp.MustCompile(`(?:20\d{2}-\d{2}-\d{2}|20\d{2}年\d{1,2}月\d{1,2}日)`)
+	timeStripRe       = regexp.MustCompile(`\b\d{1,2}:\d{2}(?::\d{2})?\b`)
+	urlStripRe        = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://\S+`)
+	ipv4StripRe       = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}\b`)
+	uuidHexStripRe    = regexp.MustCompile(`\b[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\b|\b[0-9a-fA-F]{12,64}\b`)
+	sectionRefStripRe = regexp.MustCompile(`(?:§\s*\d+(?:\.\d+)*|第\s*\d+(?:\.\d+)*\s*节)`)
+	valPortRe         = regexp.MustCompile(`(?:^|[^:\d]):([0-9]{2,5})\b|\bport\s+([0-9]{2,5})\b|端口\s*(?:为|是|:|：)?\s*([0-9]{2,5})`)
+	valVersionRe      = regexp.MustCompile(`\bv?(\d+\.\d+(?:\.\d+)?(?:-[a-z0-9.]+)?)\b`)
+	valNumberUnitRe   = regexp.MustCompile(`\b(\d+(?:\.\d+)?(?:ms|s|m|h|d|kb|mb|gb|kib|mib|gib|%)?)\b`)
 
 	codeSpanStripRe = regexp.MustCompile("`[^`]*`")
 	enNegativeRe    = regexp.MustCompile(`(?i)\b(?:not|never|no|don't|doesn't|didn't|won't|can't|cannot|disable|disabled|forbid|forbidden|prohibit|prohibited|avoid|ban|banned|skip|omit|disallow|disallowed|false|deprecated|removed|dropped)\b`)
@@ -723,8 +738,9 @@ var (
 
 // ContradictionCandidates scans unexpired non-index entries across active
 // memory files (skipping TierArchive cold archives) for pairs sharing at least
-// one high-IDF technical identifier while showing numeric/port/version/path
-// divergence or CN/EN polarity opposition. It checks:
+// one high-IDF technical identifier while showing clause-local
+// numeric/port/version/path divergence or CN/EN polarity opposition and meeting
+// minimum whole-entry token overlap. It checks:
 //   - intra-file pairs in every active file;
 //   - cross-file pairs between MEMORY.md non-index entries and every active topic file;
 //   - cross-file pairs between active topic files belonging to the same project
@@ -734,14 +750,9 @@ var (
 // excluded.
 func ContradictionCandidates(files []vault.ParsedFile, now time.Time) ([]ContradictionPair, int) {
 	type entryFeatures struct {
-		entry    vault.MemoryEntry
-		tokens   map[string]struct{}
-		idents   map[string]struct{}
-		ports    map[string]struct{}
-		versions map[string]struct{}
-		paths    map[string]struct{}
-		numbers  map[string]struct{}
-		negative bool
+		entry  vault.MemoryEntry
+		tokens map[string]struct{}
+		idents map[string]struct{}
 	}
 
 	sorted := append([]vault.ParsedFile(nil), files...)
@@ -759,6 +770,7 @@ func ContradictionCandidates(files []vault.ParsedFile, now time.Time) ([]Contrad
 	}
 
 	activeEntriesByFile := make(map[string][]entryFeatures, len(sorted))
+	identFileFreq := make(map[string]int)
 	var activeTopicPaths []string
 	var activePaths []string
 	for _, file := range sorted {
@@ -766,6 +778,7 @@ func ContradictionCandidates(files []vault.ParsedFile, now time.Time) ([]Contrad
 			continue
 		}
 		var entries []entryFeatures
+		fileIdents := make(map[string]struct{})
 		for _, entry := range file.Entries {
 			if entry.UntilDate != "" && vault.EntryExpired(entry.UntilDate, now) {
 				continue
@@ -776,17 +789,18 @@ func ContradictionCandidates(files []vault.ParsedFile, now time.Time) ([]Contrad
 			if entry.FactText == vault.ExpiredFactPlaceholder || strings.TrimSpace(entry.FactText) == "" {
 				continue
 			}
-			ports, versions, paths, numbers := extractComparableValues(entry.FactText)
+			idents := extractTechnicalIdentifiers(entry.FactText)
+			for id := range idents {
+				fileIdents[id] = struct{}{}
+			}
 			entries = append(entries, entryFeatures{
-				entry:    entry,
-				tokens:   vault.TokenSet(entry.FactText),
-				idents:   extractTechnicalIdentifiers(entry.FactText),
-				ports:    ports,
-				versions: versions,
-				paths:    paths,
-				numbers:  numbers,
-				negative: hasNegativePolarity(entry.FactText),
+				entry:  entry,
+				tokens: vault.TokenSet(entry.FactText),
+				idents: idents,
 			})
+		}
+		for id := range fileIdents {
+			identFileFreq[id]++
 		}
 		activeEntriesByFile[file.RelPath] = entries
 		activePaths = append(activePaths, file.RelPath)
@@ -851,22 +865,30 @@ func ContradictionCandidates(files []vault.ParsedFile, now time.Time) ([]Contrad
 		if a.entry.IsEvent() && b.entry.IsEvent() {
 			return
 		}
-		if len(a.tokens) >= NearDuplicateMinTokens && len(b.tokens) >= NearDuplicateMinTokens &&
-			vault.JaccardSimilarity(a.tokens, b.tokens) >= NearDuplicateThreshold {
-			return
-		}
-		shared := sharedIdentifiers(a.idents, b.idents)
+		shared := highIDFSharedIdentifiers(a.idents, b.idents, identFileFreq, len(activePaths))
 		if len(shared) == 0 {
 			return
 		}
+		jaccard := vault.JaccardSimilarity(a.tokens, b.tokens)
+		if len(a.tokens) >= NearDuplicateMinTokens && len(b.tokens) >= NearDuplicateMinTokens &&
+			jaccard >= NearDuplicateThreshold {
+			return
+		}
+		if jaccard < MinValueContradictionJaccard {
+			return
+		}
+		subA := clausesContainingIdentifiers(a.entry.FactText, shared)
+		subB := clausesContainingIdentifiers(b.entry.FactText, shared)
+		portsA, versionsA, pathsA, numbersA := extractComparableValues(subA)
+		portsB, versionsB, pathsB, numbersB := extractComparableValues(subB)
 		reason := contradictionReason(
-			a.ports, b.ports,
-			a.versions, b.versions,
-			a.paths, b.paths,
-			a.numbers, b.numbers,
-			a.negative, b.negative,
+			portsA, portsB,
+			versionsA, versionsB,
+			pathsA, pathsB,
+			numbersA, numbersB,
+			hasNegativePolarity(subA), hasNegativePolarity(subB),
 		)
-		if reason == "" {
+		if reason == "" || (reason == "polarity opposition" && jaccard < MinPolarityContradictionJaccard) {
 			return
 		}
 		left, right := a.entry, b.entry
@@ -954,6 +976,15 @@ func ContradictionCandidates(files []vault.ParsedFile, now time.Time) ([]Contrad
 	return pairs, total
 }
 
+func isStopIdentifier(tok string) bool {
+	switch strings.ToLower(tok) {
+	case "macos", "kib", "mib", "gib", "tib":
+		return true
+	default:
+		return false
+	}
+}
+
 func extractTechnicalIdentifiers(text string) map[string]struct{} {
 	out := make(map[string]struct{})
 	cleaned := urlStripRe.ReplaceAllString(text, " ")
@@ -966,17 +997,41 @@ func extractTechnicalIdentifiers(text string) map[string]struct{} {
 	for _, m := range identPathSegRe.FindAllStringSubmatch(cleaned, -1) {
 		out[m[1]] = struct{}{}
 	}
-	noTime := timeStripRe.ReplaceAllString(cleaned, " ")
-	for _, m := range identPortRe.FindAllStringSubmatch(noTime, -1) {
-		out[m[1]] = struct{}{}
-	}
 	for _, m := range identSnakeRe.FindAllString(cleaned, -1) {
 		out[m] = struct{}{}
 	}
-	for _, m := range identCamelRe.FindAllString(cleaned, -1) {
-		out[m] = struct{}{}
+	for _, m := range identLowerCamelRe.FindAllString(cleaned, -1) {
+		if !isStopIdentifier(m) {
+			out[m] = struct{}{}
+		}
+	}
+	for _, m := range identBacktickPascalRe.FindAllStringSubmatch(cleaned, -1) {
+		if !isStopIdentifier(m[1]) {
+			out[m[1]] = struct{}{}
+		}
 	}
 	return out
+}
+
+func clausesContainingIdentifiers(text string, idents []string) string {
+	parts := clauseSplitRe.Split(text, -1)
+	var matched []string
+	for _, raw := range parts {
+		part := strings.TrimSpace(raw)
+		if part == "" {
+			continue
+		}
+		for _, id := range idents {
+			if strings.Contains(part, id) {
+				matched = append(matched, part)
+				break
+			}
+		}
+	}
+	if len(matched) == 0 {
+		return text
+	}
+	return strings.Join(matched, " ; ")
 }
 
 func extractComparableValues(text string) (ports, versions, paths, numbers map[string]struct{}) {
@@ -988,6 +1043,8 @@ func extractComparableValues(text string) (ports, versions, paths, numbers map[s
 	stripped := urlStripRe.ReplaceAllString(text, " ")
 	stripped = dateStripRe.ReplaceAllString(stripped, " ")
 	stripped = timeStripRe.ReplaceAllString(stripped, " ")
+	stripped = uuidHexStripRe.ReplaceAllString(stripped, " ")
+	stripped = sectionRefStripRe.ReplaceAllString(stripped, " ")
 
 	for _, m := range identPathSegRe.FindAllStringSubmatch(stripped, -1) {
 		paths[m[1]] = struct{}{}
@@ -1021,7 +1078,7 @@ func hasNegativePolarity(text string) bool {
 	s = identUpperSnakeRe.ReplaceAllString(s, " ")
 	s = identPathSegRe.ReplaceAllString(s, " ")
 	s = identSnakeRe.ReplaceAllString(s, " ")
-	s = identCamelRe.ReplaceAllString(s, " ")
+	s = identAnyCamelRe.ReplaceAllString(s, " ")
 	if enNegativeRe.MatchString(s) || cnNegativeRe.MatchString(s) {
 		return true
 	}
@@ -1036,12 +1093,17 @@ func hasNegativePolarity(text string) bool {
 	return false
 }
 
-func sharedIdentifiers(a, b map[string]struct{}) []string {
+func highIDFSharedIdentifiers(a, b map[string]struct{}, fileFreq map[string]int, totalActiveFiles int) []string {
+	filterUbiquitous := totalActiveFiles >= MaxContradictionIdentifierFiles
 	var shared []string
 	for k := range a {
-		if _, ok := b[k]; ok {
-			shared = append(shared, k)
+		if _, ok := b[k]; !ok {
+			continue
 		}
+		if filterUbiquitous && fileFreq[k] >= MaxContradictionIdentifierFiles {
+			continue
+		}
+		shared = append(shared, k)
 	}
 	sort.Strings(shared)
 	return shared
@@ -1230,15 +1292,16 @@ func BareIndexLinks(files []vault.ParsedFile) []Issue {
 	return issues
 }
 
-// EntryLineBloats reports every unexpired non-index business entry whose
-// FactText exceeds vault.MaxRecommendedFactBytes (600 bytes).
+// EntryLineBloats reports every unexpired non-index active-tier business entry
+// whose FactText exceeds vault.MaxRecommendedFactBytes (600 bytes). Cold
+// archive files (vault.IsArchiveNotePath) are excluded.
 func EntryLineBloats(files []vault.ParsedFile, now time.Time) []Issue {
 	sorted := append([]vault.ParsedFile(nil), files...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].RelPath < sorted[j].RelPath })
 
 	var issues []Issue
 	for _, file := range sorted {
-		if !memoryText(file.RelPath) {
+		if !memoryText(file.RelPath) || vault.IsArchiveNotePath(file.RelPath) {
 			continue
 		}
 		for _, entry := range file.Entries {

@@ -306,6 +306,45 @@ func TestContradictionCandidatesDetectsValueAndPolarityConflicts(t *testing.T) {
 	}
 }
 
+func TestContradictionCandidatesFiltersProperNounsClauseNoiseAndUbiquitousTerms(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	files := []vault.ParsedFile{
+		vault.ParseFile("MEMORY.md", "r1", []byte("# Memory\n\n"+
+			"## Index\n"+
+			"- [[notes/a]] — service A [project: demo]\n"+
+			"- [[notes/b]] — service B [project: demo]\n"+
+			"- [[notes/c]] — service C [project: demo]\n"+
+			"- [[notes/d]] — service D [project: demo]\n\n"+
+			"## Working preferences\n"+
+			"- MacMini 与 MacBookPro 将六处配置软链到统一文件 [source: s; added: 2026-11-01]\n"+
+			"- MacMini 判定外部解析或端口存活严禁采信本机 dig 结果 [source: s; added: 2026-11-02]\n"+
+			"- RustDesk 服务端在 txy-ruichi 运行版本 1.1.16 [source: s; added: 2026-11-30]\n"+
+			"- macOS RustDesk 客户端版本 v1.5.3 不影响后台被控 [source: s; added: 2026-12-02]\n"+
+			"- 发布入口见 GitHub Actions 文档第 6.1 节 [source: s; added: 2026-10-18]\n"+
+			"- GitHub Releases 能力表指向规范 §6.2 且已同步 [source: s; added: 2026-10-21]\n"+
+			"- 服务启动必配 AHUB_PUBLIC_URL=https://a.example 供 API 使用 [source: s; added: 2026-12-01]\n"+
+			"- 仓库接入 AEL 与 AHUB_PUBLIC_URL 回归校验；未获授权禁止运行 ael lock [source: s; added: 2026-12-02]\n")),
+		vault.ParseFile("notes/a.md", "r1", []byte("# A\n\n"+
+			"- commonHelper runs in prod mode [source: s; added: 2026-12-01]\n"+
+			"- apiServer listenPort is :8080 in dev [source: s; added: 2026-12-01]\n")),
+		vault.ParseFile("notes/b.md", "r1", []byte("# B\n\n"+
+			"- commonHelper never runs in prod mode [source: s; added: 2026-12-02]\n"+
+			"- apiServer listenPort uses :9090 in dev [source: s; added: 2026-12-02]\n")),
+		vault.ParseFile("notes/c.md", "r1", []byte("# C\n\n"+
+			"- commonHelper logs metrics cleanly [source: s; added: 2026-12-03]\n")),
+		vault.ParseFile("notes/d.md", "r1", []byte("# D\n\n"+
+			"- commonHelper validates inputs cleanly [source: s; added: 2026-12-04]\n")),
+	}
+	pairs, total := doctor.ContradictionCandidates(files, now)
+	if total != 1 || len(pairs) != 1 {
+		t.Fatalf("ContradictionCandidates = %+v (total=%d), want exactly 1 (notes/a.md apiServer listenPort vs notes/b.md)", pairs, total)
+	}
+	p := pairs[0]
+	if p.Left.FilePath != "notes/a.md" || p.Right.FilePath != "notes/b.md" || p.Reason != "port divergence" {
+		t.Fatalf("unexpected contradiction pair: %+v", p)
+	}
+}
+
 func TestStaleCodeAnchorsScopedToWorkspaceProjectAndAllProjects(t *testing.T) {
 	ctx := context.Background()
 	memRepo := newDoctorRepo(t)
