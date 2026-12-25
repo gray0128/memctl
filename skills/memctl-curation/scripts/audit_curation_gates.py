@@ -26,6 +26,27 @@ WEEKLY_LOG_LINK_RE = re.compile(r"daily-work-log-\d{4}-w\d{2}[a-z]?")
 PROJECT_TAG_RE = re.compile(r"project:\s*([A-Za-z0-9._\u4e00-\u9fff-]+)")
 WIKILINK_RE = re.compile(r"\[\[([^\]]+)\]\]")
 
+MAX_ARCHIVE_TOPIC_LINES = 400
+MAX_ARCHIVE_TOPIC_BYTES = 48 * 1024
+
+
+def is_archive_note_path(rel_path: str) -> bool:
+    clean = re.sub(r"^(?:\./)+", "", rel_path.strip()).replace("\\", "/").lstrip("/")
+    low = clean.lower()
+    if not low.startswith("notes/"):
+        return False
+    if low.endswith(".md"):
+        stem = low[len("notes/"):-3]
+    elif low.endswith(".markdown"):
+        stem = low[len("notes/"):-len(".markdown")]
+    else:
+        return False
+    if not stem or "/" in stem:
+        return False
+    if stem.startswith("archive-") and len(stem) > len("archive-"):
+        return True
+    return bool(WEEKLY_LOG_STEM_RE.match(stem))
+
 EPHEMERAL_PATTERNS = [
     re.compile(r"^[0-9a-f]{7,40}$"),
     re.compile(r"^[0-9a-f]{7,12}\.\.[0-9a-f]{7,12}$"),
@@ -221,11 +242,19 @@ def audit_dataset(
                 failures.append({"code": f"DOCTOR_{code}", "message": f"{fp}: {issue.get('message')}"})
         elif code == "TOPIC_BLOAT":
             if scope == "full" or not curation_map.get("allow_untouched_bloat", False) or fp in touched_files or fp in created_archives:
+                limit_desc = ">48 KiB or >400 lines" if is_archive_note_path(fp) else ">16 KiB or >150 lines"
                 failures.append({
                     "code": "HOT_OR_ARCHIVE_TOPIC_BLOAT",
-                    "message": f"File {fp} triggers TOPIC_BLOAT (>16 KiB or >150 lines): {issue.get('message')}",
+                    "message": f"File {fp} triggers TOPIC_BLOAT ({limit_desc}): {issue.get('message')}",
                 })
         elif issue.get("severity") == "warning":
+            if code == "UNCONFIRMED_HYPOTHESIS":
+                # Young (<21d) hypotheses are legitimately kept under multi-session promotion gating;
+                # aged (>=21d) STALE_HYPOTHESIS warnings remain blocking below.
+                continue
+            if code == "ENTRY_LINE_BLOAT" and is_archive_note_path(fp):
+                # Cold archives store verbatim historical entries locked by EVENT_PROTECTED / ARCHIVE_MISMATCH.
+                continue
             if code == "CONTRADICTION_CANDIDATE" and fp in fp_contradiction_files:
                 continue
             if scope == "full" or not curation_map.get("allow_untouched_warnings", False) or fp in touched_files or fp in created_archives:
@@ -244,7 +273,7 @@ def audit_dataset(
                 "message": f"Legacy hot-prefixed redirect stub {fp} contains {len(after_by_file[fp])} entries (must stay 0)",
             })
         if fp in created_archives:
-            if not (stem.startswith("archive-") or WEEKLY_LOG_STEM_RE.match(stem)):
+            if not is_archive_note_path(fp):
                 failures.append({
                     "code": "COLD_ARCHIVE_HOT_LEAK",
                     "message": f"Archive file {fp} must be named notes/archive-<slug>-p<N>.md or notes/daily-work-log-YYYY-wNN.md",
@@ -256,10 +285,15 @@ def audit_dataset(
                         "message": f"Archive file {fp} matches project prefix '{proj}-' and would leak into hot injection",
                     })
             raw_arch = after_files_text.get(fp, "")
-            if len(raw_arch.encode("utf-8")) > int(14.2 * 1024):
+            arch_bytes = len(raw_arch.encode("utf-8"))
+            arch_lines = len(raw_arch.splitlines())
+            if arch_bytes > MAX_ARCHIVE_TOPIC_BYTES or arch_lines > MAX_ARCHIVE_TOPIC_LINES:
                 failures.append({
                     "code": "ARCHIVE_VOLUME_OVER_BUDGET",
-                    "message": f"Created archive {fp} is {len(raw_arch.encode('utf-8'))} B (> 14540 B volume ceiling)",
+                    "message": (
+                        f"Created archive {fp} is {arch_bytes} B / {arch_lines} lines "
+                        f"(> {MAX_ARCHIVE_TOPIC_BYTES} B or > {MAX_ARCHIVE_TOPIC_LINES} lines archive ceiling)"
+                    ),
                 })
 
     # 3. MEMORY.md index hygiene
@@ -402,7 +436,7 @@ def audit_dataset(
 
     # 8. Curated hot topic file density & explicit kind
     for fp in touched_files:
-        if fp == "MEMORY.md" or fp.startswith("notes/archive-") or fp.startswith("notes/daily-work-log"):
+        if fp == "MEMORY.md" or is_archive_note_path(fp) or fp.startswith("notes/daily-work-log"):
             continue
         raw_txt = after_files_text.get(fp, "")
         fp_entries = after_by_file.get(fp, [])
@@ -551,6 +585,33 @@ def run_selftest() -> int:
     m7_errs = {e["code"] for e in audit_dataset(base_entries, clean_after_entries, m7_files, clean_doc, clean_map, set(), projs)}
     assert "BARE_INDEX_LINK" in m7_errs, f"Mutant 7 escaped: {m7_errs}"
     results.append(("MUTANT_7_BARE_INDEX_LINK", "CAUGHT -> BARE_INDEX_LINK"))
+
+    # Control B: 25 KiB archive volume (> legacy 14.2 KiB, <= v0.21.0 48 KiB / 400 lines) + young UNCONFIRMED_HYPOTHESIS passes cleanly
+    mid_arch_files = dict(clean_files)
+    mid_arch_files["notes/archive-demo-hub-p1.md"] += ("\n" + ("x" * 240)) * 100
+    young_hyp_doc = {
+        "counts": {"error": 0, "warning": 1, "info": 0, "total": 1},
+        "issues": [{"code": "UNCONFIRMED_HYPOTHESIS", "severity": "warning", "filePath": "notes/demo-hub.md", "message": "young hypothesis"}],
+    }
+    mid_errs = audit_dataset(base_entries, clean_after_entries, mid_arch_files, young_hyp_doc, clean_map, set(), projs)
+    assert not mid_errs, f"25 KiB archive volume or young hypothesis falsely rejected: {mid_errs}"
+    results.append(("CONTROL_25K_ARCHIVE_AND_YOUNG_HYPOTHESIS", "PASS"))
+
+    # Mutant 8: Oversized archive volume (> 48 KiB ceiling)
+    m8_files = dict(clean_files)
+    m8_files["notes/archive-demo-hub-p1.md"] += ("\n" + ("x" * 260)) * 200
+    m8_errs = {e["code"] for e in audit_dataset(base_entries, clean_after_entries, m8_files, clean_doc, clean_map, set(), projs)}
+    assert "ARCHIVE_VOLUME_OVER_BUDGET" in m8_errs, f"Mutant 8 escaped: {m8_errs}"
+    results.append(("MUTANT_8_ARCHIVE_OVER_48K", "CAUGHT -> ARCHIVE_VOLUME_OVER_BUDGET"))
+
+    # Mutant 9: Aged (>=21d) STALE_HYPOTHESIS remains blocking
+    stale_hyp_doc = {
+        "counts": {"error": 0, "warning": 1, "info": 0, "total": 1},
+        "issues": [{"code": "STALE_HYPOTHESIS", "severity": "warning", "filePath": "notes/demo-hub.md", "message": "aged hypothesis"}],
+    }
+    m9_errs = {e["code"] for e in audit_dataset(base_entries, clean_after_entries, clean_files, stale_hyp_doc, clean_map, set(), projs)}
+    assert "DOCTOR_STALE_HYPOTHESIS" in m9_errs, f"Mutant 9 escaped: {m9_errs}"
+    results.append(("MUTANT_9_STALE_HYPOTHESIS_BLOCKED", "CAUGHT -> DOCTOR_STALE_HYPOTHESIS"))
 
     print(json.dumps({"selftest": "PASSED", "cases": results}, ensure_ascii=False, indent=2))
     return 0
@@ -719,13 +780,14 @@ def evaluate_repo(memctl_bin: str, env_override: dict | None, baseline_dir: Path
         scope=scope,
     )
 
-    after_non_event_by_file: dict[str, list[dict]] = {}
+    after_injectable_hot_by_file: dict[str, list[dict]] = {}
     for e in after_entries:
         if e.get("filePath") == "MEMORY.md" and (e.get("heading") or "").strip().lower() == "index":
             continue
-        if get_meta_dict(e).get("kind") == "event":
+        md = get_meta_dict(e)
+        if md.get("kind") == "event" or md.get("status") == "hypothesis":
             continue
-        after_non_event_by_file.setdefault(e["filePath"], []).append(e)
+        after_injectable_hot_by_file.setdefault(e["filePath"], []).append(e)
 
     # Gate 2A: Real `memctl start` injection checks in isolated sandbox
     with tempfile.TemporaryDirectory(prefix="memctl-curation-verify-") as tmp_sb:
@@ -773,14 +835,19 @@ def evaluate_repo(memctl_bin: str, env_override: dict | None, baseline_dir: Path
             truncated = "MEMORY.md truncated at 200 lines / 25 KiB" in ctx_out
             after_bytes = len(ctx_out.encode("utf-8"))
 
-            expected_files = set(project_bindings.get(proj_name, set()))
+            expected_files = {
+                ef for ef in project_bindings.get(proj_name, set())
+                if ef != "MEMORY.md" and not is_archive_note_path(ef)
+            }
             low_p = proj_name.lower()
             for candidate_fp in after_files_text.keys():
+                if is_archive_note_path(candidate_fp):
+                    continue
                 if candidate_fp.startswith("notes/") and candidate_fp.endswith(".md"):
                     st = candidate_fp[len("notes/"):-3].lower()
                     if st == low_p or st.startswith(low_p + "-"):
                         expected_files.add(candidate_fp)
-            expected_hot_count = sum(len(after_non_event_by_file.get(ef, [])) for ef in expected_files)
+            expected_hot_count = sum(len(after_injectable_hot_by_file.get(ef, [])) for ef in expected_files)
 
             injection_diff[proj_name] = {
                 "before_total_bytes": before_info.get("total_injected_bytes", 0),
@@ -793,7 +860,7 @@ def evaluate_repo(memctl_bin: str, env_override: dict | None, baseline_dir: Path
             if truncated:
                 failures.append({"code": "INJECTION_TRUNCATED", "message": f"Project {proj_name} triggered MEMORY.md truncation"})
             for inf in injected_files:
-                if inf.startswith("notes/archive-") or "releases-archive" in inf:
+                if is_archive_note_path(inf) or "releases-archive" in inf:
                     failures.append({"code": "COLD_ARCHIVE_HOT_LEAK", "message": f"Project {proj_name} hot injection leaked cold file {inf}"})
             project_touched = bool(expected_files & (set(curation_map.get("touched_files") or []) | set(curation_map.get("created_archives") or [])))
             before_injected_cnt = before_info.get("project_injected_entries", 0)
@@ -801,7 +868,7 @@ def evaluate_repo(memctl_bin: str, env_override: dict | None, baseline_dir: Path
                 if scope == "full" or project_touched or len(proj_lines) < before_injected_cnt:
                     failures.append({
                         "code": "HOT_ENTRIES_DROPPED_BY_25K_CAP",
-                        "message": f"Project {proj_name} injected only {len(proj_lines)}/{expected_hot_count} non-event hot entries due to 25 KiB cap",
+                        "message": f"Project {proj_name} injected only {len(proj_lines)}/{expected_hot_count} non-event verified hot entries due to 25 KiB cap",
                     })
 
     # Gate 2B: BM25 retrieval regression (when golden queries exist)

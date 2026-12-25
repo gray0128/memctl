@@ -6,10 +6,10 @@ Capabilities:
      and project tag bindings without modifying the memory repository.
   2. Classifies all reachable memory files across the 5 content domains (D1-D5 + Cold Archive),
      quantifying event inflation, oversized single-line bullets (>600 B), metadata coverage,
-     and recommended memctl v0.20.0 execution channel (Mode A operations[] vs Mode B files[]).
+     and recommended memctl v0.21.0+ execution channel (Mode A operations[] incl. archive_entries vs Mode B files[]).
   3. When --workspace <git-repo> is supplied, harvests high-signal software iteration changes:
-     - Native `memctl doctor --workspace` STALE_CODE_ANCHOR findings;
-     - Git commits touching files referenced in project memory `anchors` or backticks;
+     - Native `memctl doctor --workspace` STALE_CODE_ANCHOR and RESOLVED_CONDITION_ANCHOR findings;
+     - Git commits touching files referenced in project memory `anchors` (incl. `!anchor`) or backticks;
      - High-SNR commits (specs/ADRs/AGENTS.md, build/deps/CLI flags, new linter/guard tests
        that may supersede prose memories, and recent version tags).
 """
@@ -28,6 +28,55 @@ WEEKLY_LOG_STEM_RE = re.compile(r"^daily-work-log-\d{4}-w\d{2}[a-z]?$")
 WEEKLY_LOG_LINK_RE = re.compile(r"daily-work-log-\d{4}-w\d{2}[a-z]?")
 PROJECT_TAG_RE = re.compile(r"project:\s*([A-Za-z0-9._\u4e00-\u9fff-]+)")
 WIKILINK_RE = re.compile(r"\[\[([^\]]+)\]\]")
+
+
+def normalize_notes_stem(rel_path: str) -> str:
+    clean = re.sub(r"^(?:\./)+", "", rel_path.strip()).replace("\\", "/").lstrip("/")
+    low = clean.lower()
+    if not low.startswith("notes/"):
+        return ""
+    if low.endswith(".md"):
+        stem = low[len("notes/"):-3]
+    elif low.endswith(".markdown"):
+        stem = low[len("notes/"):-len(".markdown")]
+    else:
+        return ""
+    if not stem or "/" in stem:
+        return ""
+    return stem
+
+
+def is_archive_note_path(rel_path: str) -> bool:
+    stem = normalize_notes_stem(rel_path)
+    if not stem:
+        return False
+    if stem.startswith("archive-") and len(stem) > len("archive-"):
+        return True
+    return bool(WEEKLY_LOG_STEM_RE.match(stem))
+
+
+def archive_matches_project(
+    arch_path: str,
+    project: str,
+    project_files: set[str],
+    backlinks: dict[str, set[str]],
+) -> bool:
+    if not is_archive_note_path(arch_path):
+        return False
+    low_proj = project.strip().lower()
+    if not low_proj:
+        return False
+    for src in backlinks.get(arch_path, set()):
+        if src == "MEMORY.md" or is_archive_note_path(src):
+            continue
+        src_stem = normalize_notes_stem(src)
+        if src in project_files or src_stem == low_proj or src_stem.startswith(low_proj + "-"):
+            return True
+    stem = normalize_notes_stem(arch_path)
+    if stem == f"archive-{low_proj}":
+        return True
+    prefix = f"archive-{low_proj}-p"
+    return stem.startswith(prefix) and stem[len(prefix):].isdigit()
 BACKTICK_PATH_RE = re.compile(r"`([A-Za-z0-9_./-]+(?:\.[A-Za-z0-9_]+|/[A-Za-z0-9_.-]+))(?:#[A-Za-z0-9_]+)?`")
 OPS_SIGNAL_RE = re.compile(
     r"(\bssh\b|\bsystemd\b|\blaunchd\b|\bdocker\b|\bcaddy\b|\bdns\b|\btailscale\b|\b127\.0\.0\.1\b|\blocalhost:\d+\b|--[a-zA-Z0-9-]+)",
@@ -106,10 +155,10 @@ def parse_memory_index(memory_text: str) -> dict:
                     clean += ".md"
                 links.append(clean)
                 indexed_files.add(clean)
-            if "notes/archive-" in s or WEEKLY_LOG_LINK_RE.search(s):
+            if "notes/archive-" in s or any(is_archive_note_path(lf) for lf in links) or WEEKLY_LOG_LINK_RE.search(s):
                 index_anomalies.append({
                     "line": idx,
-                    "code": "COLD_ARCHIVE_IN_INDEX",
+                    "code": "COLD_ARCHIVE_HOT_LEAK",
                     "detail": s,
                 })
             if "—" not in s and " - " not in s:
@@ -182,23 +231,32 @@ def classify_file_domain(
     return "D3_personal_habits_or_general_notes", warnings
 
 
-def extract_entry_code_paths(entries: list[dict]) -> tuple[set[str], set[str]]:
-    """Return (explicit_anchors, backtick_candidates)."""
-    explicit: set[str] = set()
+def extract_entry_code_paths(entries: list[dict]) -> tuple[set[str], set[str], set[str]]:
+    """Return (positive_anchors, condition_anchors, backtick_candidates)."""
+    positive: set[str] = set()
+    condition: set[str] = set()
     backticked: set[str] = set()
     for e in entries:
         md = get_meta_dict(e)
         raw_anchors = md.get("anchors", "")
         if raw_anchors:
             for item in raw_anchors.split(","):
-                tok = re.sub(r"^(?:\./)+", "", item.strip().split("#", 1)[0].split("@", 1)[0].strip()).lstrip("/")
+                raw_item = item.strip()
+                is_negated = raw_item.startswith("!")
+                if is_negated:
+                    raw_item = raw_item[1:].strip()
+                tok = re.sub(r"^(?:\./)+", "", raw_item.split("#", 1)[0].split("@", 1)[0].strip()).lstrip("/")
                 if tok:
-                    explicit.add(tok)
+                    if is_negated:
+                        condition.add(tok)
+                    else:
+                        positive.add(tok)
         for m in BACKTICK_PATH_RE.finditer(e.get("factText", "")):
             cand = re.sub(r"^(?:\./)+", "", m.group(1).strip()).lstrip("/")
             if "/" in cand and not cand.startswith(("~", "http:", "https:", "notes/", "agent:")):
                 backticked.add(cand)
-    return explicit, (backticked - explicit)
+    explicit_all = positive | condition
+    return positive, condition, (backticked - explicit_all)
 
 
 def harvest_workspace_changes(
@@ -231,13 +289,18 @@ def harvest_workspace_changes(
     recency_dates.sort()
     inferred_since = since_override or (recency_dates[0] if recency_dates else "")
 
-    explicit_anchors, backtick_cands = extract_entry_code_paths(project_entries)
-    verified_repo_paths: set[str] = set(explicit_anchors)
+    positive_anchors, condition_anchors, backtick_cands = extract_entry_code_paths(project_entries)
+    verified_repo_paths: set[str] = set(positive_anchors | condition_anchors)
     missing_on_disk: list[str] = []
+    resolved_conditions_on_disk: list[str] = []
 
-    for p in sorted(explicit_anchors):
+    for p in sorted(positive_anchors):
         if not (ws / p).exists():
             missing_on_disk.append(p)
+
+    for p in sorted(condition_anchors):
+        if not (ws / p).exists():
+            resolved_conditions_on_disk.append(p)
 
     for p in sorted(backtick_cands):
         if (ws / p).exists():
@@ -256,7 +319,8 @@ def harvest_workspace_changes(
 
     log_cmd = ["git", "-C", str(ws), "log", f"-n{max_commits}", "--date=short", "--pretty=format:__COMMIT__|%h|%ad|%s", "--name-status"]
     if inferred_since:
-        log_cmd.insert(5, f"--since={inferred_since}")
+        since_arg = f"{inferred_since} 00:00:00" if re.match(r"^\d{4}-\d{2}-\d{2}$", inferred_since) else inferred_since
+        log_cmd.insert(5, f"--since={since_arg}")
     raw_log = run_cmd(log_cmd)
 
     anchored_set = set(anchored_paths)
@@ -360,6 +424,10 @@ def harvest_workspace_changes(
         iss for iss in (doctor_ws.get("issues") or [])
         if iss.get("code") == "STALE_CODE_ANCHOR"
     ]
+    resolved_condition_anchors = [
+        iss for iss in (doctor_ws.get("issues") or [])
+        if iss.get("code") == "RESOLVED_CONDITION_ANCHOR"
+    ]
 
     return {
         "workspace_root": str(ws),
@@ -368,7 +436,9 @@ def harvest_workspace_changes(
         "recent_tags": recent_tags,
         "referenced_code_paths_count": len(anchored_paths),
         "missing_code_paths_on_HEAD": missing_on_disk,
+        "resolved_condition_paths_on_HEAD": resolved_conditions_on_disk,
         "doctor_stale_code_anchors": stale_anchors,
+        "doctor_resolved_condition_anchors": resolved_condition_anchors,
         "harvest_channels": {
             "1_anchor_touched_commits": anchor_touched_commits[:15],
             "2_spec_and_contract_shifts": spec_commits[:12],
@@ -400,20 +470,37 @@ def analyze_snapshot(
     file_summaries = []
     domain_counter = Counter()
     mode_a_candidates = []
+    mode_a_archive_split_candidates = []
     mode_b_candidates = []
+
+    backlinks: dict[str, set[str]] = defaultdict(set)
+    for src_fp, src_raw in files_raw.items():
+        for wl in WIKILINK_RE.findall(src_raw):
+            clean = re.sub(r"^(?:\./)+", "", wl.strip()).lstrip("/")
+            if "/" not in clean and clean.lower() != "memory" and clean.lower() != "memory.md":
+                clean = "notes/" + clean
+            if not clean.endswith(".md") and not clean.endswith(".markdown"):
+                clean += ".md"
+            backlinks[clean].add(src_fp)
 
     if idx_report["anomalies"] or idx_report["total_lines"] > 65:
         mode_b_candidates.append("MEMORY.md")
+
+    project_bound_files = set(idx_report["project_to_files"].get(project_filter, [])) if project_filter else set()
 
     for fp in sorted(files_raw.keys()):
         raw = files_raw[fp]
         f_entries = entries_by_file.get(fp, [])
         if project_filter and fp != "MEMORY.md":
             bound = idx_report["file_to_projects"].get(fp, [])
-            stem = fp[len("notes/"):-3] if fp.startswith("notes/") and fp.endswith(".md") else fp
-            if project_filter not in bound and not (
-                stem.lower() == project_filter.lower() or stem.lower().startswith(project_filter.lower() + "-")
-            ):
+            stem = normalize_notes_stem(fp) or fp
+            low_pf = project_filter.lower()
+            is_proj_hot = (
+                project_filter in bound
+                or (not is_archive_note_path(fp) and (stem == low_pf or stem.startswith(low_pf + "-")))
+            )
+            is_proj_arch = archive_matches_project(fp, project_filter, project_bound_files, backlinks)
+            if not (is_proj_hot or is_proj_arch):
                 continue
 
         domain, dom_warnings = classify_file_domain(fp, f_entries, idx_report["file_to_projects"], known_projects)
@@ -443,20 +530,47 @@ def analyze_snapshot(
                 verified_cnt += 1
 
         ev_cnt = kinds["event"]
+        file_issue_codes = {
+            iss.get("code")
+            for iss in (doctor.get("issues") or [])
+            if iss.get("filePath") == fp
+        }
+        antirot_hit = bool(
+            file_issue_codes
+            & {
+                "STALE_CODE_ANCHOR",
+                "RESOLVED_CONDITION_ANCHOR",
+                "CONTRADICTION_CANDIDATE",
+                "NEAR_DUPLICATE",
+                "STALE_HYPOTHESIS",
+                "ENTRY_LINE_BLOAT",
+                "TOPIC_BLOAT",
+            }
+        )
         needs_archive_split = (
             not domain.startswith("COLD_")
             and fp != "MEMORY.md"
-            and ((b_size > 12 * 1024 and ev_cnt >= 5) or ev_cnt >= 10)
+            and ((b_size > 12 * 1024 and ev_cnt >= 5) or ev_cnt >= 8)
         )
         needs_condense = (
             not domain.startswith("COLD_")
-            and (over_600 > 0 or kinds["implicit_state"] > 0 or hypotheses > 0 or (b_size > 12 * 1024 and ev_cnt < 5))
+            and (
+                over_600 > 0
+                or kinds["implicit_state"] > 0
+                or hypotheses > 0
+                or (b_size > 12 * 1024 and ev_cnt < 5)
+                or (fp != "MEMORY.md" and antirot_hit)
+            )
         )
 
-        if needs_archive_split:
+        if domain == "COLD_misnamed_archive":
             mode_b_candidates.append(fp)
-        if needs_condense:
-            mode_a_candidates.append(fp)
+        else:
+            if needs_archive_split:
+                mode_a_candidates.append(fp)
+                mode_a_archive_split_candidates.append(fp)
+            if needs_condense:
+                mode_a_candidates.append(fp)
 
         file_summaries.append({
             "path": fp,
@@ -480,11 +594,15 @@ def analyze_snapshot(
     issue_counts = Counter(i.get("code") for i in (doctor.get("issues") or []))
     ready_proposals = [
         p for p in proposals
-        if p.get("status") == "ready" and not p.get("headDrifted")
+        if p.get("status") == "ready" and not p.get("targetDrifted")
+    ]
+    head_drifted_reconcilable = [
+        p for p in ready_proposals
+        if p.get("headDrifted")
     ]
     drifted_proposals = [
         p for p in proposals
-        if p.get("status") == "ready" and p.get("headDrifted")
+        if p.get("status") == "ready" and p.get("targetDrifted")
     ]
 
     return {
@@ -493,13 +611,15 @@ def analyze_snapshot(
         "doctor_issue_breakdown": dict(issue_counts),
         "proposals": {
             "active_ready": len(ready_proposals),
+            "head_drifted_reconcilable_ready": len(head_drifted_reconcilable),
             "drifted_stale_ready": len(drifted_proposals),
         },
         "memory_index_health": idx_report,
         "domain_file_counts": dict(domain_counter),
         "recommended_routing": {
             "mode_a_operations_files": sorted(set(mode_a_candidates)),
-            "mode_b_cold_split_or_index_files": sorted(set(mode_b_candidates)),
+            "mode_a_archive_split_files": sorted(set(mode_a_archive_split_candidates)),
+            "mode_b_index_or_restructure_files": sorted(set(mode_b_candidates)),
         },
         "files": file_summaries,
     }
@@ -559,32 +679,53 @@ def run_selftest() -> int:
             "metadata": [{"key": "added", "value": "2026-11-05"}, {"key": "kind", "value": "state"}],
         },
     ]
+    event_lines = [
+        {
+            "id": f"ev-{i}",
+            "filePath": "notes/demo-service.md",
+            "heading": "",
+            "factText": f"2026-11-0{i}: milestone {i}",
+            "metadata": [{"key": "added", "value": f"2026-11-0{i}"}, {"key": "kind", "value": "event"}],
+        }
+        for i in range(1, 9)
+    ]
     rep = analyze_snapshot(
         sample_mem,
         sample_files,
-        sample_entries,
+        sample_entries + event_lines,
         {"revision": "rev-test", "counts": {"error": 0, "warning": 1, "info": 0, "total": 1}, "issues": [{"code": "TOPIC_BLOAT"}]},
-        [{"status": "ready", "headDrifted": True}],
+        [
+            {"status": "ready", "headDrifted": True, "targetDrifted": False},
+            {"status": "ready", "headDrifted": True, "targetDrifted": True},
+        ],
     )
     anom_codes = {a["code"] for a in rep["memory_index_health"]["anomalies"]}
-    assert "COLD_ARCHIVE_IN_INDEX" in anom_codes, f"Expected COLD_ARCHIVE_IN_INDEX, got {anom_codes}"
+    assert "COLD_ARCHIVE_HOT_LEAK" in anom_codes, f"Expected COLD_ARCHIVE_HOT_LEAK, got {anom_codes}"
     assert "BARE_INDEX_LINK" in anom_codes, f"Expected BARE_INDEX_LINK, got {anom_codes}"
     by_path = {f["path"]: f for f in rep["files"]}
     assert by_path["notes/demo-service.md"]["domain"] == "D1_software_engineering_project"
     assert by_path["notes/demo-service.md"]["oversized_gt_600B"] == 1
+    assert by_path["notes/demo-service.md"]["needs_cold_archive_split"] is True
+    assert "notes/demo-service.md" in rep["recommended_routing"]["mode_a_operations_files"]
+    assert "notes/demo-service.md" in rep["recommended_routing"]["mode_a_archive_split_files"]
+    assert "notes/demo-service.md" not in rep["recommended_routing"]["mode_b_index_or_restructure_files"]
+    assert "notes/demo-svc-archive.md" in rep["recommended_routing"]["mode_b_index_or_restructure_files"]
     assert by_path["notes/archive-demo-p1.md"]["domain"] == "COLD_archive_volume"
     assert by_path["notes/todo.md"]["domain"] == "D5_rolling_log_or_prospective_todo"
     assert any("HOT_PREFIX_ARCHIVE_RISK" in w for w in by_path["notes/demo-svc-archive.md"]["warnings"])
+    assert rep["proposals"]["active_ready"] == 1
+    assert rep["proposals"]["head_drifted_reconcilable_ready"] == 1
     assert rep["proposals"]["drifted_stale_ready"] == 1
-    exp_a, bt_a = extract_entry_code_paths([
+    pos_a, cond_a, bt_a = extract_entry_code_paths([
         {
             "factText": "Check `.github/workflows/build.yml` and `./internal/app/session.go` on `darwin/arm64`",
-            "metadata": [{"key": "anchors", "value": ".github/workflows/build.yml, ./cmd/memctl/main.go#main"}],
+            "metadata": [{"key": "anchors", "value": ".github/workflows/build.yml, ./cmd/memctl/main.go#main, !internal/compat/legacy.go#Shim"}],
         }
     ])
-    assert ".github/workflows/build.yml" in exp_a and "cmd/memctl/main.go" in exp_a, exp_a
+    assert ".github/workflows/build.yml" in pos_a and "cmd/memctl/main.go" in pos_a, pos_a
+    assert "internal/compat/legacy.go" in cond_a and "internal/compat/legacy.go" not in pos_a, (pos_a, cond_a)
     assert "internal/app/session.go" in bt_a, bt_a
-    print(json.dumps({"selftest": "PASSED", "assertions": 10}, ensure_ascii=False))
+    print(json.dumps({"selftest": "PASSED", "assertions": 17}, ensure_ascii=False))
     return 0
 
 
@@ -644,6 +785,21 @@ def main() -> int:
     if not proj_filter and args.workspace:
         proj_filter = Path(args.workspace).resolve().name
 
+    doctor_ws = None
+    if args.workspace:
+        doctor_ws = json.loads(run_cmd([memctl_bin, "doctor", "--workspace", args.workspace, "--json"]))
+        existing_keys = {
+            (i.get("code"), i.get("filePath"), i.get("lineNumber"), i.get("message"))
+            for i in (doctor.get("issues") or [])
+        }
+        merged_issues = list(doctor.get("issues") or [])
+        for iss in doctor_ws.get("issues") or []:
+            k = (iss.get("code"), iss.get("filePath"), iss.get("lineNumber"), iss.get("message"))
+            if k not in existing_keys:
+                existing_keys.add(k)
+                merged_issues.append(iss)
+        doctor["issues"] = merged_issues
+
     report = analyze_snapshot(
         memory_md_raw=files_raw.get("MEMORY.md", ""),
         files_raw=files_raw,
@@ -653,8 +809,7 @@ def main() -> int:
         project_filter=proj_filter,
     )
 
-    if args.workspace:
-        doctor_ws = json.loads(run_cmd([memctl_bin, "doctor", "--workspace", args.workspace, "--json"]))
+    if args.workspace and doctor_ws is not None:
         shown_paths = {f["path"] for f in report["files"] if f["path"] != "MEMORY.md"}
         proj_entries = [e for e in entries if e.get("filePath") in shown_paths]
         report["workspace_iteration_harvest"] = harvest_workspace_changes(
@@ -680,12 +835,21 @@ def main() -> int:
 
     print(f"Doctor counts: {report['doctor_counts']} | breakdown={report['doctor_issue_breakdown']}")
     print(f"Domain distribution: {report['domain_file_counts']}")
-    print(f"Mode A (operations[] condense/fix) candidates ({len(report['recommended_routing']['mode_a_operations_files'])}): "
+    print(f"Mode A (operations[] condense/archive/fix) candidates ({len(report['recommended_routing']['mode_a_operations_files'])}): "
           f"{report['recommended_routing']['mode_a_operations_files'][:12]}")
-    print(f"Mode B (files[] cold-split/index) candidates ({len(report['recommended_routing']['mode_b_cold_split_or_index_files'])}): "
-          f"{report['recommended_routing']['mode_b_cold_split_or_index_files'][:12]}")
+    print(f"  └─ incl. archive_entries split candidates ({len(report['recommended_routing']['mode_a_archive_split_files'])}): "
+          f"{report['recommended_routing']['mode_a_archive_split_files'][:12]}")
+    print(f"Mode B (files[] index/full-file restructure) candidates ({len(report['recommended_routing']['mode_b_index_or_restructure_files'])}): "
+          f"{report['recommended_routing']['mode_b_index_or_restructure_files'][:12]}")
 
-    bloated = [f for f in report["files"] if f["bytes"] > 12288 or f["oversized_gt_600B"] > 0 or f["warnings"]]
+    bloated = [
+        f for f in report["files"]
+        if (
+            (f["bytes"] > 40960 or f["lines"] > 350 or bool(f["warnings"]))
+            if is_archive_note_path(f["path"])
+            else (f["bytes"] > 12288 or f["oversized_gt_600B"] > 0 or f["needs_state_condensation"] or bool(f["warnings"]))
+        )
+    ]
     bloated.sort(key=lambda x: x["bytes"], reverse=True)
     if bloated:
         print("\nTop files needing attention:")
@@ -700,8 +864,8 @@ def main() -> int:
         wh = report["workspace_iteration_harvest"]
         print(f"\n=== Workspace Iteration Harvest ({wh.get('project_name')} since {wh.get('since_window')}) ===")
         print(f"Recent tags: {wh.get('recent_tags')}")
-        print(f"Referenced code paths: {wh.get('referenced_code_paths_count')} | Missing on HEAD: {wh.get('missing_code_paths_on_HEAD')}")
-        print(f"Doctor STALE_CODE_ANCHOR count: {len(wh.get('doctor_stale_code_anchors') or [])}")
+        print(f"Referenced code paths: {wh.get('referenced_code_paths_count')} | Missing on HEAD: {wh.get('missing_code_paths_on_HEAD')} | Resolved !anchors on HEAD: {wh.get('resolved_condition_paths_on_HEAD')}")
+        print(f"Doctor STALE_CODE_ANCHOR count: {len(wh.get('doctor_stale_code_anchors') or [])} | RESOLVED_CONDITION_ANCHOR count: {len(wh.get('doctor_resolved_condition_anchors') or [])}")
         hc = wh.get("harvest_channels") or {}
         for k, items in hc.items():
             print(f"  {k}: {len(items)} commit(s)")

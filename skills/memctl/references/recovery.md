@@ -34,7 +34,7 @@
 | `INVALID_ARGUMENT` | 参数格式非法、混用互斥通道，或 `fact` 含换行、手写 `[source:]`、未锚定相对时间词、可疑指令或未脱敏凭据 | 按错误提示修正参数，或将相对时间改写为明确日期 `YYYY-MM-DD`、具体版本号（如 `v1.2`）或传入 `--until` 后重试 |
 | `DELETION_DEFERRED` | 试图替换或删除未满 30 天隐藏期的 `until` 到期条目 | 恢复该到期条目原行，等待隐藏期满后再清理 |
 | `EVENT_PROTECTED` | 试图删除或篡改 `kind: event` 历史事件条目（跨文件原样迁移除外） | 恢复原事件条目并改为追加新条目；仅在用户明确要求强制删除时在终端加 `--force-delete-event` |
-| `PROPOSAL_STALE` | 应用整理提案时主库基线已变化 | 重新执行 `dream --prepare` 与 `dream --propose` 生成新提案 |
+| `PROPOSAL_STALE` | 应用整理提案时目标文件基线发生冲突漂移（`targetDrifted: true`；仅其他文件变动或 `MEMORY.md` `## Index` 并发追加新链接不会使提案失效） | 重新执行 `dream --prepare` 与 `dream --propose` 生成新提案 |
 | `UNSUPPORTED` | 当前平台或模式不支持 | 报告限制，不绕过保护 |
 
 ## 冲突解决
