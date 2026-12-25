@@ -24,6 +24,9 @@ const testInitialMemory = "# Memory\n\n## Index\n"
 
 func isolateGit(t *testing.T) {
 	t.Helper()
+	if os.Getenv("GIT_CONFIG_GLOBAL") != "" && os.Getenv("GIT_CONFIG_SYSTEM") != "" && os.Getenv("GIT_TERMINAL_PROMPT") == "0" {
+		return
+	}
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))
 	t.Setenv("GIT_CONFIG_SYSTEM", filepath.Join(t.TempDir(), "system-gitconfig"))
 	t.Setenv("GIT_TERMINAL_PROMPT", "0")
@@ -113,6 +116,7 @@ func commitCount(t *testing.T, repo string) string {
 // TestApplyPutAndRevisionMismatch covers W01: the first writer succeeds, a
 // stale baseline is refused, and the first writer's content survives.
 func TestApplyPutAndRevisionMismatch(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 
@@ -164,6 +168,7 @@ func TestApplyPutAndRevisionMismatch(t *testing.T) {
 // TestApplyCreatesAndDeletesFiles checks the absent baseline for creation and
 // the delete action, including executable-mode preservation for rewrites.
 func TestApplyCreatesAndDeletesFiles(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 
@@ -242,6 +247,7 @@ func TestApplyCreatesAndDeletesFiles(t *testing.T) {
 // TestApplyRejectsExternalChanges covers W03: a normal write refuses to run
 // while staged, unstaged or untracked content exists.
 func TestApplyRejectsExternalChanges(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	entry, err := service.ReadFile(ctx, "MEMORY.md")
@@ -285,6 +291,7 @@ func TestApplyRejectsExternalChanges(t *testing.T) {
 
 // TestCaptureCommitsExternalEdits covers the capture half of W03.
 func TestCaptureCommitsExternalEdits(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 
@@ -315,6 +322,7 @@ func TestCaptureCommitsExternalEdits(t *testing.T) {
 // in-progress merge and unmerged index entries without any rebase directory
 // both block ordinary writes.
 func TestApplyRejectsGitOperations(t *testing.T) {
+	t.Parallel()
 	t.Run("merge in progress", func(t *testing.T) {
 		service, repo := newTestService(t)
 		ctx := context.Background()
@@ -369,6 +377,7 @@ func seedUnmergedIndex(t *testing.T, repo string) {
 // TestBeginWriteBusyOnIndexLock checks that another Git process holding the
 // index lock is reported as BUSY instead of being ignored.
 func TestBeginWriteBusyOnIndexLock(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	lockPath := filepath.Join(repo, ".git", "index.lock")
@@ -383,6 +392,7 @@ func TestBeginWriteBusyOnIndexLock(t *testing.T) {
 
 // TestApplyRejectsLimitsAndBadPaths covers P01 and P03 for the write path.
 func TestApplyRejectsLimitsAndBadPaths(t *testing.T) {
+	t.Parallel()
 	service, _ := newTestService(t)
 	ctx := context.Background()
 
@@ -421,6 +431,7 @@ func TestApplyRejectsLimitsAndBadPaths(t *testing.T) {
 // TestRecoverRollsBackInterruptedWrite covers W04: after an interruption during
 // a multi-file write, recovery restores every pre-image.
 func TestRecoverRollsBackInterruptedWrite(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	writeTestFile(t, filepath.Join(repo, "notes.md"), "original\n", 0o644)
@@ -493,6 +504,7 @@ func TestRecoverRollsBackInterruptedWrite(t *testing.T) {
 // TestRecoverRecognizesCommittedTransaction covers W05: a commit whose message
 // carries the transaction marker is completed, not re-applied.
 func TestRecoverRecognizesCommittedTransaction(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 
@@ -545,6 +557,7 @@ func TestRecoverRecognizesCommittedTransaction(t *testing.T) {
 // interruption is reported and never overwritten, while controlled paths are
 // still restored.
 func TestRecoverRefusesUserEditedFile(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	writeTestFile(t, filepath.Join(repo, "notes.md"), "original\n", 0o644)
@@ -598,6 +611,7 @@ func TestRecoverRefusesUserEditedFile(t *testing.T) {
 // TestApplyRefusesWhileRecoveryPending proves an unfinished transaction blocks
 // new writes until it is resolved.
 func TestApplyRefusesWhileRecoveryPending(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	entry, err := service.ReadFile(ctx, "MEMORY.md")
@@ -634,6 +648,7 @@ func TestApplyRefusesWhileRecoveryPending(t *testing.T) {
 // TestApplyHookRejectionRollsBack covers the commit-failure half of W07: a
 // rejecting hook makes the write fail clearly and leaves no partial change.
 func TestApplyHookRejectionRollsBack(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	hook := filepath.Join(repo, ".git", "hooks", "pre-commit")
@@ -666,6 +681,7 @@ func TestApplyHookRejectionRollsBack(t *testing.T) {
 // W07: a hook that stages an unrelated file is detected, the real commit is
 // reported instead of a fake success, and recovery recognizes it.
 func TestApplyHookAddingOutOfPlanFileIsReported(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	hook := filepath.Join(repo, ".git", "hooks", "pre-commit")
@@ -705,6 +721,7 @@ func TestApplyHookAddingOutOfPlanFileIsReported(t *testing.T) {
 // TestApplyReportsBusyWhileLockHeld covers the local lock lifetime: a second
 // writer cannot run while another process holds the repository lock.
 func TestApplyReportsBusyWhileLockHeld(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	gitDir, err := git.GitDir(ctx, repo)
@@ -728,6 +745,7 @@ func TestApplyReportsBusyWhileLockHeld(t *testing.T) {
 // TestApplyRefusesHardLinkedTarget covers the write half of P02: content
 // shared with another directory entry is not modified through memctl.
 func TestApplyRefusesHardLinkedTarget(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("hard links are not portable to this test environment")
 	}
@@ -758,6 +776,7 @@ func TestApplyRefusesHardLinkedTarget(t *testing.T) {
 // the file was removed is reported as planned and restored to its pre-image,
 // even though the entry file is missing while recovery starts.
 func TestRecoverRestoresInterruptedDelete(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	entry, err := service.ReadFile(ctx, "MEMORY.md")
@@ -799,6 +818,7 @@ func TestRecoverRestoresInterruptedDelete(t *testing.T) {
 // TestApplyRejectsStaleBaseRevision covers the optional whole-repository
 // baseline used by multi-file requests.
 func TestApplyRejectsStaleBaseRevision(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 
@@ -833,6 +853,7 @@ func TestApplyRejectsStaleBaseRevision(t *testing.T) {
 // with BUSY; an unfinished transaction still refuses reads with
 // RECOVERY_REQUIRED.
 func TestReadFileRefusesProtectedStates(t *testing.T) {
+	t.Parallel()
 	t.Run("lock busy serves committed snapshot while write stays busy", func(t *testing.T) {
 		service, repo := newTestService(t)
 		ctx := context.Background()
@@ -902,6 +923,7 @@ func TestReadFileRefusesProtectedStates(t *testing.T) {
 // repository with a remote is pending until a push succeeds, and the cached
 // sync summary records it. A local-only repository stays local_only.
 func TestApplyReportsPendingRemoteState(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 
@@ -954,6 +976,7 @@ func TestApplyReportsPendingRemoteState(t *testing.T) {
 // journal back, otherwise every later command complains about an unfinished
 // transaction until the operator runs `memctl recover --rollback`.
 func TestWriteFailureLeavesNoPendingTransaction(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 

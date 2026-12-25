@@ -63,7 +63,7 @@ sort -k2 -gr "$measure_log.times" | awk -v total="$TOTAL" -v manifest="$MANIFEST
   END {
     for (i = 1; i <= total; i++) printf "shard %d: %.1fs\n", i, load[i] > "/dev/stderr"
   }
-' "$measure_log.times"
+'
 
 rm -f "$measure_log.times"
 

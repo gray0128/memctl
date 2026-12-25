@@ -33,6 +33,7 @@ func newLifecycleService(t *testing.T) (*App, context.Context) {
 // the visible fact disappears, the on-disk file and the baseline revision stay
 // untouched, and HiddenExpired reports the count.
 func TestReadFileHidesExpiredEntryCoversReadProjection(t *testing.T) {
+	t.Parallel()
 	service, ctx := newLifecycleService(t)
 	content := "# Memory\n\n" +
 		"## Index\n\n" +
@@ -76,6 +77,7 @@ func TestReadFileHidesExpiredEntryCoversReadProjection(t *testing.T) {
 // drops expired entries from every file's entry list and the flat entry list,
 // and counts them.
 func TestSnapshotHidesExpiredEntries(t *testing.T) {
+	t.Parallel()
 	service, ctx := newLifecycleService(t)
 	writeFile(t, service, ctx, "MEMORY.md", "# Memory\n\n## Index\n\n- [[topic]]\n- top level [until: 2026-10-02]\n")
 	writeFile(t, service, ctx, "topic.md", "# Topic\n\n- kept [until: 2026-11-01]\n- gone [until: 2026-01-01]\n")
@@ -118,6 +120,7 @@ func TestSnapshotHidesExpiredEntries(t *testing.T) {
 // body delivered to the host carries the placeholder instead of the expired
 // fact.
 func TestInjectionHidesExpiredEntries(t *testing.T) {
+	t.Parallel()
 	service, ctx := newLifecycleService(t)
 	writeFile(t, service, ctx, "MEMORY.md", "# Memory\n\n- keep me\n- drop me [until: 2026-10-18]\n")
 
@@ -141,6 +144,7 @@ func TestInjectionHidesExpiredEntries(t *testing.T) {
 // context still inject the last readable MEMORY.md, and that read goes
 // through the same hide projection as the locked path.
 func TestBusyInjectionHidesExpiredEntries(t *testing.T) {
+	t.Parallel()
 	service, ctx := newLifecycleService(t)
 	writeFile(t, service, ctx, "MEMORY.md", "# Memory\n\n- keep me\n- drop me [until: 2026-10-18]\n")
 	gitDir, err := git.GitDir(ctx, service.cfg.RepoPath)
@@ -173,6 +177,7 @@ func TestBusyInjectionHidesExpiredEntries(t *testing.T) {
 // hidden facts stay on disk byte for byte, so hiding never deletes data. Two
 // entries with the same projection are restored in their on-disk order.
 func TestWriteAfterHideKeepsExpiredEntry(t *testing.T) {
+	t.Parallel()
 	service, ctx := newLifecycleService(t)
 	original := "# Memory\n\n" +
 		"- expired [until: 2026-10-01]\n" +
@@ -215,6 +220,7 @@ func TestWriteAfterHideKeepsExpiredEntry(t *testing.T) {
 // fabricated, duplicated or with edited metadata, is refused with
 // INVALID_ARGUMENT and the file stays unchanged.
 func TestWriteRefusesUnmatchedPlaceholder(t *testing.T) {
+	t.Parallel()
 	service, ctx := newLifecycleService(t)
 	original := "# Memory\n\n- expired [until: 2026-10-01]\n"
 	writeFile(t, service, ctx, "MEMORY.md", original)
@@ -250,6 +256,7 @@ func TestWriteRefusesUnmatchedPlaceholder(t *testing.T) {
 // hidden period is refused with DELETION_DEFERRED, and the same write passes
 // once the period is over.
 func TestWholeFileWriteRespectsHiddenPeriod(t *testing.T) {
+	t.Parallel()
 	service, ctx := newLifecycleService(t)
 	writeFile(t, service, ctx, "topic.md", "# Topic\n\n- expired [until: 2026-10-01]\n- plain\n")
 	file, err := service.ReadFile(ctx, "topic.md")
@@ -311,6 +318,7 @@ func writeFile(t *testing.T, service *App, ctx context.Context, path, content st
 // file is untouched; the same entry is deletable once the period ends, and an
 // entry without `until` is always deletable.
 func TestDeleteEntryRespectsHiddenPeriod(t *testing.T) {
+	t.Parallel()
 	service, ctx := newLifecycleService(t)
 	writeFile(t, service, ctx, "MEMORY.md", "# Memory\n\n- expired [until: 2026-10-01; added: 2026-09-01]\n- plain\n")
 
@@ -370,6 +378,7 @@ func TestDeleteEntryRespectsHiddenPeriod(t *testing.T) {
 // no `until` keeps the documented "no expiry" semantics and its delete path is
 // unchanged.
 func TestDeleteEntryWithoutUntilIsAlwaysAllowed(t *testing.T) {
+	t.Parallel()
 	service, ctx := newLifecycleService(t)
 	writeFile(t, service, ctx, "MEMORY.md", "# Memory\n\n- plain [source: agent://dev/claude/s1]\n")
 	page, err := service.ListEntries(ctx, EntryQuery{})

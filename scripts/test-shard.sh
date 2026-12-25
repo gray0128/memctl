@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
 #
-# Runs one shard of the Go test suite. The integration suite dominates CI time
-# and Go 1.27 has no -shard flag, so the workflow splits tests by name instead
-# of by package.
+# Runs one shard of the integration test suite. Go 1.27 has no -shard flag, so
+# CI splits tests/integration by name using scripts/test-shards.txt, which is
+# committed so the split is reviewable and reproducible.
 #
-# Two groups are handled separately:
-#   - unit packages run in full on every shard; they take seconds and splitting
-#     them would cost more in per-shard setup than it saves.
-#   - tests/integration is filtered to the names assigned to this shard by
-#     scripts/test-shards.txt.
+# Unit packages are no longer repeated on every shard: CI runs them once with
+# -race in the verify-unit job, while `make test` remains the full local gate.
+# Before running any shard, this script verifies that scripts/test-shards.txt
+# matches tests/integration exactly so added or removed tests cannot be skipped
+# silently.
 #
-# Usage: scripts/test-shard.sh <shard-index> <shard-count>
+# Usage:
+#   scripts/test-shard.sh --check-manifest
+#   scripts/test-shard.sh <shard-index> <shard-count>
 # See docs/04-ui-and-cli-specification.md section 6.
 
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-SHARD="${1:?usage: test-shard.sh <shard-index> <shard-count>}"
-TOTAL="${2:?usage: test-shard.sh <shard-index> <shard-count>}"
 MANIFEST="scripts/test-shards.txt"
 
 if [ ! -f "$MANIFEST" ]; then
@@ -26,15 +26,50 @@ if [ ! -f "$MANIFEST" ]; then
   exit 1
 fi
 
+check_manifest() {
+  go test ./internal/app -count=1 -run '^TestIntegrationShardManifestMatchesTests$'
+}
+
+if [ "${1:-}" = "--check-manifest" ]; then
+  check_manifest
+  exit 0
+fi
+
+SHARD="${1:?usage: test-shard.sh <shard-index> <shard-count>}"
+TOTAL="${2:?usage: test-shard.sh <shard-index> <shard-count>}"
+
+case "$SHARD" in
+  ''|*[!0-9]*) printf 'error: invalid shard index %q\n' "$SHARD" >&2; exit 1 ;;
+esac
+case "$TOTAL" in
+  ''|*[!0-9]*) printf 'error: invalid shard count %q\n' "$TOTAL" >&2; exit 1 ;;
+esac
+if [ "$TOTAL" -lt 1 ] || [ "$SHARD" -lt 1 ] || [ "$SHARD" -gt "$TOTAL" ]; then
+  printf 'error: shard index %s out of range 1..%s\n' "$SHARD" "$TOTAL" >&2
+  exit 1
+fi
+
+check_manifest
+
 # Shard assignment is 1-based. Every test in the manifest belongs to exactly one
 # shard, so the union of all shards is the full suite.
 pattern="$(awk -v s="$SHARD" -v n="$TOTAL" '
   /^#/ { next }
   NF == 0 { next }
   {
-    # Lines are "<name> <shard>"; a shard number above TOTAL is a stale
-    # manifest, which would silently drop tests, so fail loudly instead.
-    if ($2 > n) { printf "stale manifest: %s is assigned to shard %s but only %s shards exist\n", $1, $2, n > "/dev/stderr"; exit 2 }
+    if (NF != 2 || $2 !~ /^[0-9]+$/) {
+      printf "invalid manifest line %d: %s\n", NR, $0 > "/dev/stderr"
+      exit 2
+    }
+    if ($2 < 1 || $2 > n) {
+      printf "stale manifest: %s is assigned to shard %s outside 1..%s\n", $1, $2, n > "/dev/stderr"
+      exit 2
+    }
+    if ($1 in seen) {
+      printf "duplicate manifest entry: %s\n", $1 > "/dev/stderr"
+      exit 2
+    }
+    seen[$1] = 1
     if ($2 == s) { printf "%s|", $1 }
   }
 ' "$MANIFEST")" || exit 1
@@ -47,5 +82,4 @@ fi
 
 printf 'shard %s/%s: %s integration tests\n' "$SHARD" "$TOTAL" "$(printf '%s' "$pattern" | tr '|' '\n' | wc -l | tr -d ' ')"
 
-go test ./internal/... ./plugins/... -count=1
 go test ./tests/integration -count=1 -run "^(${pattern})$" -v

@@ -16,6 +16,7 @@ import (
 )
 
 func TestW08AppendDetailLinesFactGuardAndConflicts(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	now := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
 	service.SetClock(func() time.Time { return now })
@@ -164,6 +165,7 @@ func TestW08AppendDetailLinesFactGuardAndConflicts(t *testing.T) {
 }
 
 func TestW09ReplaceAndRemoveEntry(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	now := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
 	service.SetClock(func() time.Time { return now })

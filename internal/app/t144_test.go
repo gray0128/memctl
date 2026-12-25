@@ -30,6 +30,7 @@ func t144Service(t *testing.T) (*App, context.Context) {
 }
 
 func TestT144EntriesSearchHitsDetailLines(t *testing.T) {
+	t.Parallel()
 	service, ctx := t144Service(t)
 	page, err := service.ListEntries(ctx, EntryQuery{Q: "pgbouncer"})
 	if err != nil {
@@ -44,6 +45,7 @@ func TestT144EntriesSearchHitsDetailLines(t *testing.T) {
 }
 
 func TestT144DeleteEntryRemovesBlockAndKeepsOtherIDs(t *testing.T) {
+	t.Parallel()
 	service, ctx := t144Service(t)
 	target := entryByFact(t, service, "topic.md", "Fix the pool timeout")
 	other := entryByFact(t, service, "topic.md", "Unrelated fact")
@@ -63,6 +65,7 @@ func TestT144DeleteEntryRemovesBlockAndKeepsOtherIDs(t *testing.T) {
 }
 
 func TestT144PatchKeepsDetailsAndMoveCarriesThem(t *testing.T) {
+	t.Parallel()
 	service, ctx := t144Service(t)
 	target := entryByFact(t, service, "topic.md", "Fix the pool timeout")
 	patched, err := service.PatchEntry(ctx, PatchEntryRequest{ID: target.ID, FilePath: "topic.md", FileRevision: target.FileRevision, FactText: "Fix the pool timeout fast"})
@@ -94,6 +97,7 @@ func TestT144PatchKeepsDetailsAndMoveCarriesThem(t *testing.T) {
 }
 
 func TestT144ExpiredDetailsHiddenAndRestoredOnWrite(t *testing.T) {
+	t.Parallel()
 	service, ctx := newLifecycleService(t)
 	content := "# Memory\n\n## Index\n\n" +
 		"- Old recipe [added: 2026-01-01; until: 2026-10-01]\n" +
@@ -124,6 +128,7 @@ func TestT144ExpiredDetailsHiddenAndRestoredOnWrite(t *testing.T) {
 }
 
 func TestT144EventGuardOnWriteDeleteAndPatch(t *testing.T) {
+	t.Parallel()
 	service, ctx := newLifecycleService(t)
 	event := "- Released v1.0 [added: 2026-10-01; kind: event]"
 	writeFile(t, service, ctx, "MEMORY.md", "# Memory\n\n## Index\n\n- [[topic]]\n- [[archive]]\n")
@@ -184,6 +189,7 @@ func TestT144EventGuardOnWriteDeleteAndPatch(t *testing.T) {
 }
 
 func TestT144AppendEntryKindStatus(t *testing.T) {
+	t.Parallel()
 	service, ctx := t144Service(t)
 	result, err := service.AppendEntry(ctx, AppendEntryRequest{FilePath: "topic.md", FactText: "Maybe the cache is stale", Kind: "state", Status: "hypothesis", Agent: "a", SessionID: "s"})
 	if err != nil {
@@ -203,6 +209,7 @@ func TestT144AppendEntryKindStatus(t *testing.T) {
 // protects proposals built by the remote worker, which never pass through
 // ProposeLocal.
 func TestT144DreamApplyRefusesEventRemoval(t *testing.T) {
+	t.Parallel()
 	service, ctx := newLifecycleService(t)
 	event := "- Released v1.0 [added: 2026-10-01; kind: event]\n"
 	writeFile(t, service, ctx, "topic.md", "# Topic\n"+event)

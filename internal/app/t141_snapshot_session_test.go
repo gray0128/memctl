@@ -16,6 +16,7 @@ import (
 )
 
 func TestT141MidRebaseDetachedHeadSnapshotReadAndExpiry(t *testing.T) {
+	t.Parallel()
 	service, ctx := newLifecycleService(t)
 	repo := service.RepoPath()
 
@@ -194,6 +195,7 @@ func TestT141MidRebaseDetachedHeadSnapshotReadAndExpiry(t *testing.T) {
 }
 
 func TestT141MemoryTruncationPrioritizesWorkingPreferencesAndProjectIndex(t *testing.T) {
+	t.Parallel()
 	service, ctx := newLifecycleService(t)
 
 	var lines []string
@@ -242,6 +244,7 @@ func TestT141MemoryTruncationPrioritizesWorkingPreferencesAndProjectIndex(t *tes
 }
 
 func TestT141ProjectDashboardPreloadAndUnrelatedIndexFolding(t *testing.T) {
+	t.Parallel()
 	service, ctx := newLifecycleService(t)
 	repo := service.RepoPath()
 
@@ -369,6 +372,7 @@ func TestT141ProjectDashboardPreloadAndUnrelatedIndexFolding(t *testing.T) {
 }
 
 func TestT141EmbeddedInstructionsBudget(t *testing.T) {
+	t.Parallel()
 	lines := strings.Count(strings.TrimRight(assets.Instructions, "\n"), "\n") + 1
 	if lines > 30 {
 		t.Fatalf("assets.Instructions has %d lines, want <= 30", lines)

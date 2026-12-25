@@ -65,6 +65,7 @@ func setupTwoSyncedClones(t *testing.T) (ctx context.Context, bare string, appA 
 }
 
 func TestSyncAutoMergesConcurrentAppendEntry(t *testing.T) {
+	t.Parallel()
 	ctx, _, appA, _, appB, repoB := setupTwoSyncedClones(t)
 
 	// Clone A appends and pushes.
@@ -115,6 +116,7 @@ func TestSyncAutoMergesConcurrentAppendEntry(t *testing.T) {
 }
 
 func TestSyncAutoMergesConcurrentMemoryIndexUpdates(t *testing.T) {
+	t.Parallel()
 	ctx, _, appA, repoA, appB, repoB := setupTwoSyncedClones(t)
 
 	// Ensure notes dir exists on both (already has notes/agent-hub.md).
@@ -165,6 +167,7 @@ func TestSyncAutoMergesConcurrentMemoryIndexUpdates(t *testing.T) {
 }
 
 func TestSyncSkipsDuplicateAppendCommit(t *testing.T) {
+	t.Parallel()
 	ctx, _, appA, _, appB, repoB := setupTwoSyncedClones(t)
 
 	req := AppendEntryRequest{
@@ -196,6 +199,7 @@ func TestSyncSkipsDuplicateAppendCommit(t *testing.T) {
 }
 
 func TestSyncMixedStackFallsBackCleanlyWithoutStaleConflict(t *testing.T) {
+	t.Parallel()
 	ctx, _, appA, _, appB, _ := setupTwoSyncedClones(t)
 
 	// Clone A appends to notes/agent-hub.md and pushes.

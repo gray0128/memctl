@@ -30,18 +30,20 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version: stable
-          cache: false
+          go-version-file: site/go.mod
+          cache: true
+          cache-dependency-path: site/go.sum
 
       - name: Set up Hugo
         uses: peaceiris/actions-hugo@v3
         with:
-          hugo-version: latest
+          # Pinned to the last green Pages build; bump deliberately after testing.
+          hugo-version: "0.172.3"
           extended: true
 
       - name: Configure Pages
         id: pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
 
       - name: Build site
         run: |
@@ -52,7 +54,7 @@ jobs:
             --baseURL "${BASE_URL}"
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: site/public
 
@@ -66,4 +68,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

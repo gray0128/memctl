@@ -11,13 +11,15 @@ import (
 )
 
 // TestGoSourcesAreGofmtFormatted is the repository gofmt gate: every Go file
-// under cmd/ and internal/ must equal its gofmt output, so an unformatted file
-// fails `go test ./...` instead of slipping through review. It uses go/format,
-// the library gofmt is built on, so the check needs no external binary.
+// under cmd/, internal/, and tests/ must equal its gofmt output, so an
+// unformatted file fails `go test ./...` instead of slipping through review.
+// It uses go/format, the library gofmt is built on, so the check needs no
+// external binary.
 func TestGoSourcesAreGofmtFormatted(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	var unformatted []string
-	for _, dir := range []string{"cmd", "internal"} {
+	for _, dir := range []string{"cmd", "internal", "tests"} {
 		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, entry fs.DirEntry, err error) error {
 			if err != nil {
 				return err

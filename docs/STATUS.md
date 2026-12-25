@@ -39,19 +39,21 @@
 | T148（`v0.19.1`） | 已完成 | 优化内嵌 `INSTRUCTIONS.md`（`25` 行 / `1,459 B`）补齐受管禁改红线、收尾写入正负向边界与相对时间词提示，修正 MCP `memory_read` 基线描述并发布 `v0.19.1`；[归档](./validation/stage-i.md#t148内嵌指引优化与-v0191-发布) |
 | T149（`v0.20.0`） | 已完成 | Antigravity 运行治理 Wave 1–3 与审查加固并发布 `v0.20.0`；[归档](./validation/stage-i.md#t149antigravity-运行治理-wave-13审查修复与-v0200-发布) |
 | T150（`v0.21.0`） | 已完成 | 落地 [21. 条目级写原语、一等冷归档与检索分层演进方案](./21-curation-primitives-and-archive-tier-plan.md) Wave 1a–3 全部代码、契约同步与 Layer A/B 验收（`docs/01`–`05`/`09`/`10`/`12`、双 Skill、`research/` 归档与 `README.md`），并发布 `v0.21.0`；[归档](./validation/stage-i.md#t150plan-21-wave-1a3-实现验收与-v0210-发布) |
-| T151（`v0.21.1`） | 已完成 | 修复 `doctor` 冷归档 `ENTRY_LINE_BLOAT` 误报与 `CONTRADICTION_CANDIDATE` 专有名词/跨子句/泛化词假阳性，同步契约文档与中英帮助并发布 `v0.21.1`；[本轮记录](#最近一轮完成记录t151-doctor-冷归档-entry_line_bloat-豁免与-contradiction_candidate-降噪) |
+| T151（`v0.21.1`） | 已完成 | 修复 `doctor` 冷归档 `ENTRY_LINE_BLOAT` 误报与 `CONTRADICTION_CANDIDATE` 专有名词/跨子句/泛化词假阳性，同步契约文档与中英帮助并发布 `v0.21.1`；[归档](./validation/stage-i.md#t151doctor-冷归档-entry_line_bloat-豁免contradiction_candidate-降噪与-v0211-发布) |
+| T152 | 待验收 | GitHub Actions 运行与质量专项优化（`preflight` 路径分流、单 `macos-latest` Runner、去重前端/单元、`go vet` + `-race`、分片清单门禁、`internal/app` 并行化、幂等发布与 `pages.yml` 升级）；待提交推送后线上复验；[本轮记录](#最近一轮完成记录t152-github-actions-运行与质量专项优化) |
 
-## 最近一轮完成记录（T151 `doctor` 冷归档 `ENTRY_LINE_BLOAT` 豁免与 `CONTRADICTION_CANDIDATE` 降噪）
+## 最近一轮完成记录（T152 GitHub Actions 运行与质量专项优化）
 
-- 状态：已完成（全量 `make test`、`make build`、`go vet`、`gofmt` 与真实 `~/memory` 只读差分验证通过，准备提交推送并发布 `v0.21.1`）。
-- 目标与范围：在 `internal/doctor/antirot.go` 让 `EntryLineBloats` 排除 `vault.IsArchiveNotePath` 冷归档层；为 `ContradictionCandidates` 补齐纯技术标识符提取（`lowerCamelCase` 与反引号 `PascalCase`，移除裸 `:port` 并排除高频泛化词）、语料级 IDF 文件频次门控（`MaxContradictionIdentifierFiles = 4`）、子句级局部绑定、章节号/UUID/SHA 剥离与最低词集重叠门控（`MinValueContradictionJaccard = 0.10`、`MinPolarityContradictionJaccard = 0.18`）；同步 `docs/01`/`02`/`04`/`05`/`10`、`README.md`、`skills/memctl-curation/SKILL.md` 与 `internal/cli/help_data.go`。
-- 对应契约：[01](./01-architecture-and-modules.md)、[02](./02-domain-models-and-contracts.md)、[04](./04-ui-and-cli-specification.md)、[05](./05-validation-and-delivery.md)、[10](./10-memory-lifecycle.md)。
-- 验证日期与环境：2026-12-25，`darwin/arm64`，Node `v26.15.1`，`./bin/memctl`（`v0.21.0-1-g72629f3-dirty`）。
-- 已通过的验收项：`make test && make build`（`web` `18` 文件 / `105` 用例、`plugins/dsh` `18/18`、`plugins/pi` `22/22`、`go test ./...` 全量通过，含 `internal/doctor` 新增 `TestContradictionCandidatesFiltersProperNounsClauseNoiseAndUbiquitousTerms` 与 `TestWave3R07DoctorAntirotAndConditionAnchors` 冷归档超长行断言、`internal/dream` `14.716s`、`internal/app` `69.128s`、`internal/cli` `3.369s`、`tests/integration` `123.942s`）、`go vet ./...`、`gofmt -l cmd internal tests`（空）与 `git diff --check`；只读实测真实 `~/memory`（`revision: sha256:c66beb7c264af84fabd26b5e1b8546155bc1d2c74498fd5db84f461897b9e6f1` 前后 `HEAD` 与工作树不变）：`error: 0`、`warning` 由 `218` 降至 **`1`**（`ENTRY_LINE_BLOAT: 167 -> 0`，`CONTRADICTION_CANDIDATE: 51 -> 1`，仅余 `notes/cnb-cli-command-contracts.md:23↔24` `--title` 不同命令 errcode 相似对）。
-- 未通过与未验证项：无失败测试；未执行 `git commit`/`push`、`make install` 或 MBP 二进制升级，待用户确认后推进发布与双机原子更新；`docs/19-reference-collection-feasibility.md` 保持未追踪状态。
+- 状态：本地验证通过、待提交推送线上复验（未执行 `git commit`/`push` 或 `gh run rerun`）。
+- 目标与范围：针对 2026-12-18 起 `macos-arm64` 容量受限致 `build` 首跑成功率从 `25/27` 跌至 `0/11`、单元包在 4 分片重复跑耗时 155–205 秒、`internal/app` 串行热点（69s）、分片清单缺少 1:1 硬门禁、纯文档/Skill 触发浪费（15/38）与 `pages.yml` Node 20 告警进行根因治理。修改 `.github/workflows/{build,pages}.yml`、`scripts/{test-shard,balance-test-shards,release}.sh`、`Makefile`、`internal/app/{gofmt_test,mutation_test}.go` 及并行化安全测试文件，新增 `internal/app/{main_test,test_shards_test}.go`，并同步 `docs/04`、`docs/05`、`docs/validation/stage-i.md` 与本台账。顺带修复两处既有脚本缺陷：`scripts/balance-test-shards.sh` 中 `awk` 误传文件参数导致 `sort` `SIGPIPE`（退出码 `141`）且未按耗时降序分配，以及 `scripts/release.sh` 在绝对路径 `DIST` 下 `npm pack` 错拼 `$ROOT/$DIST`。
+- 对应契约：[04 §6–6.1](./04-ui-and-cli-specification.md#6-单文件打包)、[05 §4](./05-validation-and-delivery.md#4-发布前检查)。
+- 验证日期与环境：2026-12-25，`darwin/arm64`，Go `1.27.5`，Node `v22.22.3`（`PATH` 下另含 `v26.15.1`）。
+- 已通过的验收项：YAML 语法、`bash -n`、`ast.parse`（无 `__pycache__`）、`go vet ./...`；`go test -race -count=2 ./internal/app`（`55.013s`）及单次非 `-race`（`25.120s`，原 `69.128s`）；全部单元包 `go test -race -count=1 ./cmd/... ./internal/... ./plugins/...`；`scripts/balance-test-shards.sh 4` 退出码 `0`（四分片均为 `28.2s`，`161` 测试）；`scripts/test-shard.sh --check-manifest`（`0.378s`）与 `scripts/test-shard.sh 1 4`（`29.809s`）；隔离临时目录 `DIST` 下 `VERIFIED_TARGETS="darwin/arm64 linux/amd64" scripts/release.sh` 6 项 `SHA256SUMS` 全部 `OK` 且 `RELEASE-INFO.txt` 正确区分验证状态；`PATH="/opt/homebrew/bin:$PATH" make test` 全量通过（Node `v26.15.1`，`web` `18` 文件 / `105` 用例、`plugins/dsh` `18/18`、`plugins/pi` `22/22`、`go test ./...` 含 `internal/app` `27.155s`、`internal/dream` `14.074s`、`tests/integration` `121.738s` 与 `TestStatusMarkdownCharBudget`、`TestGoSourcesAreGofmtFormatted`、`TestIntegrationShardManifestMatchesTests`）。
+- 未通过与未验证项：新 `.github/workflows/{build,pages}.yml` 尚未推送至 GitHub Actions 线上实跑验证；`docs/19-reference-collection-feasibility.md` 保持未追踪状态。
 
 ## 近期待办与下一步
 
+- **T152 线上复验与 `v0.21.1` 跟进**：确认提交推送后观察新 `build.yml` 在纯文档/代码/标签路径的调度与耗时，并确认 `pages.yml` 消除 Node 20 告警。
 - **Wave 1–4 真实宿主复验**：在真实宿主会话复验 `PreCompact` 钩子、发布二进制重打包产物冒烟，以及 `scripts/dream-headless.sh` 定时调度。
-- **npm OIDC 配置**（[04 §6.1](./04-ui-and-cli-specification.md#61-发布入口)）：在 npmjs.com 为 `memctl-pi` 与 `memctl-dsh` 配置 Trusted Publisher（`gray0128/memctl`、`build.yml`），下次插件升版推送 `v*` 标签时验证 OIDC 自动发布与 provenance。
-- **宿主交互式与 MCP 审批补验及测试并行化**（[16](./16-mcp-tool-annotations.md)、[17](./17-omp-integration.md)）：推进 [当前事实](#当前事实) 未验证项（OMP 交互式、ThinkRail 与多宿主 `readOnlyHint` 审批、Delta 多类线程采集、CodeBuddy/WorkBuddy 交互式退出与 GUI、DSH `0.5.3` 桌面复验）；消除 `a4_credentials_test.go` 等测试的进程级环境变量依赖以启用 `t.Parallel()`。
+- **npm OIDC 复验**（[04 §6.1](./04-ui-and-cli-specification.md#61-发布入口)）：`memctl-pi` 已在 `v0.19.0` 验通 OIDC 自动发布与 provenance；待 `memctl-dsh` 下次升版推送 `v*` 标签时复验其 Trusted Publisher 配置。
+- **宿主交互式与 MCP 审批补验及集成测试并行化**（[16](./16-mcp-tool-annotations.md)、[17](./17-omp-integration.md)）：推进 [当前事实](#当前事实) 未验证项（OMP 交互式、ThinkRail 与多宿主 `readOnlyHint` 审批、Delta 多类线程采集、CodeBuddy/WorkBuddy 交互式退出与 GUI、DSH `0.5.3` 桌面复验）；`internal/app` 已完成并行化，`tests/integration` 并行化待后续解耦 `a4_credentials_test.go` 等进程级环境变量依赖。

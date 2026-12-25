@@ -24,6 +24,7 @@ func resolveConflict() state.Conflict {
 // every static error is refused by the pure planner, so a rejected request can
 // never restart the rebase, and the file mode of the replayed side survives.
 func TestPlanResolvedValidatesBeforeTouchingTheRepository(t *testing.T) {
+	t.Parallel()
 	put := func(path, content string) ResolvedFile {
 		return ResolvedFile{Path: path, Action: ActionPut, RawContent: content}
 	}

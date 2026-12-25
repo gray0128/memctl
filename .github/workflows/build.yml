@@ -1,14 +1,25 @@
 # Builds the cross-platform release candidates and publishes a GitHub release
 # for version tags. Every job calls the same entry points as a local release run
-# (make test and scripts/release.sh, which `make release` combines), so the CI
-# artifacts and the local candidates come from one code path.
+# (make ui, make test's shard form, scripts/release.sh, scripts/publish-npm.sh),
+# so CI artifacts and local candidates come from one code path.
 #
-# The test suite is the long pole: it is split into shards that run as parallel
-# jobs, and the packaging job runs alongside them instead of after them. The
-# release and npm jobs both need verify and build, so a failing test produces
-# neither artifact. npm publishing uses OIDC trusted publishing, so the
-# repository stores no npm token; a version already on npm is skipped to keep a
-# rerun idempotent. See docs/04-ui-and-cli-specification.md section 6 and
+# Runner layout balances speed and GitHub-hosted macOS arm64 capacity:
+#   - preflight classifies changed paths and runs fast repo gates on Ubuntu.
+#     Docs/skills/research/site-only pushes skip the full matrix and use zero
+#     macOS runners. Tag pushes and workflow_dispatch always run in full.
+#   - web builds web/dist once and runs frontend + plugin Node tests.
+#   - verify-unit runs `go vet` and `go test -race` once on Ubuntu instead of
+#     repeating unit packages across every integration shard.
+#   - verify-integration splits tests/integration into 4 parallel Ubuntu shards
+#     with scripts/test-shard.sh (which enforces manifest parity first).
+#   - verify-macos runs the full Go suite on a single macOS runner, avoiding the
+#     5x/10x macOS runner contention that caused 901s queue cancellations.
+#   - build cross-compiles all four targets on Ubuntu and uploads memctl-dist
+#     only for tags and manual dispatches.
+#   - publish and npm-publish wait for all verification jobs and build. npm
+#     publishing uses OIDC trusted publishing with no stored token; do not add
+#     environment, registry-url, or NODE_AUTH_TOKEN to npm-publish.
+# See docs/04-ui-and-cli-specification.md section 6 and
 # docs/05-validation-and-delivery.md section 4.
 
 name: build
@@ -21,7 +32,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 # A newer push on main cancels a queued older run; a tag run is never
 # cancelled, because a half-finished release is worse than a slow one.
@@ -30,25 +41,99 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
-  # Unit packages plus one quarter of the integration suite. scripts/test-shard.sh
-  # reads the assignment from scripts/test-shards.txt, which is committed so the
-  # split is reviewable and does not depend on measuring inside CI.
-  verify:
-    runs-on: macos-latest
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      run_full: ${{ steps.changes.outputs.run_full }}
     steps:
       - name: Check out
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed paths
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          BEFORE_SHA: ${{ github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          # Releases and manual runs must always execute the full pipeline.
+          if [ "$REF_TYPE" = "tag" ] || [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "run_full=true" >> "$GITHUB_OUTPUT"
+            echo "classification: run_full=true (event=$EVENT_NAME ref_type=$REF_TYPE)"
+            exit 0
+          fi
+
+          diff_files=""
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_SHA" ]; then
+            if ! diff_files="$(git -c core.quotepath=false diff --name-only "${BASE_SHA}...${HEAD_SHA}")"; then
+              echo "run_full=true" >> "$GITHUB_OUTPUT"
+              echo "classification: run_full=true (PR diff failed)"
+              exit 0
+            fi
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE_SHA" ] && ! printf '%s' "$BEFORE_SHA" | grep -Eq '^0+$'; then
+            if ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              echo "run_full=true" >> "$GITHUB_OUTPUT"
+              echo "classification: run_full=true (before SHA unreachable: $BEFORE_SHA)"
+              exit 0
+            fi
+            if ! diff_files="$(git -c core.quotepath=false diff --name-only "$BEFORE_SHA" "$HEAD_SHA")"; then
+              echo "run_full=true" >> "$GITHUB_OUTPUT"
+              echo "classification: run_full=true (push diff failed)"
+              exit 0
+            fi
+          else
+            echo "run_full=true" >> "$GITHUB_OUTPUT"
+            echo "classification: run_full=true (no valid diff base)"
+            exit 0
+          fi
+
+          if [ -z "$diff_files" ]; then
+            echo "run_full=true" >> "$GITHUB_OUTPUT"
+            echo "classification: run_full=true (empty diff)"
+            exit 0
+          fi
+
+          non_code_re='^(docs/|research/|reviews/|skills/|site/|脚本化实现参考/|README\.md$|TODO\.md$|AGENTS\.md$|LICENSE$|\.gitignore$|\.github/workflows/pages\.yml$)'
+          code_files="$(printf '%s\n' "$diff_files" | grep -Ev "$non_code_re" || true)"
+
+          echo "changed files:"
+          printf '%s\n' "$diff_files" | head -n 50
+
+          if [ -n "$code_files" ]; then
+            echo "run_full=true" >> "$GITHUB_OUTPUT"
+            echo "classification: run_full=true (code-impacting paths present)"
+            printf '%s\n' "$code_files" | head -n 20
+          else
+            echo "run_full=false" >> "$GITHUB_OUTPUT"
+            echo "classification: run_full=false (docs/skills/site-only change)"
+          fi
 
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
+
+      - name: Run lightweight repo gates
+        run: |
+          go test ./internal/app -count=1 -run '^Test(GoSourcesAreGofmtFormatted|StatusMarkdownCharBudget|CheckStatusCharBudgetBoundary|NextRoundScriptEnforcesStatusBudget|IntegrationShardManifestMatchesTests)$'
+          python3 -c 'import ast, sys; [ast.parse(open(p, "rb").read(), filename=p) for p in sys.argv[1:]]' skills/memctl-curation/scripts/*.py
+
+  web:
+    needs: [preflight]
+    if: needs.preflight.outputs.run_full == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -60,24 +145,108 @@ jobs:
       - name: Build the frontend
         run: make ui
 
-      # The frontend and plugin suites take seconds, so they run once on the
-      # first shard instead of four times.
       - name: Run frontend and plugin tests
-        if: matrix.shard == 1
         run: |
           cd web && npm test
           cd ..
           node --test plugins/dsh/test/*.test.js
           node --test plugins/pi/test/*.test.js
 
-      - name: Run tests
+      - name: Upload built frontend
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-dist
+          path: web/dist
+          retention-days: 1
+          if-no-files-found: error
+
+  verify-unit:
+    needs: [preflight, web]
+    if: needs.preflight.outputs.run_full == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Download built frontend
+        uses: actions/download-artifact@v7
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run unit tests with race detector
+        run: go test -race ./cmd/... ./internal/... ./plugins/... -count=1
+
+  verify-integration:
+    needs: [preflight, web]
+    if: needs.preflight.outputs.run_full == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Download built frontend
+        uses: actions/download-artifact@v7
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run integration shard
         run: scripts/test-shard.sh ${{ matrix.shard }} 4
 
-  # Packaging does not need the test results, so it runs in parallel with the
-  # shards. The publish job gates the release on both.
-  build:
+  verify-macos:
+    needs: [preflight, web]
+    if: needs.preflight.outputs.run_full == 'true'
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Download built frontend
+        uses: actions/download-artifact@v7
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run unit tests
+        run: go test ./cmd/... ./internal/... ./plugins/... -count=1
+
+      - name: Run integration tests
+        run: go test ./tests/integration -count=1
+
+  build:
+    needs: [preflight]
+    if: needs.preflight.outputs.run_full == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Check out
         uses: actions/checkout@v7
@@ -98,24 +267,34 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      # The test suite runs in the verify shards; this step only builds and packs.
+      # The test suites run in verify-*; this step builds, packs, and checks
+      # checksums plus a quick Linux binary smoke test.
       - name: Build release candidates
+        env:
+          VERIFIED_TARGETS: "darwin/arm64 linux/amd64"
         run: make release-dist
 
+      - name: Verify checksums and smoke test linux binary
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS)
+          ./dist/memctl-linux-amd64 version
+
       - name: Upload release candidates
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7
         with:
           name: memctl-dist
           path: dist/
+          retention-days: 14
           if-no-files-found: error
 
-  # Publishing waits for every shard and for the artifacts. On a branch or pull
-  # request this job only confirms the gate passed; it never publishes.
   publish:
-    needs: [verify, build]
+    needs: [web, verify-unit, verify-integration, verify-macos, build]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
       # --generate-notes compares against the previous tag, so the job needs the
       # repository history even though it only uploads artifacts.
@@ -134,9 +313,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --title "memctl $GITHUB_REF_NAME" \
-            --generate-notes
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* \
+              --title "memctl $GITHUB_REF_NAME" \
+              --generate-notes
+          fi
 
   # Publishes memctl-pi and memctl-dsh when their package.json versions are not
   # on npm. Trusted publishing exchanges the job's OIDC token for a short-lived
@@ -145,7 +328,7 @@ jobs:
   # memctl, workflow build.yml. Do not add registry-url or NODE_AUTH_TOKEN here:
   # setup-node would write an empty token line and disable the OIDC exchange.
   npm-publish:
-    needs: [verify, build]
+    needs: [web, verify-unit, verify-integration, verify-macos, build]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -9,6 +9,7 @@ import (
 )
 
 func TestTelemetrySummaryHotResidency(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	if err := os.MkdirAll(filepath.Join(repo, "notes"), 0o700); err != nil {

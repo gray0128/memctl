@@ -17,6 +17,7 @@ import (
 )
 
 func TestWave2SessionStartHotPanelPurification(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	t0 := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
@@ -131,6 +132,7 @@ func TestWave2SessionStartHotPanelPurification(t *testing.T) {
 }
 
 func TestWave2MergeAppendedMemoryIndexUnit(t *testing.T) {
+	t.Parallel()
 	base := "# Memory\n\n## Working preferences\n- rule one\n\n## Index\n- [[notes/a]] — A\n"
 	current := "# Memory\n\n## Working preferences\n- rule one\n\n## Index\n- [[notes/a]] — A\n- [[notes/b]] — B [project: b]\n* [[notes/c]] — C\n"
 	proposed := "# Memory\n\n## Working preferences\n- rule one updated\n\n## Index\n- [[notes/a]] — A\n- [[notes/b]] — B\n- [[notes/new]] — New\n"

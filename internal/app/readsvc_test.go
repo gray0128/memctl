@@ -17,6 +17,7 @@ import (
 // once a complete snapshot exists, a protected state returns it with
 // stale: true instead of BUSY.
 func TestSnapshotServesStaleInProtectedState(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 
@@ -53,6 +54,7 @@ func TestSnapshotServesStaleInProtectedState(t *testing.T) {
 // TestConflictStateDoesNotWaitForLock verifies that the read-only conflict view
 // takes the lock without waiting, unlike the blocking resolve write path.
 func TestConflictStateDoesNotWaitForLock(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 
@@ -126,6 +128,7 @@ func TestAuditResolvesRootAndWorkflowSource(t *testing.T) {
 }
 
 func TestListEntriesSortAddedDesc(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 

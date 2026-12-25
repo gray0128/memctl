@@ -377,8 +377,8 @@ release: test
 release-dist: ui
 	VERSION="$(VERSION)" scripts/release.sh
 
-# Runs every unit package plus one quarter of the integration suite. CI only;
-# `make test` stays the full local gate that covers the same tests in one run.
+# Runs one shard of tests/integration after checking scripts/test-shards.txt.
+# Unit packages run in verify-unit in CI; `make test` stays the full local gate.
 SHARD ?= 1
 test-shard: ui
 	scripts/test-shard.sh $(SHARD) 4
@@ -400,24 +400,30 @@ clean:
 
 发布轮次的操作顺序：更新版本与台账 → 推送 `main` → 创建并推送 `v*` 标签 → 等待流水线的 `publish` 作业创建 Release、`npm-publish` 作业发布尚未上架的插件版本 → 把附件下载到独立目录（不与本地 `dist/` 混用）并按 `SHA256SUMS` 校验 → 用 `npm view <pkg> version dist-tags` 核对 npm → 升级本机二进制。本地构建产物不参与其中的校验步骤。
 
-GitHub Actions 的 `build` 工作流（[.github/workflows/build.yml](../.github/workflows/build.yml)）分四个作业：
+GitHub Actions 的 `build` 工作流（[.github/workflows/build.yml](../.github/workflows/build.yml)）顶层权限收紧为 `contents: read`，分为 8 个作业：
 
-- `verify`：矩阵作业，四个分片并行。每个分片运行全部单元包与该分片分到的集成测试；前端与两个插件的 Node 测试只在分片 1 运行一次。
-- `build`：与 `verify` 并行，不等待测试，运行 `make release-dist` 构建四个候选二进制与两个插件包并上传 `dist/`。
-- `publish`：`needs: [verify, build]`，只在推送 `v*` 标签时运行，检出仓库历史、下载构建产物后创建 GitHub Release。检出是必需的：`--generate-notes` 要与上一个标签比较生成变更说明，缺少 `.git` 会以 `fatal: not a git repository` 失败。测试失败时该作业不会运行，因此不产出 Release。
-- `npm-publish`：`needs: [verify, build]`，只在推送 `v*` 标签时运行，执行 `scripts/publish-npm.sh`。脚本逐个读取 `plugins/pi` 与 `plugins/dsh` 的 `package.json`，`npm view <name>@<version>` 已存在就跳过，否则用 npm trusted publishing（OIDC，`id-token: write`）执行 `npm publish --access public`；仓库不保存 `NPM_TOKEN`，重跑已失败的发布不会重复上传。每个包需在 npmjs.com 一次性配置 Trusted Publisher：GitHub 用户 `gray0128`、仓库 `memctl`、workflow 文件名 `build.yml`、环境留空。该作业与 `publish` 并行，npm 失败不撤销已创建的 Release，测试或构建失败时两者都不运行。
+- `preflight`（`ubuntu-latest`）：对 `push` 与 `pull_request` 做路径分类并运行轻量仓内门禁（`TestGoSourcesAreGofmtFormatted`、`TestStatusMarkdownCharBudget`、`TestCheckStatusCharBudgetBoundary`、`TestNextRoundScriptEnforcesStatusBudget`、`TestIntegrationShardManifestMatchesTests` 及 `skills/memctl-curation/scripts/*.py` 的 `ast.parse` 语法校验）。仅修改文档、研究、Skill、站点或参考材料时跳过后续全量矩阵，不占用 macOS Runner；推送 `v*` 标签或手动触发 `workflow_dispatch` 时始终全量执行。
+- `web`（`ubuntu-latest`）：执行一次 `make ui`，运行前端 Vitest 与两个插件的 Node 单元测试，并将 `web/dist` 上传为短期产物 `web-dist`（`retention-days: 1`），供后续 Go 作业直接复用，避免重复执行 `npm ci`。
+- `verify-unit`（`ubuntu-latest`）：下载 `web-dist`，集中执行一次 `go vet ./...` 与 `go test -race ./cmd/... ./internal/... ./plugins/... -count=1`。
+- `verify-integration`（`ubuntu-latest`）：矩阵作业，4 个分片并行，下载 `web-dist` 后调用 `scripts/test-shard.sh <分片> 4` 校验分片清单并仅运行所分配的集成测试分片，不再重复运行单元包。
+- `verify-macos`（`macos-latest`）：合并到单个 macOS Runner 运行全量单元包与集成测试（`go test ./tests/integration -count=1`），避免多 Runner 并发申请撞上 GitHub macOS arm64 容量排队限制，并在单进程内复用共享二进制。
+- `build`（`ubuntu-latest`）：与验证作业并行，传入 `VERIFIED_TARGETS="darwin/arm64 linux/amd64"` 执行 `make release-dist` 构建四个候选二进制与两个插件包，校验 `SHA256SUMS` 并执行 `memctl-linux-amd64 version` 冒烟；仅在 `v*` 标签或 `workflow_dispatch` 时上传 `memctl-dist`（`retention-days: 14`），避免常规 `main` 或 PR 提交堆积产物。
+- `publish`（`ubuntu-latest`，`permissions: contents: write`）：`needs: [web, verify-unit, verify-integration, verify-macos, build]`，仅在推送 `v*` 标签时运行，检出完整历史并下载 `memctl-dist`。发布步骤具备幂等性：目标 Release 已存在时执行 `gh release upload --clobber`，否则执行 `gh release create --generate-notes`。任一前置验证或构建失败时该作业不会运行。
+- `npm-publish`（`ubuntu-latest`，`permissions: contents: read, id-token: write`）：`needs: [web, verify-unit, verify-integration, verify-macos, build]`，仅在推送 `v*` 标签时运行，执行 `scripts/publish-npm.sh`。脚本逐个读取 `plugins/pi` 与 `plugins/dsh` 的 `package.json`，`npm view <name>@<version>` 已存在就跳过，否则用 npm trusted publishing（OIDC）执行 `npm publish --access public`；仓库不保存 `NPM_TOKEN`，重跑已失败的发布不会重复上传。每个包需在 npmjs.com 一次性配置 Trusted Publisher：GitHub 用户 `gray0128`、仓库 `memctl`、workflow 文件名 `build.yml`、环境留空。该作业与 `publish` 并行，npm 失败不撤销已创建的 Release，前置检查或构建失败时两者都不运行。
 
-`make release` 等于 `make test` 加 `scripts/release.sh`，用于本地验证构建链路；发布入口见 6.1。`make test` 保持全量语义：它一次跑完所有单元包与全部集成测试。分片只是 CI 的调度手段，两者覆盖同一批测试，靠 `scripts/test-shards.txt` 保证。
+`scripts/release.sh` 支持可选环境变量 `VERIFIED_TARGETS`（空格分隔的 `os/arch` 列表）。在 CI 中由 `build` 作业显式传入已通过运行时验证的目标（当前为 `darwin/arm64 linux/amd64`），`RELEASE-INFO.txt` 据此逐平台标注 `runtime-verified in CI` 或 `cross-compiled only, not runtime-verified`；本地未设置 `VERIFIED_TARGETS` 时保持原行为，仅将构建宿主本身标为 `runtime-verified on this build host`。
 
-集成测试分片由两个脚本承担：
+`make release` 等于 `make test` 加 `scripts/release.sh`，用于本地验证构建链路；发布入口见 6.1。`make test` 保持全量语义：一次跑完所有单元包与全部集成测试。分片只是 CI 的调度手段，两者覆盖同一批测试，由 `scripts/test-shards.txt` 与 `TestIntegrationShardManifestMatchesTests` 保证。
+
+集成测试分片由以下脚本与测试共同保障：
 
 - `scripts/test-shards.txt` 记录「测试名 → 分片号」，随代码提交，便于评审与复现。测试名有增减时必须重新生成。
 - `scripts/balance-test-shards.sh [N]` 实测各测试耗时后按最长优先贪心分配到 N 个分片，重写清单。
-- `scripts/test-shard.sh <分片> <总数>` 按清单过滤执行。清单缺项、分片号超出总数或某分片为空时以非零退出，避免静默漏测。
+- `scripts/test-shard.sh [--check-manifest | <分片> <总数>]` 在运行分片前先执行 `TestIntegrationShardManifestMatchesTests` 校验 `tests/integration` 与清单是否 1:1 匹配，并在缺项、残留、重复、分片号越界或分片为空时以非零退出，避免静默漏测。
 
-分片按**测试名**而不是按包切分，因为 Go 1.27 没有 `-shard` 标志，且集成测试集中在单个包。分片在独立进程中运行，因此 `t.Setenv` 等进程级状态不会跨分片互相污染。
+分片按**测试名**而不是按包切分，因为 Go 1.27 没有 `-shard` 标志，且集成测试集中在单个包。分片在独立进程中运行，因此 `t.Setenv` 等进程级状态不会跨分片互相污染。`internal/app` 已通过 `TestMain` 统一隔离 Git 配置，并将不修改进程级环境变量的测试并行化（含 `t.Setenv` 的测试保留串行执行）。
 
-2026-10-18 实测（[运行 39101067492](https://github.com/gray0128/memctl/actions/runs/39101067492)）：工作流总时长 2:28，基线为 4:49；四个分片作业 1:27–2:18，打包作业 0:49 并行完成。四个作业各自支付约 30 秒环境准备，因此分片数不宜继续增加，收益主要取决于最长分片。
+2026-10-18 基线实测（[运行 39101067492](https://github.com/gray0128/memctl/actions/runs/39101067492)）曾为 4 个 macOS 分片加 1 个 macOS 打包作业（总时长 2:28）；但 2026-12-18 起 GitHub `macos-arm64` 容量受限，5 并发申请导致首跑成功率跌至 `0/11` 且单元包在 4 个分片中重复耗时 155–205 秒。新拓扑将 macOS 并发降为 1 个并消除单元与前端重复执行，线上耗时待推送后实测更新。
 
 `main` 推送与标签推送使用不同的并发策略：前者 `cancel-in-progress: true`，新提交取消排队中的旧运行；后者为 `false`，已开始的发布不被取消。
 

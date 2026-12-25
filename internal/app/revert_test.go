@@ -15,6 +15,7 @@ import (
 // TestRevertSingleParentCommit covers the success path of C05: a single-parent
 // commit is reverted into a new commit and the earlier content is restored.
 func TestRevertSingleParentCommit(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	applyPut(t, service, repo, "alpha.md", "# Alpha\n\n- v1\n", vault.AbsentRevision)
@@ -55,6 +56,7 @@ func TestRevertSingleParentCommit(t *testing.T) {
 
 // TestRevertRejectsRootAndMerge covers the unsupported objects of C05.
 func TestRevertRejectsRootAndMerge(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 
@@ -80,6 +82,7 @@ func TestRevertRejectsRootAndMerge(t *testing.T) {
 // TestRevertRejectsUnknownAndUnreachable covers the NOT_FOUND and
 // INVALID_ARGUMENT preconditions of the revert route.
 func TestRevertRejectsUnknownAndUnreachable(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 
@@ -106,6 +109,7 @@ func TestRevertRejectsUnknownAndUnreachable(t *testing.T) {
 // conflicting revert is diagnosed, aborted and leaves the original history,
 // worktree and ownership record untouched.
 func TestRevertConflictAbortsAndRestores(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	applyPut(t, service, repo, "alpha.md", "# Alpha\n\n- v1\n", vault.AbsentRevision)
@@ -162,6 +166,7 @@ func readOperationRecord(t *testing.T, repo string) (state.Operation, bool, erro
 // abort or the recovery verification cannot be proven, the revert ownership
 // record must survive so doctor and recover can explain the leftover Git state.
 func TestRevertRecoveryFailureKeepsOwnership(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	applyPut(t, service, repo, "alpha.md", "# Alpha\n\n- v1\n", vault.AbsentRevision)
@@ -194,6 +199,7 @@ func TestRevertRecoveryFailureKeepsOwnership(t *testing.T) {
 // shares no ancestor with HEAD: Git answers "no common ancestor" instead of a
 // merge base, and that must not surface as a Git failure.
 func TestRevertRejectsUnrelatedHistory(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	applyPut(t, service, repo, "alpha.md", "# Alpha\n\n- v1\n", vault.AbsentRevision)

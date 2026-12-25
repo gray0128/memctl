@@ -125,6 +125,7 @@ func TestSessionStaticPrefixByteIdenticalAcrossSessions(t *testing.T) {
 }
 
 func TestSessionProjectDashboardExcludesKindEvent(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 

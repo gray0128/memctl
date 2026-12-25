@@ -17,6 +17,10 @@ cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
 VERSION="${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo v2.0.0-dev)}"
 DIST="${DIST:-dist}"
+case "$DIST" in
+  /*) DIST_DIR="$DIST" ;;
+  *)  DIST_DIR="$ROOT/$DIST" ;;
+esac
 LDFLAGS="-s -w -X main.version=$VERSION"
 
 mkdir -p "$DIST"
@@ -39,8 +43,16 @@ case "$(uname -s)/$(uname -m)" in
   *)             HOST_TARGET="$(uname -s)/$(uname -m)" ;;
 esac
 
-host_verification() {
-  if [ "$1" = "$HOST_TARGET" ]; then
+target_verification() {
+  local target="$1"
+  if [ -n "${VERIFIED_TARGETS+x}" ]; then
+    case " $VERIFIED_TARGETS " in
+      *" $target "*) printf 'runtime-verified in CI' ;;
+      *)             printf 'cross-compiled only, not runtime-verified' ;;
+    esac
+    return 0
+  fi
+  if [ "$target" = "$HOST_TARGET" ]; then
     printf 'runtime-verified on this build host'
   else
     printf 'cross-compiled only, not runtime-verified by this build host'
@@ -61,13 +73,13 @@ build windows amd64 memctl-windows-amd64.exe
 # The plugin tarball comes from the same embedded source files as
 # `memctl dsh plugin-path`; `make test` already ran the Node unit tests.
 PLUGIN_VERSION="$(node -p "require('./plugins/dsh/package.json').version")"
-( cd plugins/dsh && npm pack --pack-destination "$ROOT/$DIST" >/dev/null )
+( cd plugins/dsh && npm pack --pack-destination "$DIST_DIR" >/dev/null )
 printf 'wrote %s/memctl-dsh-%s.tgz\n' "$DIST" "$PLUGIN_VERSION"
 
 # The pi plugin tarball is an npm publishing and audit artifact only. pi
 # installs the npm package or a local directory, not a tarball.
 PI_PLUGIN_VERSION="$(node -p "require('./plugins/pi/package.json').version")"
-( cd plugins/pi && npm pack --pack-destination "$ROOT/$DIST" >/dev/null )
+( cd plugins/pi && npm pack --pack-destination "$DIST_DIR" >/dev/null )
 printf 'wrote %s/memctl-pi-%s.tgz\n' "$DIST" "$PI_PLUGIN_VERSION"
 
 sha256() {
@@ -137,12 +149,13 @@ fi
   printf 'git: %s\n' "$(git --version)"
   printf 'generated: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   printf '\n'
-  printf 'targets (cross-compiled; only the build host can be runtime-verified here):\n'
-  printf '  darwin/arm64    memctl-darwin-arm64       %s\n' "$(host_verification darwin/arm64)"
-  printf '  darwin/amd64    memctl-darwin-amd64       %s\n' "$(host_verification darwin/amd64)"
-  printf '  linux/amd64     memctl-linux-amd64        %s\n' "$(host_verification linux/amd64)"
-  printf '  windows/amd64   memctl-windows-amd64.exe  cross-compiled only, not runnable on this build host\n'
-  printf '  build host:     %s\n' "$HOST_TARGET"
+  printf 'targets (cross-compiled; runtime verification recorded per target):\n'
+  printf '  darwin/arm64      memctl-darwin-arm64       %s\n' "$(target_verification darwin/arm64)"
+  printf '  darwin/amd64      memctl-darwin-amd64       %s\n' "$(target_verification darwin/amd64)"
+  printf '  linux/amd64       memctl-linux-amd64        %s\n' "$(target_verification linux/amd64)"
+  printf '  windows/amd64     memctl-windows-amd64.exe  %s\n' "$(target_verification windows/amd64)"
+  printf '  build host:       %s\n' "$HOST_TARGET"
+  printf '  verified targets: %s\n' "${VERIFIED_TARGETS:-$HOST_TARGET}"
   printf '\n'
   printf 'notes:\n'
   printf '  - embedded assets: default instructions, adapter templates, memctl-dsh and memctl-pi sources, and web/dist UI\n'

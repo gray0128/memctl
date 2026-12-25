@@ -54,8 +54,8 @@ release: test
 release-dist: ui
 	VERSION="$(VERSION)" scripts/release.sh
 
-# Runs every unit package plus one quarter of the integration suite. CI only;
-# `make test` stays the full local gate that covers the same tests in one run.
+# Runs one shard of tests/integration after checking scripts/test-shards.txt.
+# Unit packages run in verify-unit in CI; `make test` stays the full local gate.
 SHARD ?= 1
 test-shard: ui
 	scripts/test-shard.sh $(SHARD) 4

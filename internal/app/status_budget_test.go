@@ -36,6 +36,7 @@ func checkStatusCharBudget(raw []byte, maxChars int) (int, error) {
 }
 
 func TestStatusMarkdownCharBudget(t *testing.T) {
+	t.Parallel()
 	root := moduleRoot(t)
 	statusPath := filepath.Join(root, "docs", "STATUS.md")
 	raw, err := os.ReadFile(statusPath)
@@ -50,6 +51,7 @@ func TestStatusMarkdownCharBudget(t *testing.T) {
 }
 
 func TestCheckStatusCharBudgetBoundary(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		input     []byte
@@ -123,6 +125,7 @@ func TestCheckStatusCharBudgetBoundary(t *testing.T) {
 }
 
 func TestNextRoundScriptEnforcesStatusBudget(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("bash script gate test skipped on windows")
 	}

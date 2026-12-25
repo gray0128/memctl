@@ -17,6 +17,7 @@ import (
 )
 
 func TestAppendEntryRelativeTimeAndAnchors(t *testing.T) {
+	t.Parallel()
 	service, _ := newTestService(t)
 	ctx := context.Background()
 	service.SetClock(fixedClock(t, time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)))
@@ -94,6 +95,7 @@ func TestAppendEntryRelativeTimeAndAnchors(t *testing.T) {
 }
 
 func TestSessionSortsByEffectiveRecencyAndTriggersStaleAnchorDreamHint(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	t0 := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)

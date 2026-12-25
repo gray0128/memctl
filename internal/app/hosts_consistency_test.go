@@ -24,6 +24,7 @@ var corpusUnsupportedHosts = map[string]string{
 // and corpus host support stay in lockstep, and that LocateSession searches
 // both ~/.gemini/antigravity/brain and ~/.gemini/antigravity-cli/brain.
 func TestAdapterAndCorpusHostConsistencyCoversP0_3(t *testing.T) {
+	t.Parallel()
 	adapterList := adapters.Registry()
 	if len(adapterList) == 0 {
 		t.Fatal("adapters.Registry() is empty")

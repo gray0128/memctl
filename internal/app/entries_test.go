@@ -19,6 +19,7 @@ import (
 // TestCreateEntryAppendsAndCreatesFile covers POST /api/v1/entries through the
 // application service: appending to an existing file and creating a new file.
 func TestCreateEntryAppendsAndCreatesFile(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	applyPut(t, service, repo, "alpha.md", "# Alpha\n\n- first fact\n", vault.AbsentRevision)
@@ -83,6 +84,7 @@ func TestCreateEntryAppendsAndCreatesFile(t *testing.T) {
 // TestPatchEntryReplacesFactKeepsMetadata covers an in-place patch: only the
 // fact text changes and the trailing metadata bytes survive.
 func TestPatchEntryReplacesFactKeepsMetadata(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	applyPut(t, service, repo, "alpha.md", "# Alpha\n\n- old fact [source: agent://dev/claude/s1; added: 2026-01-02]\n", vault.AbsentRevision)
@@ -115,6 +117,7 @@ func TestPatchEntryReplacesFactKeepsMetadata(t *testing.T) {
 // TestPatchEntryMovesAcrossFiles covers the graph split: the entry leaves its
 // source and the destination file is created in one transaction.
 func TestPatchEntryMovesAcrossFiles(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	applyPut(t, service, repo, "alpha.md", "# Alpha\n\n- keep\n- split me [source: agent://dev/claude/s1]\n- tail\n", vault.AbsentRevision)
@@ -158,6 +161,7 @@ func TestPatchEntryMovesAcrossFiles(t *testing.T) {
 // TestEntryOperationsRejectStaleBaselines covers the A04 preconditions: a stale
 // file revision and a stale repository baseline change nothing.
 func TestEntryOperationsRejectStaleBaselines(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	applyPut(t, service, repo, "alpha.md", "# Alpha\n\n- fact\n", vault.AbsentRevision)
@@ -198,6 +202,7 @@ func TestEntryOperationsRejectStaleBaselines(t *testing.T) {
 
 // TestDeleteEntryRemovesLine covers DELETE /api/v1/entries/{id}.
 func TestDeleteEntryRemovesLine(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	applyPut(t, service, repo, "alpha.md", "# Alpha\n\n- keep\n- delete me\n", vault.AbsentRevision)
@@ -225,6 +230,7 @@ func TestDeleteEntryRemovesLine(t *testing.T) {
 // TestDoctorFixRecreatesEntryPoint covers the only deterministic repair:
 // recreating a missing entry file in one managed transaction.
 func TestDoctorFixRecreatesEntryPoint(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	if err := os.Remove(filepath.Join(repo, "MEMORY.md")); err != nil {
@@ -303,6 +309,7 @@ func hasIssue(issues []doctor.Issue, code string, autoFixable bool) bool {
 // in a fact, heading or source would shift line numbers and corrupt the trailing
 // metadata of every following line, so it is refused before any write.
 func TestEntryTextRejectsNewlines(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	applyPut(t, service, repo, "topic.md", "# Topic\n\n", vault.AbsentRevision)
@@ -359,6 +366,7 @@ func TestEntryTextRejectsNewlines(t *testing.T) {
 // section, an end-of-file section, and a newly created section when a non-empty
 // heading is supplied for an existing file.
 func TestCreateEntryExistingFileHeadingSections(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	initial := "# Architecture\n\n## Decisions\n\n- use SQLite\n\n## Open Questions\n\n- shard key\n"
@@ -445,6 +453,7 @@ func TestCreateEntryExistingFileHeadingSections(t *testing.T) {
 // server-side source/added/until assembly, Session-Origin commit trailers, and
 // same-transaction idempotent MEMORY.md ## Index maintenance.
 func TestAppendEntryAndSameTransactionIndex(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	service.SetClock(func() time.Time {
 		return time.Date(2026, 10, 20, 9, 0, 0, 0, time.UTC)
@@ -613,6 +622,7 @@ func TestAppendEntryAndSameTransactionIndex(t *testing.T) {
 // appending to both the same topic file and distinct topic files never fail with
 // REVISION_MISMATCH and leave no ORPHAN_FILE issues.
 func TestAppendEntryConcurrentZeroRevisionMismatch(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -701,6 +711,7 @@ func TestAppendEntryConcurrentZeroRevisionMismatch(t *testing.T) {
 // index lines (and appending a second project tag), SessionStart preload, and
 // validation errors.
 func TestAppendEntryProjectBindingAndIdempotentTagging(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	service.SetClock(func() time.Time {
 		return time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)

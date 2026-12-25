@@ -13,6 +13,7 @@ import (
 )
 
 func TestF05ArchiveTierIsolationScopeAndBacklinkRecall(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 	service.SetClock(func() time.Time { return now })

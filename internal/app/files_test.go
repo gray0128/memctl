@@ -43,6 +43,7 @@ func snapshotRevision(t *testing.T, service *App) string {
 // resolved links are rewritten in every other file, and links that did not
 // resolve to it (inline code, dead targets) keep their bytes.
 func TestMoveFileRewritesResolvedLinks(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	applyPut(t, service, repo, "beta.md", "# Beta\n\n- second fact\n", vault.AbsentRevision)
@@ -87,6 +88,7 @@ func TestMoveFileRewritesResolvedLinks(t *testing.T) {
 // TestMoveFileCaseOnlyRename covers a rename that only changes letter case,
 // which must work on a case-insensitive filesystem.
 func TestMoveFileCaseOnlyRename(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	applyPut(t, service, repo, "Notes.md", "# Notes\n\n- fact\n", vault.AbsentRevision)
@@ -120,6 +122,7 @@ func TestMoveFileCaseOnlyRename(t *testing.T) {
 // move route: an existing destination and a stale repository baseline change
 // nothing.
 func TestMoveFileRefusesOverwriteAndStaleBase(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	applyPut(t, service, repo, "one.md", "# One\n\n- fact\n", vault.AbsentRevision)
@@ -149,6 +152,7 @@ func TestMoveFileRefusesOverwriteAndStaleBase(t *testing.T) {
 // the file replacement leaves an unfinished transaction that restores every
 // pre-image.
 func TestMoveInterruptionRollsBack(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	applyPut(t, service, repo, "beta.md", "# Beta\n\n- fact\n", vault.AbsentRevision)
@@ -203,6 +207,7 @@ func TestMoveInterruptionRollsBack(t *testing.T) {
 // TestMoveFileRejectsInvalidPaths covers the HTTP-adjacent boundary of the move
 // route for P01-style inputs.
 func TestMoveFileRejectsInvalidPaths(t *testing.T) {
+	t.Parallel()
 	service, repo := newTestService(t)
 	ctx := context.Background()
 	applyPut(t, service, repo, "one.md", "# One\n\n- fact\n", vault.AbsentRevision)
