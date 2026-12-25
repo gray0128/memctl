@@ -2,7 +2,7 @@
 
 `memctl` 是管理 Agent 记忆仓库的单文件 Go 二进制。记忆以 Markdown 保存在独立的 Git 仓库，`memctl` 负责受管读写、本地提交与远端同步、Hook 上下文注入、内嵌 Web UI，以及需要人工确认的本地交互式和本机无头异步 Dreaming 整理。
 
-当前版本 `v0.20.0`。在线社区文档见 [memctl 文档站](https://gray0128.github.io/memctl/)，逐版改动见 [开发状态](./docs/STATUS.md)，发布产物见 [Releases](https://github.com/gray0128/memctl/releases)。
+当前版本 `v0.21.0`。在线社区文档见 [memctl 文档站](https://gray0128.github.io/memctl/)，逐版改动见 [开发状态](./docs/STATUS.md)，发布产物见 [Releases](https://github.com/gray0128/memctl/releases)。
 
 运行时依赖系统 Git；Node.js 仅用于前端构建；Dreaming 整理全程在本地 `dream --prepare` / `--propose` / `--apply` 协议中复用当前 Agent 会话或通过 [`scripts/dream-headless.sh`](./scripts/dream-headless.sh) 唤醒本机无头 Agent CLI 执行，不在本地读取模型 API 凭据，也不依赖 GitHub Actions。`version`、`help`、`install`、`dsh`、`pi`、`tag` 与 `update` 不访问记忆仓库。各平台与宿主组合的验证状态见 [平台与限制](#平台与限制)。
 
@@ -73,22 +73,22 @@ omp plugin list
 pi mcp add memctl --exposure direct -- ~/.agent-memory/bin/memctl mcp --agent pi
 ```
 
-工具为 `memory_entries`（按关键词检索已存条目）、`memory_read`、`memory_append`、`memory_write`、`memory_dream_prepare` 与 `memory_dream_propose`，写入仍经过受管事务（`memory_append` 在锁内按小节追加并同事务幂等维护 `MEMORY.md` 索引；`memory_write` 校验修订基线整文件覆盖）。宿主侧还有以下前置条件：Codex 需要 `default_tools_approval_mode = "approve"`，否则审批策略为 `never` 时每次调用都会被拒绝；pi 需要 `--exposure direct`；Grok 的 `workspace` 沙箱会阻断 MCP 子进程，需要把记忆仓库加入 `read_write`，而该授权同时放开 shell；Antigravity 在 `--sandbox` 下可用，但记忆仓库不在工作区时需在 MCP 条目里用 `env` 指定 `AGENT_MEMORY_DIR`；DSH 没有 `mcp add` 子命令，需要在 profile 的 `cordis.patch.yml` 里用 `insert:` 追加一条 `@deepseek-ai/dsh-mcp-client` 条目（该包随应用分发，profile 不需要安装）。详见 [MCP 记忆工具](./docs/09-mcp-memory-tools.md#52-各宿主的注册命令)。
+工具为 `memory_entries`（按关键词检索已存条目，支持 `scope` 分层）、`memory_read`、`memory_append`、`memory_replace`、`memory_delete`、`memory_write`、`memory_dream_prepare` 与 `memory_dream_propose` 共 8 个工具，写入仍经过受管事务（`memory_append`、`memory_replace`、`memory_delete` 在锁内直接定位或追加并支持 `detailLines` 与同文件冲突提示；`memory_write` 校验修订基线整文件覆盖）。宿主侧还有以下前置条件：Codex 需要 `default_tools_approval_mode = "approve"`，否则审批策略为 `never` 时每次调用都会被拒绝；pi 需要 `--exposure direct`；Grok 的 `workspace` 沙箱会阻断 MCP 子进程，需要把记忆仓库加入 `read_write`，而该授权同时放开 shell；Antigravity 在 `--sandbox` 下可用，但记忆仓库不在工作区时需在 MCP 条目里用 `env` 指定 `AGENT_MEMORY_DIR`；DSH 没有 `mcp add` 子命令，需要在 profile 的 `cordis.patch.yml` 里用 `insert:` 追加一条 `@deepseek-ai/dsh-mcp-client` 条目（该包随应用分发，profile 不需要安装）。详见 [MCP 记忆工具](./docs/09-mcp-memory-tools.md#52-各宿主的注册命令)。
 
 ## 能做什么
 
 | 能力 | 命令 | 说明 |
 | --- | --- | --- |
 | 仓库初始化 | `init`、`init <url> --confirm-private` | 无 URL 只建本地仓库与首笔提交；带 URL 需确认私有性与所有权，空远端完成首推，已有历史则克隆并建立 upstream |
-| 读取与受管写入 | `read`、`add`、`write` | 读写文件原文或追加单条记忆；`add` 在锁内按小节追加（支持可选 `--project`、`--kind`、`--status`、`--until`、`--anchors`），拦截未锚定相对时间词并同事务幂等维护 `MEMORY.md` 索引，`write` 校验修订基线并整文件原子提交（默认保护 `kind: event` 条目不被静默删改），不静默覆盖其他更新 |
-| 条目检索 | `entries` | 按关键词（中英文多词分词与多字段权重 BM25 排序，覆盖顶层事实与 2 空格缩进子块 `DetailLines`）、文件、项目（`--project`）、来源与时间范围只读检索已解析条目，返回一跳图谱关联邻居 `relatedFiles`，并可通过 `--include-transcripts` 检索本地最近 14 天内的脱敏会话摘要；与 `GET /api/v1/entries` 和 MCP `memory_entries` 共用同一实现 |
+| 读取与受管写入 | `read`、`add`、`replace`、`rm`、`write` | 读写文件原文、条目级锁内增改删或整文件原子提交；`add` 支持 `--detail` 子行、单行 `600 B`/`1,200 B` 长度守卫与写时同文件冲突提示（活跃非 `MEMORY.md` 自动维护根索引，冷归档跳过），`replace`/`rm` 按 `entryId` 或 `targetRawLine` 原位操作并执行 `EVENT_PROTECTED` 与 30 天隐藏期守卫（仅 CLI `rm`/`write --force-delete-event` 与 HTTP `DELETE /api/v1/entries/{id}?forceDeleteEvent=true` 可强制删事件） |
+| 条目检索 | `entries` | 按关键词（中英文多词分词与多字段权重 BM25，应用活跃/事件/假设/冷归档四档强度乘数）、层级（`--scope all\|active\|archive`）、文件、项目（`--project`，经一跳入链继承冷归档）、来源与时间范围只读检索，返回一跳图谱关联邻居 `relatedFiles`，并可通过 `--include-transcripts` 检索最近 14 天内的脱敏会话摘要；与 `GET /api/v1/entries` 和 MCP `memory_entries` 共用同一实现 |
 | 串行编辑与恢复 | `sync --capture`、`recover --status`、`recover --rollback` | 显式接收串行外部编辑；查看或回滚本工具未完成的事务，不接管外部 Git 操作 |
 | 同步与冲突 | `sync --wait`、`sync --corpus-only`、`resolve` | 前台同步、上下文压缩前增量刷入语料缓存（`PreCompact`）与多阶段冲突解决；断网不撤销已保存的本地内容 |
 | 会话上下文 | `start`、`context`、`pull`、`tag`、`wrap` | Hook 注入（`Static-First, Volatile-Last` 前缀稳定布局）、会话级去重与来源标签；`wrap` 透传被包装程序的退出码与信号 |
-| 诊断与修复 | `doctor`、`doctor --fix` | 只读诊断死链、孤立文件、入口膨胀、单主题膨胀（`TOPIC_BLOAT`）、跨条目近似重复（`NEAR_DUPLICATE`）、待复核假设（`UNCONFIRMED_HYPOTHESIS` / 21 天过期 `STALE_HYPOTHESIS`）、冲突候选（`CONTRADICTION_CANDIDATE`）、工作区代码锚点漂移（`--workspace DIR [--all-projects]` 检测 `STALE_CODE_ANCHOR`）、本地使用遥测（`--telemetry`）与运行状态；修复只重建缺失的入口文件 |
+| 诊断与修复 | `doctor`、`doctor --fix` | 只读诊断死链、孤立文件、入口膨胀、冷热分档主题膨胀（`TOPIC_BLOAT`：活跃 `16 KiB` / 冷归档 `48 KiB`）、冷归档热泄漏（`COLD_ARCHIVE_HOT_LEAK`）、裸索引链接（`BARE_INDEX_LINK`）、超长单行（`ENTRY_LINE_BLOAT`）、近似重复（`NEAR_DUPLICATE`）、待复核/老化假设（`UNCONFIRMED_HYPOTHESIS` / `STALE_HYPOTHESIS`）、跨文件冲突候选（`CONTRADICTION_CANDIDATE`）、代码锚点漂移与 `!anchor` 消亡条件（`--workspace DIR [--all-projects]`）、本地使用遥测（`--telemetry`，含冷热驻留摘要）与运行状态；修复只重建缺失的入口文件 |
 | Web UI | `ui` | 概览、知识图谱、条目、冲突解决、审计、诊断、整理、客户端接入 8 个视图；只读模式在服务端拒绝写请求 |
 | Agent 接入 | `install [agent...]` | 探测宿主与插件版本，预览或应用配置合并；没有生命周期 Hook 的宿主（Delta）只探测并列出人工步骤，不写文件；不自动安装第三方插件，不改全局 Git 配置 |
-| MCP 记忆工具 | `mcp` | 在标准输入输出上提供 `memory_read`、`memory_entries`、`memory_append`、`memory_write`、`memory_dream_prepare` 与 `memory_dream_propose` 6 个工具；由宿主启动，不受 Agent 的 bash 沙箱限制，写入仍经受管事务与基线校验；不写宿主配置 |
+| MCP 记忆工具 | `mcp` | 在标准输入输出上提供 `memory_read`、`memory_entries`、`memory_append`、`memory_replace`、`memory_delete`、`memory_write`、`memory_dream_prepare` 与 `memory_dream_propose` 8 个工具；由宿主启动，不受 Agent 的 bash 沙箱限制，写入仍经受管事务与基线校验；不写宿主配置 |
 | DSH 插件 | `dsh plugin-path`、`dsh plugin-dir` | 输出内嵌 `memctl-dsh` 的绝对 tarball 或目录路径；npm 包为 `memctl-dsh@0.5.3`；只写状态目录，不修改 DSH profile |
 | pi 插件 | `pi plugin-dir` | 输出内嵌 `memctl-pi` 的绝对本地包目录，供 `pi install` 使用；只写状态目录，不修改 pi settings |
 | 自更新 | `update`、`update --check` | 查询 GitHub Releases 最新版本，按平台校验 SHA-256 后原子替换当前二进制；`--check` 只报告 |
@@ -136,7 +136,7 @@ npx skills add gray0128/memctl -g -s memctl -s memctl-curation -a codex pi openc
 
 - darwin/arm64：全量测试、发布二进制冒烟与浏览器验证均在本机执行。
 - macOS amd64、Linux amd64、Windows amd64：仅交叉编译通过，文件锁、路径语义、进程生命周期与 runner 隔离未验证。
-- Dreaming：已收敛为本地单轨交互式整理（`--prepare`/`--propose`/`--apply`）与 [`scripts/dream-headless.sh`](./scripts/dream-headless.sh) 本机无头异步调度（不自动 `--apply`），原 GitHub Actions 远端整理路径已退役；Wave 1–4 改造（抗腐化诊断、写时时间守卫、检索与召回评测基准及无头脚本）已在本地工作树实现并通过对应单元/集成/评测测试，尚未提交，待维护者审阅。
+- Dreaming：已收敛为本地单轨交互式整理（`--prepare`/`--propose`/`--apply`）与 [`scripts/dream-headless.sh`](./scripts/dream-headless.sh) 本机无头异步调度（不自动 `--apply`），原 GitHub Actions 远端整理路径已退役；抗腐化诊断、写时时间守卫、检索与召回评测基准、无头脚本及 `archive_entries` 无损冷归档已随 `v0.19.0`–`v0.21.0` 交付。
 - 真实宿主：`install` 支持 12 个宿主（claude-code、codebuddy、codex、grok、antigravity、commandcode、workbuddy、opencode、pi、dsh、omp、delta）；macOS arm64 已完成本机 Hook 配置与部分会话级验证，逐宿主的实测边界见 [MCP 记忆工具](./docs/09-mcp-memory-tools.md#62-真实验证边界)；`install` 探测到的版本不代表 Hook 已被宿主采纳。
 - Delta：没有生命周期 Hook，也接受不了本地 stdio MCP server，因此没有自动注入与每轮同步；`install delta` 只探测并列出人工步骤，不写任何文件。Delta 不对 Agent 施加沙箱，Agent 在终端里直接执行 `memctl`，会话身份来自 Delta 注入的 `DELTA_CURRENT_THREAD_ID`。见 [Delta 宿主接入](./docs/13-delta-integration.md)。
 - pi 专用插件：`memctl-pi` 已在 npm 发布 `0.6.0`，`memctl pi plugin-dir` 与适配器探测随 `v0.5.0` 发布；pi `1.3.0`/darwin arm64 完成真实会话验证（注入、每轮同步、收尾、恢复、分叉、后台子代理与失败降级）；前台 in-process 子代理不注入记忆，非 macOS 平台未验证，见 [pi 专用插件](./docs/08-pi-plugin.md)。
