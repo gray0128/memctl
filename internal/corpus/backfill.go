@@ -186,6 +186,9 @@ func Backfill(cache *Cache, req BackfillRequest) BackfillResult {
 			result.SkippedProject++
 			continue
 		}
+		if digest.projectRoot != "" {
+			cache.SaveProjectRoot(digest.projectRoot, now())
+		}
 		if req.WroteMemory != nil && req.WroteMemory(digest.SessionID) {
 			digest.WroteMemoryInSess = true
 		}

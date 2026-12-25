@@ -288,10 +288,34 @@ func ParseFile(relPath, fileRevision string, content []byte) ParsedFile {
 	return parsed
 }
 
-// isDetailIndent reports a line indented by at least two spaces or one tab,
+// IsDetailIndent reports a line indented by at least two spaces or one tab,
 // the indentation that attaches a line to the bullet above it.
-func isDetailIndent(text string) bool {
+func IsDetailIndent(text string) bool {
 	return strings.HasPrefix(text, "  ") || strings.HasPrefix(text, "\t")
+}
+
+// NormalizeDetailLine trims trailing horizontal whitespace and indents one
+// caller-supplied detail line so it attaches to its parent bullet without
+// opening a Markdown code fence or starting an ATX heading in ParseFile.
+// Lines that would match opensFence or headingLevelAndText are indented to
+// four ASCII spaces (indented code in CommonMark/ParseFile); other unindented
+// lines receive the standard two-space indent.
+func NormalizeDetailLine(item string) string {
+	line := strings.TrimRight(item, " \t")
+	if !IsDetailIndent(line) {
+		line = "  " + line
+	}
+	if _, _, isFence := opensFence(line); isFence {
+		return "    " + strings.TrimLeft(line, " ")
+	}
+	if _, _, isHeading := headingLevelAndText(line); isHeading {
+		return "    " + strings.TrimLeft(line, " ")
+	}
+	return line
+}
+
+func isDetailIndent(text string) bool {
+	return IsDetailIndent(text)
 }
 
 // Parse reads and parses one managed text file. It does not write to the

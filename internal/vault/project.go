@@ -12,6 +12,9 @@ func IsProjectNotePath(relPath, project string) bool {
 	if project == "" || relPath == "" {
 		return false
 	}
+	if IsArchiveNotePath(relPath) {
+		return false
+	}
 	clean := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(relPath)), "./")
 	lowerPath := strings.ToLower(clean)
 	lowerBase := strings.ToLower(strings.TrimSpace(project))

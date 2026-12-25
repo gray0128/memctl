@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gray0128/memctl/internal/corpus"
+	"github.com/gray0128/memctl/internal/doctor"
 	"github.com/gray0128/memctl/internal/memerr"
 	"github.com/gray0128/memctl/internal/vault"
 )
@@ -75,15 +76,16 @@ func (s *Service) ProposeLocal(ctx context.Context, input DreamProposeInput) (Pr
 	// to both editing channels.
 	reviewOnly := isReviewOnlyProposal(input)
 	var accepted, cited []acceptedCandidate
-	var warnings, changeWarnings []string
+	var warnings, changeWarnings, allowedEvents, allowedEventRemovals []string
 	var changes []Change
 	var diff string
 	var targets map[string]workFile
 	if reviewOnly {
 		changes = []Change{}
 	} else {
+		var autoLinkedBare map[string]bool
 		if len(input.Operations) > 0 {
-			targets, accepted, cited, warnings, err = s.assembleOperations(input.Operations, snapshot, base)
+			targets, accepted, cited, warnings, allowedEvents, autoLinkedBare, err = s.assembleOperations(input.Operations, snapshot, base)
 			if err != nil {
 				return ProposeResult{}, err
 			}
@@ -101,6 +103,13 @@ func (s *Service) ProposeLocal(ctx context.Context, input DreamProposeInput) (Pr
 		if err := s.verifyAssembled(base, accepted, targets); err != nil {
 			return ProposeResult{}, err
 		}
+		if len(input.Operations) == 0 {
+			lenWarnings, err := verifyFileFactLengths(base, accepted, targets)
+			if err != nil {
+				return ProposeResult{}, err
+			}
+			warnings = append(warnings, lenWarnings...)
+		}
 		// The remaining lifecycle guards of docs/12 section 2.3 step 3 reuse the
 		// code the Actions worker applies: a target under a directory that does not
 		// exist is refused while it is still a proposal, an expired entry still
@@ -113,10 +122,14 @@ func (s *Service) ProposeLocal(ctx context.Context, input DreamProposeInput) (Pr
 		if err := verifyDeleteWindow(base, targets, s.timeNow()); err != nil {
 			return ProposeResult{}, err
 		}
-		if err := verifyEventsKept(base, targets); err != nil {
+		allowedEventRemovals, err = verifyEventsKept(base, targets, allowedEvents)
+		if err != nil {
 			return ProposeResult{}, err
 		}
 		if err := verifyTargetLinks(base, targets); err != nil {
+			return ProposeResult{}, err
+		}
+		if err := verifyHygieneDeltas(base, targets, autoLinkedBare); err != nil {
 			return ProposeResult{}, err
 		}
 		changes, diff, changeWarnings, err = buildChanges(base, targets)
@@ -160,7 +173,7 @@ func (s *Service) ProposeLocal(ctx context.Context, input DreamProposeInput) (Pr
 			BaseHead:             head,
 			Runner:               RunnerLocal,
 			Status:               StatusReady,
-			PatchHash:            proposalPatchHash(changes, consumable),
+			PatchHash:            proposalPatchHashWithEvents(changes, consumable, allowedEventRemovals),
 			Diff:                 diff,
 			Changes:              changes,
 			SessionsScanned:      len(snapshot.Sessions),
@@ -168,8 +181,9 @@ func (s *Service) ProposeLocal(ctx context.Context, input DreamProposeInput) (Pr
 			Warnings:             warnings,
 			CreatedAt:            s.now(),
 		},
-		Planned:       planned,
-		CorpusDigests: consumable,
+		Planned:              planned,
+		CorpusDigests:        consumable,
+		AllowedEventRemovals: allowedEventRemovals,
 	}
 	if err := s.store.Save(value); err != nil {
 		return ProposeResult{}, err
@@ -341,6 +355,18 @@ func (s *Service) acceptCandidates(input DreamProposeInput, snapshot prepareSnap
 			}
 			return nil, nil, err
 		}
+		lengthKind := ""
+		if strings.EqualFold(strings.TrimSpace(candidate.Kind), vault.KindEvent) {
+			lengthKind = vault.KindEvent
+		}
+		if warn, err := vault.CheckFactLength(redacted, lengthKind); err != nil {
+			if contractErr, ok := memerr.As(err); ok {
+				return nil, nil, memerr.New(contractErr.Code, "newMemories[%d]: %s", index, contractErr.Message)
+			}
+			return nil, nil, err
+		} else if warn != "" {
+			warnings = append(warnings, fmt.Sprintf("newMemories[%d]: %s", index, warn))
+		}
 
 		key := normalizeFact(redacted)
 		if key != "" && (known[key] || seen[key]) {
@@ -405,7 +431,7 @@ func verifyDeleteWindow(base *baseline, targets map[string]workFile, now time.Ti
 // an event is only removed by a deliberate `memctl write
 // --force-delete-event`. See docs/18-agent-memory-review-and-optimization.md
 // section 4.4.2.
-func verifyEventsKept(base *baseline, targets map[string]workFile) error {
+func verifyEventsKept(base *baseline, targets map[string]workFile, allowedCandidates []string) ([]string, error) {
 	before := map[string][]byte{}
 	after := map[string][]byte{}
 	for rel, file := range base.files {
@@ -420,15 +446,32 @@ func verifyEventsKept(base *baseline, targets map[string]workFile) error {
 	}
 	removed := vault.EventRemovals(before, after)
 	if len(removed) == 0 {
-		return nil
+		return nil, nil
 	}
-	noun := "entries"
-	if len(removed) == 1 {
-		noun = "entry"
+	remaining := make(map[string]int, len(allowedCandidates))
+	for _, sig := range allowedCandidates {
+		remaining[sig]++
 	}
-	return memerr.New(memerr.EventProtected,
-		"the proposal deletes or rewrites %d kind: event %s (%s); events are append-only: keep the fact and added date unchanged or move the entry to another file, and record the change as a new entry",
-		len(removed), noun, joinLimited(removed, 3))
+	var actualAllowed, disallowed []string
+	for _, sig := range removed {
+		if remaining[sig] > 0 {
+			remaining[sig]--
+			actualAllowed = append(actualAllowed, sig)
+			continue
+		}
+		disallowed = append(disallowed, sig)
+	}
+	if len(disallowed) > 0 {
+		noun := "entries"
+		if len(disallowed) == 1 {
+			noun = "entry"
+		}
+		return nil, memerr.New(memerr.EventProtected,
+			"the proposal deletes or rewrites %d kind: event %s (%s); events are append-only: keep the fact and added date unchanged or move the entry to another file, and record the change as a new entry",
+			len(disallowed), noun, joinLimited(disallowed, 3))
+	}
+	sort.Strings(actualAllowed)
+	return actualAllowed, nil
 }
 
 // markdownPath reports whether rel is a Markdown memory file, the files whose
@@ -493,6 +536,160 @@ func verifyTargetLinks(base *baseline, targets map[string]workFile) error {
 	return memerr.New(memerr.Unsupported,
 		"the proposal introduces %d structural problem(s): %s; add the [[target]] index links or restore the resolved files (INVALID_LINK, ORPHAN_FILE)",
 		len(introduced), joinLimited(introduced, 3))
+}
+
+func parsedFilesFromBaseline(base *baseline) []vault.ParsedFile {
+	paths := make([]string, 0, len(base.files))
+	for rel := range base.files {
+		paths = append(paths, rel)
+	}
+	sort.Strings(paths)
+	files := make([]vault.ParsedFile, 0, len(paths))
+	for _, rel := range paths {
+		files = append(files, vault.ParseFile(rel, base.files[rel].revision, base.files[rel].content))
+	}
+	return files
+}
+
+func parsedFilesFromTargets(targets map[string]workFile) []vault.ParsedFile {
+	paths := make([]string, 0, len(targets))
+	for rel := range targets {
+		paths = append(paths, rel)
+	}
+	sort.Strings(paths)
+	files := make([]vault.ParsedFile, 0, len(paths))
+	for _, rel := range paths {
+		files = append(files, vault.ParseFile(rel, "", targets[rel].content))
+	}
+	return files
+}
+
+// verifyHygieneDeltas refuses newly introduced COLD_ARCHIVE_HOT_LEAK issues and
+// newly introduced explicit BARE_INDEX_LINK bullets. Pre-existing baseline
+// violations never block unrelated proposals, and bare links auto-inserted by
+// linkAppendedFiles are exempt (reported as warnings instead).
+func verifyHygieneDeltas(base *baseline, targets map[string]workFile, autoLinkedBare map[string]bool) error {
+	beforeParsed := parsedFilesFromBaseline(base)
+	afterParsed := parsedFilesFromTargets(targets)
+
+	// 1. COLD_ARCHIVE_HOT_LEAK delta guard (both channels).
+	leakKey := func(files []vault.ParsedFile, iss doctor.Issue) string {
+		if iss.LineNumber > 0 {
+			for _, f := range files {
+				if f.RelPath == iss.FilePath {
+					if line := entryLineAt(f, iss.LineNumber); line != "" {
+						return iss.FilePath + "\x00line\x00" + line
+					}
+				}
+			}
+		}
+		return iss.FilePath + "\x00file"
+	}
+	baseLeaks := map[string]bool{}
+	for _, iss := range doctor.ColdArchiveHotLeaks(beforeParsed) {
+		baseLeaks[leakKey(beforeParsed, iss)] = true
+	}
+	var newLeaks []string
+	for _, iss := range doctor.ColdArchiveHotLeaks(afterParsed) {
+		key := leakKey(afterParsed, iss)
+		if !baseLeaks[key] {
+			newLeaks = append(newLeaks, fmt.Sprintf("%s: %s", iss.FilePath, iss.Message))
+		}
+	}
+	if len(newLeaks) > 0 {
+		sort.Strings(newLeaks)
+		return memerr.New(memerr.InvalidArgument,
+			"the proposal introduces %s violation(s): %s",
+			doctor.CodeColdArchiveHotLeak, joinLimited(newLeaks, 3))
+	}
+
+	// 2. Explicit BARE_INDEX_LINK delta guard.
+	baseBare := map[string]bool{}
+	if entry, ok := base.files[vault.EntryPointName]; ok {
+		parsedMem := vault.ParseFile(vault.EntryPointName, entry.revision, entry.content)
+		for _, iss := range doctor.BareIndexLinks([]vault.ParsedFile{parsedMem}) {
+			if line := entryLineAt(parsedMem, iss.LineNumber); line != "" {
+				baseBare[line] = true
+			}
+		}
+	}
+	var newBare []string
+	if entry, ok := targets[vault.EntryPointName]; ok {
+		parsedMem := vault.ParseFile(vault.EntryPointName, "", entry.content)
+		for _, iss := range doctor.BareIndexLinks([]vault.ParsedFile{parsedMem}) {
+			line := entryLineAt(parsedMem, iss.LineNumber)
+			if line == "" || baseBare[line] || autoLinkedBare[line] {
+				continue
+			}
+			newBare = append(newBare, line)
+		}
+	}
+	if len(newBare) > 0 {
+		sort.Strings(newBare)
+		return memerr.New(memerr.InvalidArgument,
+			"the proposal introduces %s violation(s) in %s ## Index: %s; append ' — <summary>' after each [[target]] link",
+			doctor.CodeBareIndexLink, vault.EntryPointName, joinLimited(newBare, 3))
+	}
+	return nil
+}
+
+func entryLineAt(parsed vault.ParsedFile, lineNumber int) string {
+	for _, entry := range parsed.Entries {
+		if entry.LineNumber == lineNumber {
+			return strings.TrimRight(entry.RawLine, " \t\r")
+		}
+	}
+	return ""
+}
+
+// verifyFileFactLengths enforces vault.CheckFactLength on newly introduced
+// non-index business entries in files[] that were not already validated via
+// newMemories[] acceptCandidates.
+func verifyFileFactLengths(base *baseline, accepted []acceptedCandidate, targets map[string]workFile) ([]string, error) {
+	acceptedLines := make(map[string]bool, len(accepted))
+	for _, c := range accepted {
+		acceptedLines[strings.TrimRight(c.line, " \t\r")] = true
+	}
+	baselineRaw := map[string]bool{}
+	for rel, file := range base.files {
+		if !markdownPath(rel) {
+			continue
+		}
+		for _, entry := range vault.ParseFile(rel, file.revision, file.content).Entries {
+			baselineRaw[strings.TrimRight(entry.RawLine, " \t\r")] = true
+		}
+	}
+	var warnings []string
+	paths := make([]string, 0, len(targets))
+	for rel := range targets {
+		paths = append(paths, rel)
+	}
+	sort.Strings(paths)
+	for _, rel := range paths {
+		if !markdownPath(rel) {
+			continue
+		}
+		for _, entry := range vault.ParseFile(rel, "", targets[rel].content).Entries {
+			if vault.IsEntryPoint(rel) && strings.EqualFold(entry.Heading, "Index") {
+				continue
+			}
+			raw := strings.TrimRight(entry.RawLine, " \t\r")
+			if baselineRaw[raw] || acceptedLines[raw] {
+				continue
+			}
+			warn, err := vault.CheckFactLength(entry.FactText, entry.Kind)
+			if err != nil {
+				if contractErr, ok := memerr.As(err); ok {
+					return nil, memerr.New(contractErr.Code, "files[] %q:%d: %s", rel, entry.LineNumber, contractErr.Message)
+				}
+				return nil, err
+			}
+			if warn != "" {
+				warnings = append(warnings, fmt.Sprintf("files[] %q:%d: %s", rel, entry.LineNumber, warn))
+			}
+		}
+	}
+	return warnings, nil
 }
 
 // introducedOrphans lists the topic files the proposal leaves unreachable from

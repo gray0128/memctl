@@ -194,3 +194,12 @@
 - 验证日期与环境：2026-12-18，`darwin/arm64`，Go `1.27.4`，Node `v26.13.1`。
 - 已通过的验收项：`make test`（`web`、`plugins/dsh`、`plugins/pi` 与 `go test ./...` 全量通过，含 `R01`、`M02`、`T141` 与 `TestStatusMarkdownCharBudget`）、`go vet ./...`、`gofmt -l cmd internal tests` 与 `git diff --check`。
 - 未验证项与已知边界：无新增未验证项；既有平台与宿主交互边界见 [开发状态](../STATUS.md#当前事实)。
+
+## T149：Antigravity 运行治理 Wave 1–3、审查修复与 `v0.20.0` 发布
+
+- 状态：已完成（2026-12-24 发布 `v0.20.0`）。
+- 目标与范围：按已转换的 [RES-20261224-AGY-RUNTIME](../../research/converted/2026-12-24-antigravity-desktop-runtime-analysis.md)（`v1.1`）完成 Wave 1–3 全部代码与文档落地（`OD-01` 至 `OD-04` 与 `C-01` 至 `C-06`），并修复 Stage 4 审查问题（阻止 `antigravityPathVoter` 误投 `$HOME`、在 `runMCP`/`runRead`/`runEntries` 补齐 `hookio.NormalizeSID`、拒绝控制字符 `sid` 并在 `git.Source.Trailers()` 剥离控制字符、统一 `sync --agy` 输出 `{"decision":""}`、同步 `help_data.go`、`docs/09`、`docs/12` 及 `research/` 归档）。
+- 对应契约：[02](../02-domain-models-and-contracts.md)、[03](../03-workflows-and-dataflows.md)、[04](../04-ui-and-cli-specification.md)、[05](../05-validation-and-delivery.md)、[09](../09-mcp-memory-tools.md)、[10](../10-memory-lifecycle.md)、[12](../12-session-corpus-dreaming.md)。
+- 验证日期与环境：2026-12-24，`darwin/arm64`。
+- 已通过的验收项：`make test`（`web`、`plugins/dsh`、`plugins/pi` 与 `go test ./...`）、`go vet ./...`、`gofmt -l cmd internal tests`、`git diff --check`、`scripts/next-round.sh --check-only --dry-run`；`bin/memctl` 双层 E2E：Layer A 隔离闭环 `8/8` 通过，Layer B 本机 `darwin/arm64` 实源只读差分 `5/5` 通过（真实 `~/memory` MCP `memory_entries(q="memctl")` 从 `108,767 B` 降至 `15,628 B`、标题切片从 `12,841 B` 降至 `4,934 B`、`doctor --workspace` `STALE_CODE_ANCHOR` `109 -> 0`、无 `Cwd` 补扫 `0 -> 12`、`hooks.json` SHA-256 与 `~/memory` 工作树前后不变）。
+- 未验证项与已知边界：`docs/19-reference-collection-feasibility.md` 保持未追踪状态；其余既有平台与宿主交互边界见 [开发状态](../STATUS.md#当前事实)。

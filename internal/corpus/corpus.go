@@ -83,6 +83,10 @@ type Digest struct {
 	ConsumedRevision  string `json:"consumedRevision"`
 	ConsumedTurns     int    `json:"consumedTurns,omitempty"`
 	Turns             []Turn `json:"turns"`
+	// projectRoot carries the resolved canonical workspace directory in memory
+	// only so live/backfill writers can update local-only projects.json. It is
+	// never serialized into Digest JSON or BundleSession.
+	projectRoot string
 }
 
 // CwdKey returns the documented project key: sha256 of the canonical absolute
@@ -325,7 +329,7 @@ func (c *Cache) List() []Digest {
 	}
 	values := make([]Digest, 0, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") || entry.Name() == projectsFileName {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(c.dir, entry.Name()))
@@ -358,7 +362,7 @@ func (c *Cache) Prune(now time.Time, proposalExists func(id string) bool) []stri
 	}
 	var removed []string
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") || entry.Name() == projectsFileName {
 			continue
 		}
 		path := filepath.Join(c.dir, entry.Name())

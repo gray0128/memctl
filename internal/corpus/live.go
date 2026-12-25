@@ -109,6 +109,9 @@ func RealTime(ctx context.Context, cache *Cache, req RealTimeRequest) (Digest, b
 	if err := cache.Save(digest); err != nil {
 		return digest, false, err
 	}
+	if digest.projectRoot != "" {
+		cache.SaveProjectRoot(digest.projectRoot, collector.now())
+	}
 	return digest, true, nil
 }
 

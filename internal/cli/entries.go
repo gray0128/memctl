@@ -54,6 +54,12 @@ func runEntries(args []string, stdout, stderr io.Writer) int {
 				return ExitUsageError
 			}
 			query.Project = got
+		case arg == "--scope":
+			got, ok := value("--scope")
+			if !ok {
+				return ExitUsageError
+			}
+			query.Scope = got
 		case arg == "--include-transcripts":
 			query.IncludeTranscripts = true
 		case arg == "--agent":

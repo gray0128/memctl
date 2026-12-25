@@ -90,10 +90,16 @@ func EventRemovals(before, after map[string][]byte) []string {
 				continue
 			}
 			missing[key] = queue[1:]
-			removed = append(removed, rel+": "+shortFact(entry.FactText)+" (added "+entry.AddedDate+")")
+			removed = append(removed, EventRemovalSignature(rel, entry))
 		}
 	}
 	return removed
+}
+
+// EventRemovalSignature returns the exact signature string EventRemovals emits
+// for one `kind: event` entry.
+func EventRemovalSignature(relPath string, entry MemoryEntry) string {
+	return relPath + ": " + shortFact(entry.FactText) + " (added " + entry.AddedDate + ")"
 }
 
 // shortFact bounds a fact quoted in an error message.

@@ -7,6 +7,7 @@ import {
   isLocalProposal,
   isTerminalProposal,
   proposalDetail,
+  proposalDriftBadge,
   proposalStatusLabel,
   runnerLabel,
   summarizeProposal,
@@ -32,6 +33,11 @@ const STATUS_CONFIG = {
   applied: 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-900/60',
   stale: 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-900/60',
   failed: 'bg-rose-50 text-rose-700 border-rose-200/80 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-900/60',
+}
+
+const DRIFT_BADGE_CONFIG = {
+  info: 'bg-sky-50 text-sky-700 border-sky-200/80 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-900/60',
+  stale: 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-900/60',
 }
 
 // ACTION_CONFIG colors the per-file header of the fixed diff so an added file
@@ -230,6 +236,18 @@ export function DreamPanel({ api, refreshKey }) {
                     >
                       {proposalStatusLabel(item.status)}
                     </span>
+                    {(() => {
+                      const drift = proposalDriftBadge(item)
+                      return drift ? (
+                        <span
+                          className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-semibold ${
+                            DRIFT_BADGE_CONFIG[drift.tone] || DRIFT_BADGE_CONFIG.info
+                          }`}
+                        >
+                          {drift.label}
+                        </span>
+                      ) : null
+                    })()}
                     {isLocalProposal(item) && (
                       <span className="inline-flex rounded-full border border-violet-200/80 bg-violet-50 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700 dark:border-violet-900/60 dark:bg-violet-950/50 dark:text-violet-300">
                         {runnerLabel(item.runner)}
@@ -292,10 +310,22 @@ export function DreamPanel({ api, refreshKey }) {
       {proposal && (
         <div className="space-y-3 rounded-xl border border-slate-200/80 bg-slate-50/60 p-4 shadow-2xs dark:border-slate-800 dark:bg-slate-950/40">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5 dark:border-slate-800">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-semibold ${STATUS_CONFIG[proposal.status] || STATUS_CONFIG.failed}`}>
                 {proposalStatusLabel(proposal.status)}
               </span>
+              {(() => {
+                const drift = proposalDriftBadge(proposal)
+                return drift ? (
+                  <span
+                    className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                      DRIFT_BADGE_CONFIG[drift.tone] || DRIFT_BADGE_CONFIG.info
+                    }`}
+                  >
+                    {drift.label}
+                  </span>
+                ) : null
+              })()}
               <span className="font-mono text-xs font-bold text-slate-800 dark:text-slate-200">
                 {proposal.proposalId}
               </span>
@@ -393,6 +423,16 @@ export function DreamPanel({ api, refreshKey }) {
             >
               {busy ? '正在写入…' : '审查通过，确认应用此提案'}
             </button>
+            {proposal.status === 'ready' && proposal.targetDrifted && (
+              <span className="text-xs text-amber-600 dark:text-amber-400">
+                目标文件已发生不可合并变更，需重新生成后方可应用
+              </span>
+            )}
+            {proposal.status === 'ready' && proposal.headDrifted && !proposal.targetDrifted && (
+              <span className="text-xs text-sky-700 dark:text-sky-300">
+                仓库 HEAD 已推进（仅涉及无关文件或根索引新增链接），应用时会无损保留这些新增
+              </span>
+            )}
             {proposal.status === 'stale' && (
               <span className="text-xs text-amber-600 dark:text-amber-400">
                 ⚠️ 提案已过期，主库已发生新变动，需重新生成后方可应用

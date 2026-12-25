@@ -38,18 +38,20 @@ type CheckOptions struct {
 	HypothesisStaleDays int
 }
 
-// StaleAnchorFinding describes one stale code anchor found on an unexpired
-// non-index memory entry against a workspace root.
+// StaleAnchorFinding describes one stale code anchor or resolved negated
+// condition anchor found on an unexpired non-index memory entry against a
+// workspace root.
 type StaleAnchorFinding struct {
 	FilePath   string
 	LineNumber int
 	EntryID    string
 	Anchor     string
 	Reason     string
+	Resolved   bool
 }
 
-// ContradictionPair describes two unexpired entries within the same topic file
-// that share technical identifiers while diverging in values or polarity.
+// ContradictionPair describes two unexpired active-tier entries that share
+// technical identifiers while diverging in values or polarity.
 type ContradictionPair struct {
 	Left        vault.MemoryEntry
 	Right       vault.MemoryEntry
@@ -89,6 +91,7 @@ type anchorSpec struct {
 	relPath string
 	symbol  string
 	commit  string
+	negated bool
 }
 
 // StaleCodeAnchors checks explicit `anchors:` metadata and safe backtick code
@@ -244,6 +247,48 @@ func StaleCodeAnchorsWithOptions(ctx context.Context, workspaceRoot string, file
 
 			candidates := collectEntryAnchorCandidates(entry)
 			for _, cand := range candidates {
+				if cand.spec.negated {
+					if !cand.explicit {
+						continue
+					}
+					st := statPath(cand.spec.relPath)
+					if st.err != nil {
+						findings = append(findings, StaleAnchorFinding{
+							FilePath:   file.RelPath,
+							LineNumber: entry.LineNumber,
+							EntryID:    entry.ID,
+							Anchor:     cand.spec.raw,
+							Reason:     "condition target disappeared",
+							Resolved:   true,
+						})
+						continue
+					}
+					if cand.spec.symbol != "" {
+						if st.isDir {
+							findings = append(findings, StaleAnchorFinding{
+								FilePath:   file.RelPath,
+								LineNumber: entry.LineNumber,
+								EntryID:    entry.ID,
+								Anchor:     cand.spec.raw,
+								Reason:     "condition symbol disappeared",
+								Resolved:   true,
+							})
+							continue
+						}
+						content, ok := readBounded(cand.spec.relPath)
+						if !ok || !containsSymbolIdentifier(content, cand.spec.symbol) {
+							findings = append(findings, StaleAnchorFinding{
+								FilePath:   file.RelPath,
+								LineNumber: entry.LineNumber,
+								EntryID:    entry.ID,
+								Anchor:     cand.spec.raw,
+								Reason:     "condition symbol disappeared",
+								Resolved:   true,
+							})
+						}
+					}
+					continue
+				}
 				st := statPath(cand.spec.relPath)
 				if st.err != nil {
 					if cand.explicit || cand.spec.symbol != "" || cand.spec.commit != "" || gitPreviouslyExisted(cand.spec.relPath) {
@@ -355,9 +400,114 @@ func ParseAnchorRelPath(raw string) (string, bool) {
 	return spec.relPath, true
 }
 
+// CheckEntryAnchorsFast checks an entry's explicit `anchors:` (ignoring any
+// `!`-prefixed condition anchors reserved for Wave 3) and backtick code
+// anchors that either include `#Symbol` or whose first path segment exists in
+// workspaceRoot. It uses only os.OpenRoot Stat and bounded symbol scanning,
+// with zero git subprocesses.
+func CheckEntryAnchorsFast(workspaceRoot string, entry vault.MemoryEntry) []string {
+	ws := strings.TrimSpace(workspaceRoot)
+	if ws == "" {
+		return nil
+	}
+	root, err := os.OpenRoot(ws)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+
+	type statResult struct {
+		isDir bool
+		err   error
+	}
+	statCache := make(map[string]statResult)
+	statPath := func(relPath string) statResult {
+		if cached, ok := statCache[relPath]; ok {
+			return cached
+		}
+		info, err := root.Stat(relPath)
+		res := statResult{err: err}
+		if err == nil {
+			res.isDir = info.IsDir()
+		}
+		statCache[relPath] = res
+		return res
+	}
+
+	readBounded := func(relPath string) (string, bool) {
+		f, err := root.Open(relPath)
+		if err != nil {
+			return "", false
+		}
+		defer f.Close()
+		buf, err := io.ReadAll(io.LimitReader(f, maxAnchorFileBytes))
+		if err != nil {
+			return "", false
+		}
+		return string(buf), true
+	}
+
+	var stale []string
+	seen := make(map[string]bool)
+	check := func(raw string, explicit bool) {
+		trimmed := strings.TrimSpace(raw)
+		if strings.HasPrefix(trimmed, "!") {
+			return
+		}
+		spec, ok := parseAnchorSpec(trimmed)
+		if !ok || seen[spec.raw] {
+			return
+		}
+		seen[spec.raw] = true
+
+		if !explicit && spec.symbol == "" {
+			firstSeg := spec.relPath
+			if idx := strings.IndexByte(firstSeg, '/'); idx >= 0 {
+				firstSeg = firstSeg[:idx]
+			}
+			if statPath(firstSeg).err != nil {
+				return
+			}
+		}
+
+		st := statPath(spec.relPath)
+		if st.err != nil {
+			stale = append(stale, spec.raw)
+			return
+		}
+		if spec.symbol != "" {
+			if st.isDir {
+				stale = append(stale, spec.raw)
+				return
+			}
+			content, ok := readBounded(spec.relPath)
+			if !ok || !containsSymbolIdentifier(content, spec.symbol) {
+				stale = append(stale, spec.raw)
+			}
+		}
+	}
+
+	for _, raw := range entry.Anchors {
+		check(raw, true)
+	}
+	backticks := vault.ExtractCodeAnchors(vault.MemoryEntry{
+		FactText:    entry.FactText,
+		DetailLines: entry.DetailLines,
+	})
+	for _, raw := range backticks {
+		check(raw, false)
+	}
+	return stale
+}
+
 func parseAnchorSpec(raw string) (anchorSpec, bool) {
 	s := strings.TrimSpace(raw)
-	if s == "" || strings.ContainsAny(s, " \t\r\n") {
+	negated := false
+	if strings.HasPrefix(s, "!") {
+		negated = true
+		s = strings.TrimSpace(s[1:])
+	}
+	if s == "" || strings.HasPrefix(s, "!") || strings.ContainsAny(s, " \t\r\n") {
 		return anchorSpec{}, false
 	}
 	lower := strings.ToLower(s)
@@ -419,11 +569,15 @@ func parseAnchorSpec(raw string) (anchorSpec, bool) {
 	if commit != "" {
 		norm += "@" + commit
 	}
+	if negated {
+		norm = "!" + norm
+	}
 	return anchorSpec{
 		raw:     norm,
 		relPath: cleanPath,
 		symbol:  symPart,
 		commit:  commit,
+		negated: negated,
 	}, true
 }
 
@@ -523,6 +677,17 @@ func checkStaleCodeAnchors(ctx context.Context, workspaceRoot string, parsed map
 	findings := StaleCodeAnchorsWithOptions(ctx, workspaceRoot, files, now, allProjects)
 	issues := make([]Issue, 0, len(findings))
 	for _, f := range findings {
+		if f.Resolved {
+			issues = append(issues, Issue{
+				Code:       CodeResolvedConditionAnchor,
+				Severity:   SeverityWarning,
+				FilePath:   f.FilePath,
+				LineNumber: f.LineNumber,
+				Message:    fmt.Sprintf("condition anchor %q is resolved (%s)", f.Anchor, f.Reason),
+				Suggestion: "remove or update this temporary conditional entry now that its target is gone",
+			})
+			continue
+		}
 		issues = append(issues, Issue{
 			Code:       CodeStaleCodeAnchor,
 			Severity:   SeverityWarning,
@@ -556,9 +721,15 @@ var (
 	cnNegativeRe    = regexp.MustCompile(`不要|不能|不得|禁止|严禁|禁用|关闭|停用|不可|切勿|勿|并非|不是|没有|未|取消|移除|废弃|不再|否|不`)
 )
 
-// ContradictionCandidates scans unexpired non-index entries within each topic
-// file for pairs sharing at least one high-IDF technical identifier while
-// showing numeric/port/version/path divergence or CN/EN polarity opposition.
+// ContradictionCandidates scans unexpired non-index entries across active
+// memory files (skipping TierArchive cold archives) for pairs sharing at least
+// one high-IDF technical identifier while showing numeric/port/version/path
+// divergence or CN/EN polarity opposition. It checks:
+//   - intra-file pairs in every active file;
+//   - cross-file pairs between MEMORY.md non-index entries and every active topic file;
+//   - cross-file pairs between active topic files belonging to the same project
+//     (via MEMORY.md `## Index` `[project: <repo>]` tags or vault.IsProjectNotePath).
+//
 // Two `kind: event` entries and pairs already flagged as NEAR_DUPLICATE are
 // excluded.
 func ContradictionCandidates(files []vault.ParsedFile, now time.Time) ([]ContradictionPair, int) {
@@ -576,9 +747,22 @@ func ContradictionCandidates(files []vault.ParsedFile, now time.Time) ([]Contrad
 	sorted := append([]vault.ParsedFile(nil), files...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].RelPath < sorted[j].RelPath })
 
-	var pairs []ContradictionPair
+	allPaths := make([]string, 0, len(sorted))
+	memoryRaw := ""
+	var memoryFile *vault.ParsedFile
+	for i := range sorted {
+		allPaths = append(allPaths, sorted[i].RelPath)
+		if vault.IsEntryPoint(sorted[i].RelPath) {
+			memoryRaw = sorted[i].Raw()
+			memoryFile = &sorted[i]
+		}
+	}
+
+	activeEntriesByFile := make(map[string][]entryFeatures, len(sorted))
+	var activeTopicPaths []string
+	var activePaths []string
 	for _, file := range sorted {
-		if !memoryText(file.RelPath) {
+		if !memoryText(file.RelPath) || vault.IsArchiveNotePath(file.RelPath) {
 			continue
 		}
 		var entries []entryFeatures
@@ -604,47 +788,148 @@ func ContradictionCandidates(files []vault.ParsedFile, now time.Time) ([]Contrad
 				negative: hasNegativePolarity(entry.FactText),
 			})
 		}
+		activeEntriesByFile[file.RelPath] = entries
+		activePaths = append(activePaths, file.RelPath)
+		if !vault.IsEntryPoint(file.RelPath) {
+			activeTopicPaths = append(activeTopicPaths, file.RelPath)
+		}
+	}
+
+	// Build project membership for cross-file topic-to-topic comparisons.
+	fileProjects := make(map[string]map[string]bool, len(activeTopicPaths))
+	candidateProjects := make(map[string]bool)
+	if memoryFile != nil {
+		for _, p := range indexProjectNames(*memoryFile) {
+			candidateProjects[p] = true
+		}
+	}
+	for _, rel := range activeTopicPaths {
+		if stem, ok := noteStem(rel); ok {
+			candidateProjects[strings.ToLower(stem)] = true
+		}
+	}
+	if len(candidateProjects) > 0 {
+		linkIdx := vault.NewLinkIndex(allPaths)
+		for proj := range candidateProjects {
+			projFiles := vault.ProjectIndexFiles(memoryRaw, proj, linkIdx)
+			for _, rel := range activeTopicPaths {
+				if projFiles[rel] || vault.IsProjectNotePath(rel, proj) {
+					if fileProjects[rel] == nil {
+						fileProjects[rel] = make(map[string]bool)
+					}
+					fileProjects[rel][proj] = true
+				}
+			}
+		}
+	}
+	sameProject := func(a, b string) bool {
+		pa, pb := fileProjects[a], fileProjects[b]
+		if len(pa) == 0 || len(pb) == 0 {
+			return false
+		}
+		for proj := range pa {
+			if pb[proj] {
+				return true
+			}
+		}
+		return false
+	}
+
+	type pairKey struct {
+		leftPath  string
+		leftLine  int
+		rightPath string
+		rightLine int
+	}
+	seenPairs := make(map[pairKey]bool)
+	var pairs []ContradictionPair
+
+	compareEntries := func(a, b entryFeatures) {
+		if len(a.idents) == 0 || len(b.idents) == 0 {
+			return
+		}
+		if a.entry.IsEvent() && b.entry.IsEvent() {
+			return
+		}
+		if len(a.tokens) >= NearDuplicateMinTokens && len(b.tokens) >= NearDuplicateMinTokens &&
+			vault.JaccardSimilarity(a.tokens, b.tokens) >= NearDuplicateThreshold {
+			return
+		}
+		shared := sharedIdentifiers(a.idents, b.idents)
+		if len(shared) == 0 {
+			return
+		}
+		reason := contradictionReason(
+			a.ports, b.ports,
+			a.versions, b.versions,
+			a.paths, b.paths,
+			a.numbers, b.numbers,
+			a.negative, b.negative,
+		)
+		if reason == "" {
+			return
+		}
+		left, right := a.entry, b.entry
+		if left.FilePath > right.FilePath || (left.FilePath == right.FilePath && left.LineNumber > right.LineNumber) {
+			left, right = right, left
+		}
+		key := pairKey{
+			leftPath:  left.FilePath,
+			leftLine:  left.LineNumber,
+			rightPath: right.FilePath,
+			rightLine: right.LineNumber,
+		}
+		if seenPairs[key] {
+			return
+		}
+		seenPairs[key] = true
+		pairs = append(pairs, ContradictionPair{
+			Left:        left,
+			Right:       right,
+			Identifiers: shared,
+			Reason:      reason,
+		})
+	}
+
+	// Intra-file comparisons for every active file.
+	for _, rel := range activePaths {
+		entries := activeEntriesByFile[rel]
 		for i := 0; i < len(entries); i++ {
-			a := entries[i]
-			if len(a.idents) == 0 {
+			for j := i + 1; j < len(entries); j++ {
+				compareEntries(entries[i], entries[j])
+			}
+		}
+	}
+
+	// Cross-file comparisons: MEMORY.md non-index vs active topic files.
+	if memEntries := activeEntriesByFile[vault.EntryPointName]; len(memEntries) > 0 {
+		for _, rel := range activeTopicPaths {
+			topicEntries := activeEntriesByFile[rel]
+			for _, a := range memEntries {
+				for _, b := range topicEntries {
+					compareEntries(a, b)
+				}
+			}
+		}
+	}
+
+	// Cross-file comparisons: active topic files sharing a project.
+	for i := 0; i < len(activeTopicPaths); i++ {
+		relA := activeTopicPaths[i]
+		entriesA := activeEntriesByFile[relA]
+		if len(entriesA) == 0 {
+			continue
+		}
+		for j := i + 1; j < len(activeTopicPaths); j++ {
+			relB := activeTopicPaths[j]
+			if !sameProject(relA, relB) {
 				continue
 			}
-			for j := i + 1; j < len(entries); j++ {
-				b := entries[j]
-				if len(b.idents) == 0 {
-					continue
+			entriesB := activeEntriesByFile[relB]
+			for _, a := range entriesA {
+				for _, b := range entriesB {
+					compareEntries(a, b)
 				}
-				if a.entry.IsEvent() && b.entry.IsEvent() {
-					continue
-				}
-				if len(a.tokens) >= NearDuplicateMinTokens && len(b.tokens) >= NearDuplicateMinTokens &&
-					vault.JaccardSimilarity(a.tokens, b.tokens) >= NearDuplicateThreshold {
-					continue
-				}
-				shared := sharedIdentifiers(a.idents, b.idents)
-				if len(shared) == 0 {
-					continue
-				}
-				reason := contradictionReason(
-					a.ports, b.ports,
-					a.versions, b.versions,
-					a.paths, b.paths,
-					a.numbers, b.numbers,
-					a.negative, b.negative,
-				)
-				if reason == "" {
-					continue
-				}
-				left, right := a.entry, b.entry
-				if left.LineNumber > right.LineNumber {
-					left, right = right, left
-				}
-				pairs = append(pairs, ContradictionPair{
-					Left:        left,
-					Right:       right,
-					Identifiers: shared,
-					Reason:      reason,
-				})
 			}
 		}
 	}
@@ -828,4 +1113,267 @@ func checkContradictions(parsed map[string]vault.ParsedFile, now time.Time) []Is
 		})
 	}
 	return issues
+}
+
+func checkHygiene(parsed map[string]vault.ParsedFile, now time.Time) []Issue {
+	files := make([]vault.ParsedFile, 0, len(parsed))
+	for _, file := range parsed {
+		files = append(files, file)
+	}
+	var issues []Issue
+	issues = append(issues, ColdArchiveHotLeaks(files)...)
+	issues = append(issues, BareIndexLinks(files)...)
+	issues = append(issues, EntryLineBloats(files, now)...)
+	return issues
+}
+
+// ColdArchiveHotLeaks reports MEMORY.md `## Index` bullets that link to or name
+// a cold archive note, and active topic files whose stem matches
+// `<known-project>-*archive*` or `<known-project>-*history*` (or a hyphenated
+// `<prefix>-.*(archive|history)` stem without flagging bare `history.md` or
+// `archive.md`).
+func ColdArchiveHotLeaks(files []vault.ParsedFile) []Issue {
+	sorted := append([]vault.ParsedFile(nil), files...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].RelPath < sorted[j].RelPath })
+
+	paths := make([]string, 0, len(sorted))
+	var memoryFile *vault.ParsedFile
+	for i := range sorted {
+		paths = append(paths, sorted[i].RelPath)
+		if vault.IsEntryPoint(sorted[i].RelPath) {
+			memoryFile = &sorted[i]
+		}
+	}
+	linkIdx := vault.NewLinkIndex(paths)
+
+	knownProjects := map[string]bool{}
+	var issues []Issue
+	if memoryFile != nil {
+		for _, proj := range indexProjectNames(*memoryFile) {
+			knownProjects[proj] = true
+		}
+		for _, entry := range memoryFile.Entries {
+			if !strings.EqualFold(strings.TrimSpace(entry.Heading), "Index") {
+				continue
+			}
+			for _, rawTarget := range extractWikiLinkTargets(entry.FactText) {
+				res := linkIdx.Resolve(rawTarget)
+				if isArchiveHotLeakTarget(rawTarget, res.ResolvedPath) {
+					issues = append(issues, Issue{
+						Code:       CodeColdArchiveHotLeak,
+						Severity:   SeverityWarning,
+						FilePath:   memoryFile.RelPath,
+						LineNumber: entry.LineNumber,
+						Message:    fmt.Sprintf("root index links to cold archive %q", rawTarget),
+						Suggestion: "remove the archive link from MEMORY.md ## Index and link it from its active project note instead",
+					})
+					break
+				}
+			}
+		}
+	}
+
+	for _, file := range sorted {
+		if vault.ClassifyKind(file.RelPath) != vault.KindMarkdown || vault.IsArchiveNotePath(file.RelPath) {
+			continue
+		}
+		stem, ok := noteStem(file.RelPath)
+		if !ok {
+			continue
+		}
+		lowerStem := strings.ToLower(stem)
+		if matchedProject, hit := matchesHotArchiveTrap(lowerStem, knownProjects); hit {
+			reason := fmt.Sprintf("active topic file %q uses a hot-prefix archive/history name", file.RelPath)
+			if matchedProject != "" {
+				reason = fmt.Sprintf("active topic file %q matches project hot-prefix trap for %q", file.RelPath, matchedProject)
+			}
+			issues = append(issues, Issue{
+				Code:       CodeColdArchiveHotLeak,
+				Severity:   SeverityWarning,
+				FilePath:   file.RelPath,
+				Message:    reason,
+				Suggestion: "rename cold history to notes/archive-<slug>[-p<N>].md and keep it out of MEMORY.md ## Index",
+			})
+		}
+	}
+	return issues
+}
+
+// BareIndexLinks reports every MEMORY.md `## Index` bullet containing `[[...]]`
+// with an empty summary after stripping trailing metadata and leading
+// `—`/`–`/`-`/`:` separators.
+func BareIndexLinks(files []vault.ParsedFile) []Issue {
+	var issues []Issue
+	for _, file := range files {
+		if !vault.IsEntryPoint(file.RelPath) {
+			continue
+		}
+		for _, entry := range file.Entries {
+			if !strings.EqualFold(strings.TrimSpace(entry.Heading), "Index") {
+				continue
+			}
+			if !strings.Contains(entry.FactText, "[[") || !strings.Contains(entry.FactText, "]]") {
+				continue
+			}
+			if vault.ExtractEntryIndexSummary(entry.FactText) == "" {
+				issues = append(issues, Issue{
+					Code:       CodeBareIndexLink,
+					Severity:   SeverityWarning,
+					FilePath:   file.RelPath,
+					LineNumber: entry.LineNumber,
+					Message:    "index link is missing a brief summary after [[target]]",
+					Suggestion: "append ' — <short summary>' after the link to aid 1-hop routing",
+				})
+			}
+		}
+	}
+	return issues
+}
+
+// EntryLineBloats reports every unexpired non-index business entry whose
+// FactText exceeds vault.MaxRecommendedFactBytes (600 bytes).
+func EntryLineBloats(files []vault.ParsedFile, now time.Time) []Issue {
+	sorted := append([]vault.ParsedFile(nil), files...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].RelPath < sorted[j].RelPath })
+
+	var issues []Issue
+	for _, file := range sorted {
+		if !memoryText(file.RelPath) {
+			continue
+		}
+		for _, entry := range file.Entries {
+			if entry.UntilDate != "" && vault.EntryExpired(entry.UntilDate, now) {
+				continue
+			}
+			if vault.IsEntryPoint(file.RelPath) && strings.EqualFold(entry.Heading, "Index") {
+				continue
+			}
+			if entry.FactText == vault.ExpiredFactPlaceholder {
+				continue
+			}
+			if n := len(entry.FactText); n > vault.MaxRecommendedFactBytes {
+				issues = append(issues, Issue{
+					Code:       CodeEntryLineBloat,
+					Severity:   SeverityWarning,
+					FilePath:   file.RelPath,
+					LineNumber: entry.LineNumber,
+					Message:    fmt.Sprintf("entry fact is %d bytes, above the %d byte recommended limit", n, vault.MaxRecommendedFactBytes),
+					Suggestion: "distill the top-level conclusion and move multi-step commands or details into indented detail lines",
+				})
+			}
+		}
+	}
+	return issues
+}
+
+func indexProjectNames(memoryFile vault.ParsedFile) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, entry := range memoryFile.Entries {
+		if !strings.EqualFold(strings.TrimSpace(entry.Heading), "Index") {
+			continue
+		}
+		for _, meta := range entry.Metadata {
+			if !strings.EqualFold(strings.TrimSpace(meta.Key), "project") {
+				continue
+			}
+			name := strings.ToLower(strings.TrimSpace(meta.Value))
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func noteStem(rel string) (string, bool) {
+	clean := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(rel)), "./")
+	lower := strings.ToLower(clean)
+	if !strings.HasPrefix(lower, "notes/") {
+		return "", false
+	}
+	rest := clean[len("notes/"):]
+	switch {
+	case strings.HasSuffix(lower, ".md"):
+		return rest[:len(rest)-len(".md")], true
+	case strings.HasSuffix(lower, ".markdown"):
+		return rest[:len(rest)-len(".markdown")], true
+	default:
+		return "", false
+	}
+}
+
+func matchesHotArchiveTrap(lowerStem string, knownProjects map[string]bool) (string, bool) {
+	hasArchiveOrHistory := func(tail string) bool {
+		return strings.Contains(tail, "archive") || strings.Contains(tail, "history")
+	}
+	projects := make([]string, 0, len(knownProjects))
+	for proj := range knownProjects {
+		projects = append(projects, proj)
+	}
+	sort.Slice(projects, func(i, j int) bool {
+		if len(projects[i]) != len(projects[j]) {
+			return len(projects[i]) > len(projects[j])
+		}
+		return projects[i] < projects[j]
+	})
+	for _, proj := range projects {
+		prefix := proj + "-"
+		if strings.HasPrefix(lowerStem, prefix) && hasArchiveOrHistory(lowerStem[len(prefix):]) {
+			return proj, true
+		}
+	}
+	if idx := strings.IndexByte(lowerStem, '-'); idx > 0 {
+		if hasArchiveOrHistory(lowerStem[idx+1:]) {
+			return "", true
+		}
+	}
+	return "", false
+}
+
+func isArchiveHotLeakTarget(rawTarget, resolvedPath string) bool {
+	if resolvedPath != "" && vault.IsArchiveNotePath(resolvedPath) {
+		return true
+	}
+	clean := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(rawTarget)), "./")
+	if vault.IsArchiveNotePath(clean) {
+		return true
+	}
+	lower := strings.ToLower(clean)
+	hasExt := strings.HasSuffix(lower, ".md") || strings.HasSuffix(lower, ".markdown")
+	if !strings.Contains(clean, "/") {
+		cand := "notes/" + clean
+		if !hasExt {
+			cand += ".md"
+		}
+		return vault.IsArchiveNotePath(cand)
+	}
+	if strings.HasPrefix(lower, "notes/") && !hasExt {
+		return vault.IsArchiveNotePath(clean + ".md")
+	}
+	return false
+}
+
+func extractWikiLinkTargets(text string) []string {
+	var targets []string
+	rest := text
+	for {
+		start := strings.Index(rest, "[[")
+		if start < 0 {
+			break
+		}
+		rest = rest[start+2:]
+		end := strings.Index(rest, "]]")
+		if end < 0 {
+			break
+		}
+		if target := strings.TrimSpace(rest[:end]); target != "" {
+			targets = append(targets, target)
+		}
+		rest = rest[end+2:]
+	}
+	return targets
 }

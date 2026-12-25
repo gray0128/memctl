@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gray0128/memctl/internal/corpus"
+	"github.com/gray0128/memctl/internal/doctor"
 	"github.com/gray0128/memctl/internal/hookio"
 	"github.com/gray0128/memctl/internal/memerr"
 	"github.com/gray0128/memctl/internal/vault"
@@ -64,6 +66,21 @@ type EntryResult struct {
 	Result MutationResult
 }
 
+// ConflictCandidateDTO reports one same-file unexpired non-index entry that
+// may contradict or duplicate a newly written or replaced entry.
+type ConflictCandidateDTO struct {
+	EntryID    string `json:"entryId"`
+	FilePath   string `json:"filePath"`
+	LineNumber int    `json:"lineNumber"`
+	FactText   string `json:"factText"`
+	Kind       string `json:"kind,omitempty"`
+	Reason     string `json:"reason"`
+}
+
+// maxIngestConflictCandidates bounds the conflict hints returned from a
+// single AppendEntry or ReplaceEntry call.
+const maxIngestConflictCandidates = 5
+
 // AppendEntryRequest is the input of `memctl add` and the `memory_append` MCP
 // tool. The repository baseline is read under the exclusive write lock so
 // callers do not supply a fileRevision precondition. Kind and Status are the
@@ -72,6 +89,7 @@ type AppendEntryRequest struct {
 	FilePath      string
 	Heading       string
 	FactText      string
+	DetailLines   []string
 	Until         string
 	Kind          string
 	Status        string
@@ -85,18 +103,67 @@ type AppendEntryRequest struct {
 }
 
 // AppendEntryResult is the outcome of AppendEntry: the created entry, the
-// committed transaction result, and whether MEMORY.md's ## Index was updated in
-// the same transaction.
+// committed transaction result, whether MEMORY.md's ## Index was updated in
+// the same transaction, and optional write-time warnings / conflict feedback.
 type AppendEntryResult struct {
-	Entry        MemoryEntryDTO
-	Result       MutationResult
-	IndexUpdated bool
+	Entry              MemoryEntryDTO         `json:"entry"`
+	Result             MutationResult         `json:"result"`
+	IndexUpdated       bool                   `json:"indexUpdated"`
+	Warnings           []string               `json:"warnings,omitempty"`
+	ConflictCandidates []ConflictCandidateDTO `json:"conflictCandidates,omitempty"`
 }
 
-// AppendEntry appends one single-line memory entry inside the repository write
-// lock, assembling its trailing `[source: ...; added: ...]` metadata on the
-// server and idempotently linking non-entry-point Markdown files under
-// `## Index` in `MEMORY.md` within the same transaction.
+// ReplaceEntryRequest is the input of `memctl replace` and the
+// `memory_replace` MCP tool. Exactly one of EntryID or TargetRawLine must be
+// set. DetailLines, Until and Anchors are tri-state: nil keeps the existing
+// value, empty clears it, and non-empty replaces it.
+type ReplaceEntryRequest struct {
+	FilePath         string
+	EntryID          string
+	TargetRawLine    string
+	ExpectedRevision string
+	FactText         string
+	DetailLines      *[]string
+	Until            *string
+	Kind             string
+	Status           string
+	Anchors          *[]string
+	Verified         bool
+	Agent            string
+	SessionID        string
+	SessionOrigin    string
+	Device           string
+}
+
+// ReplaceEntryResult is the outcome of ReplaceEntry.
+type ReplaceEntryResult struct {
+	Entry              MemoryEntryDTO         `json:"entry"`
+	Result             MutationResult         `json:"result"`
+	Warnings           []string               `json:"warnings,omitempty"`
+	ConflictCandidates []ConflictCandidateDTO `json:"conflictCandidates,omitempty"`
+}
+
+// RemoveEntryRequest is the input of `memctl rm` and the `memory_delete` MCP
+// tool. Exactly one of EntryID or TargetRawLine must be set.
+// ForceDeleteEvent is exposed only on the CLI, never over MCP.
+type RemoveEntryRequest struct {
+	FilePath         string
+	EntryID          string
+	TargetRawLine    string
+	ExpectedRevision string
+	Reason           string
+	ForceDeleteEvent bool
+	Agent            string
+	SessionID        string
+	SessionOrigin    string
+	Device           string
+}
+
+// AppendEntry appends one single-line memory entry (plus optional indented
+// detailLines) inside the repository write lock, assembling its trailing
+// `[source: ...; added: ...]` metadata on the server and idempotently linking
+// non-entry-point Markdown files under `## Index` in `MEMORY.md` within the
+// same transaction.
 func (a *App) AppendEntry(ctx context.Context, req AppendEntryRequest) (AppendEntryResult, error) {
 	relPath, err := vault.ValidateRelPath(req.FilePath)
 	if err != nil {
@@ -107,26 +174,19 @@ func (a *App) AppendEntry(ctx context.Context, req AppendEntryRequest) (AppendEn
 		return AppendEntryResult{}, memerr.New(memerr.InvalidArgument,
 			"path %q is not a Markdown memory file", relPath)
 	}
-	if err := requireSingleLine("fact", req.FactText); err != nil {
+	factText, err := validateEntryFact(req.FactText)
+	if err != nil {
 		return AppendEntryResult{}, err
 	}
-	factText := strings.TrimSpace(req.FactText)
-	if factText == "" {
-		return AppendEntryResult{}, memerr.New(memerr.InvalidArgument, "fact must not be empty")
-	}
-	lowerFact := strings.ToLower(factText)
-	if strings.Contains(lowerFact, "[source:") || strings.Contains(lowerFact, "[added:") {
-		return AppendEntryResult{}, memerr.New(memerr.InvalidArgument,
-			"fact must not contain hand-written [source: ...] or [added: ...] metadata; metadata is assembled by memctl")
-	}
-	if strings.Contains(factText, vault.ExpiredFactPlaceholder) {
-		return AppendEntryResult{}, memerr.New(memerr.InvalidArgument,
-			"fact must not contain the expired entry placeholder %q", vault.ExpiredFactPlaceholder)
+	detailLines, err := validateAndNormalizeDetailLines(req.DetailLines)
+	if err != nil {
+		return AppendEntryResult{}, err
 	}
 	if err := requireSingleLine("heading", req.Heading); err != nil {
 		return AppendEntryResult{}, err
 	}
-	if err := requireSingleLine("indexSummary", req.IndexSummary); err != nil {
+	indexSummary, err := validateIndexSummary(req.IndexSummary)
+	if err != nil {
 		return AppendEntryResult{}, err
 	}
 	if err := requireSingleLine("project", req.Project); err != nil {
@@ -151,38 +211,20 @@ func (a *App) AppendEntry(ctx context.Context, req AppendEntryRequest) (AppendEn
 	if err := vault.CheckRelativeTime(factText, until); err != nil {
 		return AppendEntryResult{}, err
 	}
-	var cleanAnchors []string
-	for _, rawAnchor := range req.Anchors {
-		if err := requireSingleLine("anchors", rawAnchor); err != nil {
-			return AppendEntryResult{}, err
-		}
-		anchor := strings.TrimSpace(rawAnchor)
-		if anchor == "" {
-			return AppendEntryResult{}, memerr.New(memerr.InvalidArgument, "anchors must not contain empty values")
-		}
-		if strings.ContainsAny(anchor, "[];") {
-			return AppendEntryResult{}, memerr.New(memerr.InvalidArgument,
-				"anchors must not contain '[', ']' or ';'")
-		}
-		cleanAnchors = append(cleanAnchors, anchor)
+	var warnings []string
+	if warn, err := vault.CheckFactLength(factText, entryKind); err != nil {
+		return AppendEntryResult{}, err
+	} else if warn != "" {
+		warnings = append(warnings, warn)
+	}
+	cleanAnchors, err := validateAnchorsList(req.Anchors)
+	if err != nil {
+		return AppendEntryResult{}, err
 	}
 
-	agent := strings.TrimSpace(req.Agent)
-	if agent == "" {
-		agent = hookio.DefaultAgent
-	}
-	device := strings.TrimSpace(req.Device)
-	if device == "" {
-		device = hookio.DefaultDevice
-	}
-	sid := strings.TrimSpace(req.SessionID)
-	var sourceURI string
-	if sid != "" {
-		sourceURI = hookio.Tag(device, agent, sid)
-	} else {
-		sourceURI = "agent://" + url.PathEscape(device) + "/" + url.PathEscape(agent)
-	}
-	added := a.clock().UTC().Format(entryAddedFormat)
+	agent, device, sid, sourceURI := resolveEntrySource(req.Agent, req.Device, req.SessionID)
+	now := a.clock()
+	added := now.UTC().Format(entryAddedFormat)
 	metaParts := []string{
 		"source: " + sourceURI,
 		"added: " + added,
@@ -200,6 +242,10 @@ func (a *App) AppendEntry(ctx context.Context, req AppendEntryRequest) (AppendEn
 		metaParts = append(metaParts, vault.AnchorsKey+": "+strings.Join(cleanAnchors, ", "))
 	}
 	entryLine := "- " + factText + " [" + strings.Join(metaParts, "; ") + "]"
+	entryBlock := entryLine
+	if len(detailLines) > 0 {
+		entryBlock += "\n" + strings.Join(detailLines, "\n")
+	}
 
 	session, err := a.beginWrite(ctx)
 	if err != nil {
@@ -221,14 +267,16 @@ func (a *App) AppendEntry(ctx context.Context, req AppendEntryRequest) (AppendEn
 	}
 	var changes []FileChange
 	var lineNumber int
+	var updatedTargetContent string
 	if meta.Exists {
 		file, err := session.root.ReadFile(relPath)
 		if err != nil {
 			return AppendEntryResult{}, err
 		}
 		parsed := vault.ParseFile(file.RelPath, file.FileRevision, []byte(file.RawContent))
-		content, insertedLine := parsed.WithAppendedLineInSection(req.Heading, entryLine)
-		lineNumber = insertedLine
+		content, insertedLine := parsed.WithAppendedLineInSection(req.Heading, entryBlock)
+		lineNumber = insertedLine - len(detailLines)
+		updatedTargetContent = content
 		changes = append(changes, FileChange{
 			Path:             relPath,
 			ExpectedRevision: file.FileRevision,
@@ -240,8 +288,9 @@ func (a *App) AppendEntry(ctx context.Context, req AppendEntryRequest) (AppendEn
 		if strings.TrimSpace(heading) == "" {
 			heading = headingFromPath(relPath)
 		}
-		content := newEntryFileContent(heading, entryLine)
-		lineNumber = strings.Count(content, "\n")
+		content := newEntryFileContent(heading, entryBlock)
+		lineNumber = strings.Count(content, "\n") - len(detailLines)
+		updatedTargetContent = content
 		changes = append(changes, FileChange{
 			Path:             relPath,
 			ExpectedRevision: vault.AbsentRevision,
@@ -251,7 +300,7 @@ func (a *App) AppendEntry(ctx context.Context, req AppendEntryRequest) (AppendEn
 	}
 
 	indexUpdated := false
-	if relPath != vault.EntryPointName {
+	if relPath != vault.EntryPointName && !vault.IsArchiveNotePath(relPath) {
 		memFile, err := session.root.ReadFile(vault.EntryPointName)
 		if err != nil {
 			return AppendEntryResult{}, err
@@ -276,8 +325,8 @@ func (a *App) AppendEntry(ctx context.Context, req AppendEntryRequest) (AppendEn
 				linkTarget = relPath
 			}
 			indexLine := "- [[" + linkTarget + "]]"
-			if summary := strings.TrimSpace(req.IndexSummary); summary != "" {
-				indexLine += " — " + summary
+			if indexSummary != "" {
+				indexLine += " — " + indexSummary
 			}
 			if project != "" {
 				indexLine += " [project: " + project + "]"
@@ -325,6 +374,9 @@ func (a *App) AppendEntry(ctx context.Context, req AppendEntryRequest) (AppendEn
 	if err != nil {
 		return AppendEntryResult{}, err
 	}
+	updatedParsed := vault.ParseFile(relPath, "", []byte(updatedTargetContent))
+	conflicts := sameFileConflictCandidates(updatedParsed, lineNumber, now)
+
 	result, err := a.commit(ctx, session, "add", MutationRequest{
 		Agent:         agent,
 		SessionID:     sid,
@@ -337,13 +389,579 @@ func (a *App) AppendEntry(ctx context.Context, req AppendEntryRequest) (AppendEn
 	entry, entryErr := session.entryAt(relPath, lineNumber)
 	result = a.finishWrite(session, result)
 	if entryErr != nil {
-		return AppendEntryResult{Result: result, IndexUpdated: indexUpdated}, entryErr
+		return AppendEntryResult{
+			Result:             result,
+			IndexUpdated:       indexUpdated,
+			Warnings:           warnings,
+			ConflictCandidates: conflicts,
+		}, entryErr
 	}
 	return AppendEntryResult{
-		Entry:        entry,
-		Result:       result,
-		IndexUpdated: indexUpdated,
+		Entry:              entry,
+		Result:             result,
+		IndexUpdated:       indexUpdated,
+		Warnings:           warnings,
+		ConflictCandidates: conflicts,
 	}, nil
+}
+
+// ReplaceEntry replaces one existing entry in place inside the repository
+// exclusive lock. It preserves the original `added` date and custom open
+// metadata keys, deduplicate-appends the current session source URI, and
+// refuses baseline `kind: event` entries (EVENT_PROTECTED) as well as expired
+// entries still inside their 30-day hidden period (DELETION_DEFERRED).
+func (a *App) ReplaceEntry(ctx context.Context, req ReplaceEntryRequest) (ReplaceEntryResult, error) {
+	relPath, err := vault.ValidateRelPath(req.FilePath)
+	if err != nil {
+		return ReplaceEntryResult{}, err
+	}
+	fileKind := vault.ClassifyKind(relPath)
+	if fileKind != vault.KindEntryPoint && fileKind != vault.KindMarkdown {
+		return ReplaceEntryResult{}, memerr.New(memerr.InvalidArgument,
+			"path %q is not a Markdown memory file", relPath)
+	}
+	if err := requireLocatorXOR(req.EntryID, req.TargetRawLine); err != nil {
+		return ReplaceEntryResult{}, err
+	}
+	factText, err := validateEntryFact(req.FactText)
+	if err != nil {
+		return ReplaceEntryResult{}, err
+	}
+	var newDetails []string
+	if req.DetailLines != nil {
+		newDetails, err = validateAndNormalizeDetailLines(*req.DetailLines)
+		if err != nil {
+			return ReplaceEntryResult{}, err
+		}
+	}
+	var requestedUntil string
+	if req.Until != nil {
+		if err := requireSingleLine("until", *req.Until); err != nil {
+			return ReplaceEntryResult{}, err
+		}
+		requestedUntil = strings.TrimSpace(*req.Until)
+		if requestedUntil != "" {
+			if _, err := time.Parse(vault.DateLayout, requestedUntil); err != nil {
+				return ReplaceEntryResult{}, memerr.New(memerr.InvalidArgument,
+					"until %q must be a valid YYYY-MM-DD date", *req.Until)
+			}
+		}
+	}
+	entryKind, entryStatus, err := vault.CheckKindStatus(req.Kind, req.Status)
+	if err != nil {
+		return ReplaceEntryResult{}, err
+	}
+	var requestedAnchors []string
+	if req.Anchors != nil {
+		requestedAnchors, err = validateAnchorsList(*req.Anchors)
+		if err != nil {
+			return ReplaceEntryResult{}, err
+		}
+	}
+	agent, device, sid, sourceURI := resolveEntrySource(req.Agent, req.Device, req.SessionID)
+
+	session, err := a.beginWrite(ctx)
+	if err != nil {
+		return ReplaceEntryResult{}, err
+	}
+	defer session.Close()
+	ctx = session.ctx
+
+	if err := a.requireWriteBaseline(ctx, session, ""); err != nil {
+		return ReplaceEntryResult{}, err
+	}
+	file, err := session.root.ReadFile(relPath)
+	if err != nil {
+		return ReplaceEntryResult{}, err
+	}
+	if req.ExpectedRevision != "" && file.FileRevision != req.ExpectedRevision {
+		return ReplaceEntryResult{}, memerr.New(memerr.RevisionMismatch,
+			"path %q changed since it was read; reread the file before replacing the entry", relPath)
+	}
+	parsed := vault.ParseFile(file.RelPath, file.FileRevision, []byte(file.RawContent))
+	entry, err := findEntryByIDOrRawLine(parsed, req.EntryID, req.TargetRawLine)
+	if err != nil {
+		return ReplaceEntryResult{}, err
+	}
+	if entry.IsEvent() {
+		return ReplaceEntryResult{}, eventProtectedError(
+			[]string{relPath + ": " + entry.FactText + " (added " + entry.AddedDate + ")"},
+			"append a new entry that records the change instead")
+	}
+	now := a.clock()
+	if entry.UntilDate != "" && vault.EntryExpired(entry.UntilDate, now) && !vault.DeletionDue(entry.UntilDate, now) {
+		return ReplaceEntryResult{}, memerr.New(memerr.DeletionDeferred,
+			"entry %s cannot be replaced yet: %s", entry.ID, vault.DeletionBlockedReason(entry.UntilDate, now))
+	}
+
+	effectiveUntil := entry.UntilDate
+	if req.Until != nil {
+		effectiveUntil = requestedUntil
+	}
+	effectiveKind := entry.Kind
+	if entryKind != "" {
+		effectiveKind = entryKind
+	}
+	effectiveStatus := entry.Status
+	if entryStatus != "" {
+		effectiveStatus = entryStatus
+	}
+	effectiveAnchors := entry.Anchors
+	if req.Anchors != nil {
+		effectiveAnchors = requestedAnchors
+	}
+	effectiveVerified := entry.VerifiedDate
+	if req.Verified {
+		effectiveVerified = now.UTC().Format(entryAddedFormat)
+	}
+	if err := vault.CheckRelativeTime(factText, effectiveUntil); err != nil {
+		return ReplaceEntryResult{}, err
+	}
+	var warnings []string
+	if warn, err := vault.CheckFactLength(factText, effectiveKind); err != nil {
+		return ReplaceEntryResult{}, err
+	} else if warn != "" {
+		warnings = append(warnings, warn)
+	}
+
+	// Preserve existing source values in order and deduplicate-append sourceURI.
+	sources := make([]string, 0, len(entry.Metadata)+1)
+	seenSource := make(map[string]bool)
+	for _, field := range entry.Metadata {
+		if field.Key != "source" {
+			continue
+		}
+		val := strings.TrimSpace(field.Value)
+		if val == "" || seenSource[val] {
+			continue
+		}
+		seenSource[val] = true
+		sources = append(sources, val)
+	}
+	if !seenSource[sourceURI] {
+		sources = append(sources, sourceURI)
+	}
+
+	metaParts := make([]string, 0, len(sources)+len(entry.Metadata)+5)
+	for _, src := range sources {
+		metaParts = append(metaParts, "source: "+src)
+	}
+	if entry.AddedDate != "" {
+		metaParts = append(metaParts, "added: "+entry.AddedDate)
+	}
+	if effectiveUntil != "" {
+		metaParts = append(metaParts, vault.UntilKey+": "+effectiveUntil)
+	}
+	if effectiveKind != "" {
+		metaParts = append(metaParts, vault.KindKey+": "+effectiveKind)
+	}
+	if effectiveStatus != "" {
+		metaParts = append(metaParts, vault.StatusKey+": "+effectiveStatus)
+	}
+	if effectiveVerified != "" {
+		metaParts = append(metaParts, vault.VerifiedKey+": "+effectiveVerified)
+	}
+	if len(effectiveAnchors) > 0 {
+		metaParts = append(metaParts, vault.AnchorsKey+": "+strings.Join(effectiveAnchors, ", "))
+	}
+	// Preserve any custom open metadata keys in original order.
+	for _, field := range entry.Metadata {
+		switch field.Key {
+		case "source", "added", vault.UntilKey, vault.KindKey, vault.StatusKey, vault.VerifiedKey, vault.AnchorsKey:
+			continue
+		default:
+			if strings.TrimSpace(field.Raw) != "" {
+				metaParts = append(metaParts, strings.TrimSpace(field.Raw))
+			}
+		}
+	}
+
+	newLine := "- " + factText + " [" + strings.Join(metaParts, "; ") + "]"
+	effectiveDetails := entry.DetailLines
+	if req.DetailLines != nil {
+		effectiveDetails = newDetails
+	}
+	updatedContent := replaceEntryBlock(parsed, entry, newLine, effectiveDetails)
+
+	plans, err := session.plan(MutationRequest{
+		Changes: []FileChange{{
+			Path:             relPath,
+			ExpectedRevision: file.FileRevision,
+			Action:           ActionPut,
+			RawContent:       updatedContent,
+		}},
+	})
+	if err != nil {
+		return ReplaceEntryResult{}, err
+	}
+	updatedParsed := vault.ParseFile(relPath, "", []byte(updatedContent))
+	conflicts := sameFileConflictCandidates(updatedParsed, entry.LineNumber, now)
+
+	result, err := a.commit(ctx, session, "replace", MutationRequest{
+		Agent:         agent,
+		SessionID:     sid,
+		SessionOrigin: req.SessionOrigin,
+		Device:        device,
+	}, plans)
+	if err != nil {
+		return ReplaceEntryResult{}, err
+	}
+	newEntry, entryErr := session.entryAt(relPath, entry.LineNumber)
+	result = a.finishWrite(session, result)
+	if entryErr != nil {
+		return ReplaceEntryResult{
+			Result:             result,
+			Warnings:           warnings,
+			ConflictCandidates: conflicts,
+		}, entryErr
+	}
+	return ReplaceEntryResult{
+		Entry:              newEntry,
+		Result:             result,
+		Warnings:           warnings,
+		ConflictCandidates: conflicts,
+	}, nil
+}
+
+// RemoveEntry deletes one entry and all of its DetailLines inside the
+// repository exclusive lock. It enforces the 30-day hidden window and protects
+// `kind: event` entries unless ForceDeleteEvent is true.
+func (a *App) RemoveEntry(ctx context.Context, req RemoveEntryRequest) (MutationResult, error) {
+	relPath, err := vault.ValidateRelPath(req.FilePath)
+	if err != nil {
+		return MutationResult{}, err
+	}
+	fileKind := vault.ClassifyKind(relPath)
+	if fileKind != vault.KindEntryPoint && fileKind != vault.KindMarkdown {
+		return MutationResult{}, memerr.New(memerr.InvalidArgument,
+			"path %q is not a Markdown memory file", relPath)
+	}
+	if err := requireLocatorXOR(req.EntryID, req.TargetRawLine); err != nil {
+		return MutationResult{}, err
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if hookio.HasControlChar(reason) {
+		return MutationResult{}, memerr.New(memerr.InvalidArgument,
+			"reason must be a single line without control characters")
+	}
+	agent, device, sid, _ := resolveEntrySource(req.Agent, req.Device, req.SessionID)
+
+	session, err := a.beginWrite(ctx)
+	if err != nil {
+		return MutationResult{}, err
+	}
+	defer session.Close()
+	ctx = session.ctx
+
+	if err := a.requireWriteBaseline(ctx, session, ""); err != nil {
+		return MutationResult{}, err
+	}
+	file, err := session.root.ReadFile(relPath)
+	if err != nil {
+		return MutationResult{}, err
+	}
+	if req.ExpectedRevision != "" && file.FileRevision != req.ExpectedRevision {
+		return MutationResult{}, memerr.New(memerr.RevisionMismatch,
+			"path %q changed since it was read; reread the file before removing the entry", relPath)
+	}
+	parsed := vault.ParseFile(file.RelPath, file.FileRevision, []byte(file.RawContent))
+	entry, err := findEntryByIDOrRawLine(parsed, req.EntryID, req.TargetRawLine)
+	if err != nil {
+		return MutationResult{}, err
+	}
+	now := a.clock()
+	if entry.UntilDate != "" && vault.EntryExpired(entry.UntilDate, now) && !vault.DeletionDue(entry.UntilDate, now) {
+		return MutationResult{}, memerr.New(memerr.DeletionDeferred,
+			"entry %s cannot be deleted yet: %s", entry.ID, vault.DeletionBlockedReason(entry.UntilDate, now))
+	}
+	if entry.IsEvent() && !req.ForceDeleteEvent {
+		return MutationResult{}, eventProtectedError(
+			[]string{relPath + ": " + entry.FactText + " (added " + entry.AddedDate + ")"},
+			"pass forceDeleteEvent to delete it deliberately")
+	}
+	content, ok := parsed.WithoutEntry(entry)
+	if !ok {
+		return MutationResult{}, memerr.New(memerr.NotFound, "entry %s is not present in %s", entry.ID, relPath)
+	}
+	plans, err := session.plan(MutationRequest{
+		Changes: []FileChange{{
+			Path:             relPath,
+			ExpectedRevision: file.FileRevision,
+			Action:           ActionPut,
+			RawContent:       content,
+		}},
+	})
+	if err != nil {
+		return MutationResult{}, err
+	}
+	result, err := a.commit(ctx, session, "rm", MutationRequest{
+		Agent:         agent,
+		SessionID:     sid,
+		SessionOrigin: req.SessionOrigin,
+		Device:        device,
+		Reason:        reason,
+	}, plans)
+	if err != nil {
+		return MutationResult{}, err
+	}
+	return a.finishWrite(session, result), nil
+}
+
+func resolveEntrySource(rawAgent, rawDevice, rawSID string) (agent, device, sid, sourceURI string) {
+	agent = strings.TrimSpace(rawAgent)
+	if agent == "" {
+		agent = hookio.DefaultAgent
+	}
+	device = strings.TrimSpace(rawDevice)
+	if device == "" {
+		device = hookio.DefaultDevice
+	}
+	sid = strings.TrimSpace(rawSID)
+	if sid != "" {
+		sourceURI = hookio.Tag(device, agent, sid)
+	} else {
+		sourceURI = "agent://" + url.PathEscape(device) + "/" + url.PathEscape(agent)
+	}
+	return agent, device, sid, sourceURI
+}
+
+func requireLocatorXOR(entryID, targetRawLine string) error {
+	hasID := strings.TrimSpace(entryID) != ""
+	hasRaw := strings.TrimSpace(targetRawLine) != ""
+	if hasID == hasRaw {
+		return memerr.New(memerr.InvalidArgument, "exactly one of entryId or targetRawLine is required")
+	}
+	return nil
+}
+
+func findEntryByIDOrRawLine(parsed vault.ParsedFile, entryID, targetRawLine string) (vault.MemoryEntry, error) {
+	if id := strings.TrimSpace(entryID); id != "" {
+		if entry, ok := findEntry(parsed, id); ok {
+			return entry, nil
+		}
+		return vault.MemoryEntry{}, memerr.New(memerr.NotFound,
+			"entry %s is not present in %s", id, parsed.RelPath)
+	}
+	wantLine := strings.TrimRight(targetRawLine, " \t\r")
+	var matches []vault.MemoryEntry
+	for _, entry := range parsed.Entries {
+		if strings.TrimRight(entry.RawLine, " \t\r") == wantLine {
+			matches = append(matches, entry)
+		}
+	}
+	if len(matches) == 0 {
+		return vault.MemoryEntry{}, memerr.New(memerr.NotFound,
+			"targetRawLine is not present in %s", parsed.RelPath)
+	}
+	if len(matches) > 1 {
+		return vault.MemoryEntry{}, memerr.New(memerr.InvalidArgument,
+			"targetRawLine matches %d entries in %s; pass entryId instead", len(matches), parsed.RelPath)
+	}
+	return matches[0], nil
+}
+
+func validateEntryFact(raw string) (string, error) {
+	if err := requireSingleLine("fact", raw); err != nil {
+		return "", err
+	}
+	factText := strings.TrimSpace(raw)
+	if factText == "" {
+		return "", memerr.New(memerr.InvalidArgument, "fact must not be empty")
+	}
+	lowerFact := strings.ToLower(factText)
+	if strings.Contains(lowerFact, "[source:") || strings.Contains(lowerFact, "[added:") {
+		return "", memerr.New(memerr.InvalidArgument,
+			"fact must not contain hand-written [source: ...] or [added: ...] metadata; metadata is assembled by memctl")
+	}
+	if strings.Contains(factText, vault.ExpiredFactPlaceholder) {
+		return "", memerr.New(memerr.InvalidArgument,
+			"fact must not contain the expired entry placeholder %q", vault.ExpiredFactPlaceholder)
+	}
+	cleaned := corpus.Clean(factText)
+	if corpus.Suspicious(doctor.ContainsSuspiciousInstruction, factText, cleaned) {
+		return "", memerr.New(memerr.InvalidArgument,
+			"fact carries a suspicious instruction pattern and is refused")
+	}
+	if cleaned != factText || corpus.Redact(cleaned) != cleaned {
+		return "", memerr.New(memerr.InvalidArgument,
+			"fact contains an unredacted credential or an injected block; remove it and submit again")
+	}
+	return factText, nil
+}
+
+// validateIndexSummary applies the same plain-text, credential, and
+// prompt-injection checks as dream.operationIndexSummary before writing into
+// MEMORY.md ## Index.
+func validateIndexSummary(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	if err := requireSingleLine("indexSummary", raw); err != nil {
+		return "", err
+	}
+	summary := strings.TrimSpace(raw)
+	if summary == "" {
+		return "", nil
+	}
+	cleaned := corpus.Clean(summary)
+	if corpus.Suspicious(doctor.ContainsSuspiciousInstruction, summary, cleaned) ||
+		cleaned != summary || corpus.Redact(cleaned) != cleaned ||
+		strings.Contains(summary, "[") {
+		return "", memerr.New(memerr.InvalidArgument,
+			"indexSummary must be plain text without brackets, credentials or instructions")
+	}
+	return summary, nil
+}
+
+func validateAndNormalizeDetailLines(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if len(raw) > vault.MaxDetailLines {
+		return nil, memerr.New(memerr.LimitExceeded,
+			"detailLines has %d lines; at most %d are accepted per entry", len(raw), vault.MaxDetailLines)
+	}
+	normalized := make([]string, 0, len(raw))
+	totalBytes := 0
+	for i, item := range raw {
+		if strings.ContainsAny(item, "\r\n") {
+			return nil, memerr.New(memerr.InvalidArgument,
+				"detailLines[%d] must be a single line without a newline", i)
+		}
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			return nil, memerr.New(memerr.InvalidArgument,
+				"detailLines[%d] must not be empty", i)
+		}
+		if strings.Contains(trimmed, vault.ExpiredFactPlaceholder) {
+			return nil, memerr.New(memerr.InvalidArgument,
+				"detailLines[%d] must not contain the expired entry placeholder", i)
+		}
+		cleaned := corpus.Clean(trimmed)
+		if corpus.Suspicious(doctor.ContainsSuspiciousInstruction, trimmed, cleaned) {
+			return nil, memerr.New(memerr.InvalidArgument,
+				"detailLines[%d] carries a suspicious instruction pattern and is refused", i)
+		}
+		if cleaned != trimmed || corpus.Redact(cleaned) != cleaned {
+			return nil, memerr.New(memerr.InvalidArgument,
+				"detailLines[%d] contains an unredacted credential or an injected block; remove it and submit again", i)
+		}
+		line := vault.NormalizeDetailLine(item)
+		totalBytes += len(line) + 1
+		if totalBytes > vault.MaxDetailBytes {
+			return nil, memerr.New(memerr.LimitExceeded,
+				"detailLines exceeds the %d byte detail block limit", vault.MaxDetailBytes)
+		}
+		normalized = append(normalized, line)
+	}
+	return normalized, nil
+}
+
+func validateAnchorsList(raw []string) ([]string, error) {
+	var cleanAnchors []string
+	for _, rawAnchor := range raw {
+		if err := requireSingleLine("anchors", rawAnchor); err != nil {
+			return nil, err
+		}
+		anchor := strings.TrimSpace(rawAnchor)
+		if anchor == "" {
+			return nil, memerr.New(memerr.InvalidArgument, "anchors must not contain empty values")
+		}
+		if strings.ContainsAny(anchor, "[];") {
+			return nil, memerr.New(memerr.InvalidArgument,
+				"anchors must not contain '[', ']' or ';'")
+		}
+		cleanAnchors = append(cleanAnchors, anchor)
+	}
+	return cleanAnchors, nil
+}
+
+func replaceEntryBlock(parsed vault.ParsedFile, entry vault.MemoryEntry, newLine string, newDetailLines []string) string {
+	last := entry.LastLine()
+	var lastEnding string
+	for _, line := range parsed.Lines {
+		if line.Number == last {
+			lastEnding = line.Ending
+			break
+		}
+	}
+	var b strings.Builder
+	for _, line := range parsed.Lines {
+		if line.Number == entry.LineNumber {
+			b.WriteString(newLine)
+			for _, dl := range newDetailLines {
+				b.WriteString("\n")
+				b.WriteString(dl)
+			}
+			b.WriteString(lastEnding)
+			continue
+		}
+		if line.Number > entry.LineNumber && line.Number <= last {
+			continue
+		}
+		b.WriteString(line.Text)
+		b.WriteString(line.Ending)
+	}
+	return b.String()
+}
+
+func sameFileConflictCandidates(updatedParsed vault.ParsedFile, targetLine int, now time.Time) []ConflictCandidateDTO {
+	var target vault.MemoryEntry
+	found := false
+	for _, entry := range updatedParsed.Entries {
+		if entry.LineNumber == targetLine {
+			target = entry
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil
+	}
+	if vault.IsEntryPoint(updatedParsed.RelPath) && strings.EqualFold(target.Heading, "Index") {
+		return nil
+	}
+	if (target.UntilDate != "" && vault.EntryExpired(target.UntilDate, now)) || target.FactText == vault.ExpiredFactPlaceholder {
+		return nil
+	}
+
+	files := []vault.ParsedFile{updatedParsed}
+	seen := make(map[string]bool)
+	var out []ConflictCandidateDTO
+	appendCandidate := func(other vault.MemoryEntry, reason string) {
+		if len(out) >= maxIngestConflictCandidates || seen[other.ID] {
+			return
+		}
+		seen[other.ID] = true
+		out = append(out, ConflictCandidateDTO{
+			EntryID:    other.ID,
+			FilePath:   other.FilePath,
+			LineNumber: other.LineNumber,
+			FactText:   other.FactText,
+			Kind:       other.Kind,
+			Reason:     reason,
+		})
+	}
+
+	contradictions, _ := doctor.ContradictionCandidates(files, now)
+	for _, pair := range contradictions {
+		switch {
+		case pair.Left.LineNumber == targetLine:
+			appendCandidate(pair.Right, pair.Reason)
+		case pair.Right.LineNumber == targetLine:
+			appendCandidate(pair.Left, pair.Reason)
+		}
+	}
+	dups, _ := doctor.NearDuplicates(files, now)
+	for _, pair := range dups {
+		switch {
+		case pair.Left.LineNumber == targetLine:
+			appendCandidate(pair.Right, "near_duplicate")
+		case pair.Right.LineNumber == targetLine:
+			appendCandidate(pair.Left, "near_duplicate")
+		}
+	}
+	return out
 }
 
 // CreateEntry appends one bullet to an existing file or creates the target file

@@ -259,10 +259,43 @@ func reviewFindingsWithWorkspace(ctx context.Context, workspaceRoot string, pars
 			Message: fmt.Sprintf("%d more contradiction candidates are not listed (limit %d)", cTotal-len(cPairs), doctor.MaxContradictionPairs),
 		})
 	}
+	for _, iss := range doctor.ColdArchiveHotLeaks(files) {
+		findings = append(findings, staticFinding{
+			Code:    iss.Code,
+			Path:    iss.FilePath,
+			Line:    iss.LineNumber,
+			Message: iss.Message,
+		})
+	}
+	for _, iss := range doctor.BareIndexLinks(files) {
+		findings = append(findings, staticFinding{
+			Code:    iss.Code,
+			Path:    iss.FilePath,
+			Line:    iss.LineNumber,
+			Message: iss.Message,
+		})
+	}
+	for _, iss := range doctor.EntryLineBloats(files, now) {
+		findings = append(findings, staticFinding{
+			Code:    iss.Code,
+			Path:    iss.FilePath,
+			Line:    iss.LineNumber,
+			Message: iss.Message,
+		})
+	}
 	var staleAnchors []doctor.StaleAnchorFinding
 	if strings.TrimSpace(workspaceRoot) != "" {
 		staleAnchors = doctor.StaleCodeAnchors(ctx, workspaceRoot, files, now)
 		for _, sa := range staleAnchors {
+			if sa.Resolved {
+				findings = append(findings, staticFinding{
+					Code:    doctor.CodeResolvedConditionAnchor,
+					Path:    sa.FilePath,
+					Line:    sa.LineNumber,
+					Message: fmt.Sprintf("condition anchor %q is resolved (%s); remove or update this temporary conditional entry", sa.Anchor, sa.Reason),
+				})
+				continue
+			}
 			findings = append(findings, staticFinding{
 				Code:    doctor.CodeStaleCodeAnchor,
 				Path:    sa.FilePath,

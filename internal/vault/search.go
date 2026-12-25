@@ -20,6 +20,34 @@ const (
 	bm25B  = 0.3
 )
 
+// Retrieval strength multipliers gamma(e) applied to BM25 scores (OD-03).
+const (
+	TierMultiplierActive     = 1.00
+	TierMultiplierEvent      = 0.85
+	TierMultiplierHypothesis = 0.75
+	TierMultiplierArchive    = 0.45
+)
+
+func entryTierMultiplier(entry MemoryEntry) float64 {
+	if IsArchiveNotePath(entry.FilePath) {
+		return TierMultiplierArchive
+	}
+	if entry.Status == StatusHypothesis {
+		return TierMultiplierHypothesis
+	}
+	if entry.IsEvent() {
+		return TierMultiplierEvent
+	}
+	return TierMultiplierActive
+}
+
+func searchFilePathText(relPath string) string {
+	if IsArchiveNotePath(relPath) {
+		return archiveSearchStem(relPath)
+	}
+	return relPath
+}
+
 // SearchField represents one weighted text field of a searchable document.
 type SearchField struct {
 	Text   string
@@ -450,10 +478,15 @@ func RecencyBoost(addedDate string, now time.Time) float64 {
 }
 
 func filePathStemTokenCount(relPath string) int {
-	trimmed := strings.TrimPrefix(relPath, "notes/")
-	ext := path.Ext(trimmed)
-	if ext != "" {
-		trimmed = strings.TrimSuffix(trimmed, ext)
+	trimmed := relPath
+	if IsArchiveNotePath(relPath) {
+		trimmed = archiveSearchStem(relPath)
+	} else {
+		trimmed = strings.TrimPrefix(relPath, "notes/")
+		ext := path.Ext(trimmed)
+		if ext != "" {
+			trimmed = strings.TrimSuffix(trimmed, ext)
+		}
 	}
 	toks := Tokenize(trimmed)
 	if len(toks) == 0 {
@@ -469,7 +502,7 @@ func entrySearchFields(entry MemoryEntry) []SearchField {
 	}
 	return []SearchField{
 		{
-			Text:           entry.FilePath,
+			Text:           searchFilePathText(entry.FilePath),
 			Weight:         WeightFilePath,
 			LengthOverride: filePathStemTokenCount(entry.FilePath),
 		},
@@ -674,7 +707,7 @@ func RankEntries(entries []MemoryEntry, query string, now time.Time) []ScoredEnt
 		}
 		scored = append(scored, ScoredEntry{
 			Entry:     entries[i],
-			Score:     rs.Score,
+			Score:     rs.Score * entryTierMultiplier(entries[i]),
 			FullMatch: rs.FullMatch,
 			Coverage:  rs.Coverage,
 		})

@@ -114,19 +114,19 @@ func tryAutoMergeAppend(relPath, base, onto, replayed string) (string, bool) {
 	}
 
 	addedLines := replayedLines[prefixLen : len(replayedLines)-suffixLen]
-	headingLine, bullets, ok := parseAddedBulletLines(addedLines)
+	headingLine, blocks, ok := parseAddedBulletLines(addedLines)
 	if !ok {
 		return "", false
 	}
 
 	current := onto
 	if headingLine != "" {
-		for _, bullet := range bullets {
-			if ontoHasExactLine(current, bullet) {
+		for _, block := range blocks {
+			if ontoHasExactBlock(current, block) {
 				continue
 			}
 			parsed := vault.ParseFile(relPath, "", []byte(current))
-			current, _ = parsed.WithAppendedLineInSection(headingLine, bullet)
+			current, _ = parsed.WithAppendedLineInSection(headingLine, block)
 		}
 	} else {
 		baseParsed := vault.ParseFile(relPath, "", []byte(base))
@@ -135,23 +135,23 @@ func tryAutoMergeAppend(relPath, base, onto, replayed string) (string, bool) {
 			if !vault.ParseFile(relPath, "", []byte(current)).HasHeading(sectionHeading) {
 				return "", false
 			}
-			for _, bullet := range bullets {
-				if ontoHasExactLine(current, bullet) || ontoIndexHasLink(relPath, current, bullet) {
+			for _, block := range blocks {
+				if ontoHasExactBlock(current, block) || (!strings.Contains(block, "\n") && strings.EqualFold(strings.TrimSpace(sectionHeading), "## Index") && ontoIndexHasLink(relPath, current, block)) {
 					continue
 				}
 				parsed := vault.ParseFile(relPath, "", []byte(current))
-				current, _ = parsed.WithAppendedLineInSection(sectionHeading, bullet)
+				current, _ = parsed.WithAppendedLineInSection(sectionHeading, block)
 			}
 		} else {
 			if prefixLen != len(baseLines) {
 				return "", false
 			}
-			for _, bullet := range bullets {
-				if ontoHasExactLine(current, bullet) {
+			for _, block := range blocks {
+				if ontoHasExactBlock(current, block) {
 					continue
 				}
 				parsed := vault.ParseFile(relPath, "", []byte(current))
-				current, _ = parsed.WithAppendedLine(bullet)
+				current, _ = parsed.WithAppendedLine(block)
 			}
 		}
 	}
@@ -173,39 +173,60 @@ func splitNormalizedLines(text string) []string {
 	return strings.Split(normalized, "\n")
 }
 
-func parseAddedBulletLines(lines []string) (headingLine string, bullets []string, ok bool) {
-	var nonBlank []string
-	for _, line := range lines {
-		if strings.TrimSpace(line) != "" {
-			nonBlank = append(nonBlank, line)
-		}
+// parseAddedBulletLines groups an added section heading (if present) and one or
+// more `- ` bullet blocks, each carrying its immediately following non-blank
+// detail lines (matching vault.IsDetailIndent).
+func parseAddedBulletLines(lines []string) (headingLine string, blocks []string, ok bool) {
+	idx := 0
+	for idx < len(lines) && strings.TrimSpace(lines[idx]) == "" {
+		idx++
 	}
-	if len(nonBlank) == 0 {
+	if idx >= len(lines) {
 		return "", nil, false
 	}
 
-	idx := 0
-	if vault.IsHeadingLine(nonBlank[0]) {
-		headingLine = strings.TrimSpace(nonBlank[0])
-		idx = 1
+	if vault.IsHeadingLine(lines[idx]) {
+		headingLine = strings.TrimSpace(lines[idx])
+		idx++
 	}
-	for ; idx < len(nonBlank); idx++ {
-		line := nonBlank[idx]
+	for idx < len(lines) {
+		if strings.TrimSpace(lines[idx]) == "" {
+			idx++
+			continue
+		}
+		line := lines[idx]
 		if !strings.HasPrefix(line, "- ") {
 			return "", nil, false
 		}
-		bullets = append(bullets, line)
+		block := []string{line}
+		idx++
+		for idx < len(lines) && strings.TrimSpace(lines[idx]) != "" && vault.IsDetailIndent(lines[idx]) {
+			block = append(block, lines[idx])
+			idx++
+		}
+		blocks = append(blocks, strings.Join(block, "\n"))
 	}
-	if len(bullets) == 0 {
+	if len(blocks) == 0 {
 		return "", nil, false
 	}
-	return headingLine, bullets, true
+	return headingLine, blocks, true
 }
 
-func ontoHasExactLine(onto, bullet string) bool {
-	target := strings.TrimSpace(bullet)
-	for _, line := range splitNormalizedLines(onto) {
-		if strings.TrimSpace(line) == target {
+func ontoHasExactBlock(onto, block string) bool {
+	ontoLines := splitNormalizedLines(onto)
+	blockLines := splitNormalizedLines(block)
+	if len(blockLines) == 0 || len(blockLines) > len(ontoLines) {
+		return false
+	}
+	for i := 0; i <= len(ontoLines)-len(blockLines); i++ {
+		matched := true
+		for j := range blockLines {
+			if strings.TrimRight(ontoLines[i+j], " \t") != strings.TrimRight(blockLines[j], " \t") {
+				matched = false
+				break
+			}
+		}
+		if matched {
 			return true
 		}
 	}
@@ -214,6 +235,14 @@ func ontoHasExactLine(onto, bullet string) bool {
 
 func ontoIndexHasLink(relPath, onto, bullet string) bool {
 	if relPath != vault.EntryPointName {
+		return false
+	}
+	trimmed := strings.TrimSpace(bullet)
+	if !strings.HasPrefix(trimmed, "- ") {
+		return false
+	}
+	body := strings.TrimSpace(trimmed[2:])
+	if !strings.HasPrefix(body, "[[") {
 		return false
 	}
 	bulletParsed := vault.ParseFile(relPath, "", []byte(bullet+"\n"))

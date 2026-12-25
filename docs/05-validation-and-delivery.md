@@ -24,7 +24,8 @@ references: [memctl-contracts, memctl-workflows, memctl-cli-ui]
 | G：GitHub Actions Dreaming（已按 Wave 1 退役） | 远端分支触发、多步结构化整理 worker、4 家内置模型提供商、`--init-workflow` | 已由 Wave 1 整体退役；远端分支协议、工作流模板与内置提供商客户端已移除，保留 `.github` 写入禁区；历史验收归档见 `docs/validation/stage-g.md` |
 | H：跨会话新记忆提炼 | 本地会话确定性蒸馏与脱敏缓存、本地当前 Agent 交互式整理（`dream --prepare`/`--propose` 与 MCP 工具）、来源绑定守卫 | 正则脱敏与可疑指令过滤、`sessionIndices` 来源绑定校验、30 天删除闸门、本地提案生成与消费流程验收通过 |
 | I：记忆架构止血与读侧/原语演进 | P0 读写生命周期与蒸馏守卫止血、P1 最小安全写原语与无锁快照读及预算化项目注入、P2 分词 BM25 检索与单轨本地 Dreaming 纠错、P3 块级条目模型与膨胀诊断 | P0–P3 各步单元与集成回归测试、跨包宿主注册表一致性检查与 `gofmt` 闸门全部通过；具体步骤见阶段 I 实施顺序 |
-| Wave 1–4：Dreaming 去远端化、防腐与检索评测（本地已实现、未提交） | Wave 1 退役远端轨道并补齐静态基线归并原语；Wave 2 修复 `corpus`/`dream`/`session` 7 项缺陷；Wave 3 落地写时相对时间守卫、代码锚点 `anchors`、假设老化与 `PreCompact` 抢救；Wave 4 落地检索评测基准、`doctor --telemetry` 与 `scripts/dream-headless.sh` 无头异步调度 | 详列于 [20. Dreaming 去远端化、记忆防腐与检索评测演进方案](./20-dream-v2-antirot-and-eval-plan.md)；当前工作区已实现并通过局部单元/集成/评测测试，待维护者审阅并提交 |
+| Wave 1–4：Dreaming 去远端化、防腐与检索评测 | Wave 1 退役远端轨道并补齐静态基线归并原语；Wave 2 修复 `corpus`/`dream`/`session` 7 项缺陷；Wave 3 落地写时相对时间守卫、代码锚点 `anchors`、假设老化与 `PreCompact` 抢救；Wave 4 落地检索评测基准、`doctor --telemetry` 与 `scripts/dream-headless.sh` 无头异步调度 | 已落地于 `v0.19.0`，详列于 [20. Dreaming 去远端化、记忆防腐与检索评测演进方案](./20-dream-v2-antirot-and-eval-plan.md) |
+| Plan 21（`T150`）：条目级写原语、一等冷归档与检索分层（Wave 1a–3） | Wave 1a 落地 `add --detail`、`600 B`/`1,200 B` 行长守卫、写时冲突反馈、`automerge` 块级重放、CLI `replace`/`rm` 与 MCP `memory_replace`/`memory_delete`；Wave 1b 落地一等冷归档 `vault/tier.go`、一跳入链项目归属继承、BM25 四档乘数 `gamma(e)` 与 `--scope`、单通道无损 `archive_entries`；Wave 2 落地 `SessionStart` 净化、文件级基线 `ApplyDream` 与 `MEMORY.md` `## Index` 合并、`projects.json` 跨项目工作区回查、冲突对置顶与 `reclassifyEventReason`；Wave 3 落地 `COLD_ARCHIVE_HOT_LEAK` / `BARE_INDEX_LINK` / `ENTRY_LINE_BLOAT`、跨文件 `CONTRADICTION_CANDIDATE`、`!anchor` 条件锚点、假设转正多会话门控与遥测冷热密度摘要 | 已实现并完成 Layer A/B 验收（待复审与提交），详列于 [21. 条目级写原语、一等冷归档与检索分层演进方案](./21-curation-primitives-and-archive-tier-plan.md) |
 
 这些阶段是实现与开放顺序，不删除原定功能。每个平台、宿主及插件版本独立记录验证结果；某一组合失败不以关闭保护机制换取「支持」。以下小节定义全项目的完整实施顺序、前置依赖、交付边界与验收映射；实际执行进度、任务拆分与验证证据统一在 [STATUS.md](./STATUS.md) 维护。`A-1` 等是阶段步骤，`F01` 等是验收场景，两者不混用。
 
@@ -177,6 +178,9 @@ references: [memctl-contracts, memctl-workflows, memctl-cli-ui]
 | W05 | 提交成功后、完成标记写入前强杀 | 通过事务 ID 识别已有提交，不重复应用 |
 | W06 | 恢复前用户另改一个受影响文件 | 拒绝覆盖新内容，显示需人工处理的路径 |
 | W07 | Git hook 改动计划外文件或提交失败 | 不夹带未知变化；记录真实副作用，不能返回无变化假象 |
+| W08 | `add --detail` 创建多行步骤条目，多机并发 `add --detail` 触发 `rebase` 自动合并；写入 `> 600 B`、`> 1,200 B` 及 `kind: event > 600 B` 条目；追加与同文件既有条目冲突的新条目 | 子块按 2 空格缩进写入且 `automerge` 无冲突合并两个条目块；`601–1,200 B` 常规条目成功并返回 `warnings`，超硬限返回 `LIMIT_EXCEEDED`；同文件冲突在 `conflictCandidates` 返回旧条目 `entryId` 与原因 |
+| W09 | CLI `replace`/`rm` 与 MCP `memory_replace`/`memory_delete` 按 `entryId` 或 `targetRawLine` 原位更新状态、增删 `detailLines`、盖章 `verified`、删除待办；并发改同文件不同条目与同一条目；触碰 `kind: event` 或未满 30 天隐藏期的到期条目 | 原位更新保留原 `added` 并去重追加新 `source`；不同条目锁内串行均成功，同一条目二次修改返回 `NOT_FOUND` 不误覆写；`event` 与隐藏期内条目分别返回 `EVENT_PROTECTED`（仅 CLI `rm --force-delete-event` 可强制移除）与 `DELETION_DEFERRED` |
+| F05 | 含活跃主题 `notes/svc.md`（根索引标 `[project: my-svc]` 并单向链接 `[[notes/archive-svc-p1]]`）与冷归档 `notes/archive-svc-p1.md`（`30 KiB` 历史 `event`）的仓库，执行 `start`、`add notes/archive-svc-p1.md`、`doctor`、`entries --q`（`scope=all\|active\|archive`）与 `entries --project my-svc --q` | `start` 热面板 `0` 条归档泄漏；`add` 归档不改写 `MEMORY.md` `## Index`；`30 KiB` 归档不报 `TOPIC_BLOAT`（超 `48 KiB` 才报）；同词命中时活跃 `state` 评分高于归档 `event`；`--project my-svc` 经一跳入链检索到 `notes/archive-svc-p1.md` |
 | G01 | 空目录无远端初始化、重复初始化 | 一次首笔提交，重复执行不改变已有文件和配置 |
 | G02 | 第二设备接入含历史的私有远端 | 克隆相同历史，建立正确 upstream，不产生独立根提交 |
 | G03 | 空远端、无 upstream、错误 URL、无默认分支、鉴权失败 | 分别进入正确分支；访问失败不当作空远端或内容冲突 |
@@ -227,11 +231,15 @@ references: [memctl-contracts, memctl-workflows, memctl-cli-ui]
 | I08 | pi 安装计划与提示 | 原生缺失且无旧条目时不写 `hooks.yaml`，输出 npm 与本地目录提示；旧条目保留并标记 legacy；旧条目存在但插件缺失时 `needs_attention` |
 | I09 | pi 包安装 | `npm pack` 文件清单正确；隔离 `PI_CODING_AGENT_DIR` 下本地目录安装、`pi list`、卸载可用；无依赖和安装脚本 |
 | I10 | pi 版本与降级 | 低于下界或无法解析的 pi 版本不被报告为 `configured`；`sections` 缺失时回退，不静默失效 |
-| `M01–M15` | MCP 记忆工具：协议、工具与注解、沙箱独立性、探测 | 逐项定义见 [MCP 记忆工具的验收矩阵](./09-mcp-memory-tools.md#61-矩阵) |
+| H16 | 项目含未到期 `status: hypothesis`、函数符号已删除的 `anchors: pkg/a.go#RemovedFn` 条目及带 `3` 行 `DetailLines` 的 `procedural` 条目时运行 `memctl start` | `hypothesis` 不出现在项目面板正文而在尾部输出单行计数；失锚条目排至面板尾部并带 `[STALE_ANCHOR: pkg/a.go#RemovedFn]` 前缀；`procedural` 行尾带 `(+3 detail lines; read ...)` 提示；跨会话静态前缀字节保持稳定 |
+| D09 | 单次 `dream --propose` 的 `operations[]` 混合提交 `append_entry`、`replace_entry`、`delete_entry` 与 `archive_entries`（迁入新建 `notes/archive-app-p1.md` 的 `kind: event`）并执行 `--apply` | 单提案生成 `status: "ready"`：源热文件自动补齐 `历史归档：[[notes/archive-app-p1]]`，`MEMORY.md` `## Index` 不含归档链接，`EventRemovals` 守恒校验通过，一次 `--apply` 原子完成浓缩与分卷 |
+| D10 | 生成针对 `notes/proj-a.md` 的待审提案后，另一会话执行 `memctl add notes/proj-b.md --project proj-b`（更新 `MEMORY.md` `## Index`），再对 `proj-a` 提案执行 `dream --apply` | `dream --list` 显示 `headDrifted: true`、`targetDrifted: false`；`dream --apply` 成功合入 `notes/proj-a.md` 并无损保留 `MEMORY.md` 新增的 `proj-b` 索引行，不报 `PROPOSAL_STALE` |
+| `M01–M16` | MCP 记忆工具：协议、8 工具与注解、沙箱独立性、探测 | 逐项定义见 [MCP 记忆工具的验收矩阵](./09-mcp-memory-tools.md#61-矩阵) |
 | `X01–X03` | Delta 宿主：无 Hook 时的会话身份与适配器输出 | 逐项定义见 [Delta 宿主接入的验收](./13-delta-integration.md#6-验收) |
 | `V-OMP-01–V-OMP-06` | OMP 宿主：插件链接、`--agent omp` 生命周期、会话蒸馏、SID 回退与适配器状态 | 逐项定义见 [OMP 宿主接入的验收](./17-omp-integration.md#5-验证矩阵与完成条件)；`T134` 已通过 `V-OMP-04` 与蒸馏、SID、适配器项，其余见该文 §6 |
 | `X10–X14` | Delta 会话蒸馏：项目根归一化、当前线程采集与失败降级 | 逐项定义见 [Delta 会话蒸馏适配的验收](./15-delta-corpus-adaptation.md#8-验收)；`T127` 已全部通过 |
-| R01 | 仅复制二进制到空 HOME，保留系统 Git | 默认指引（精简至 `≤ 30` 行、`≤ 1,500 B`，当前 `25` 行 / `1,459 B`）、UI、模板可用，不依赖独立 INSTRUCTIONS.md；默认指引含受管禁改红线（禁止直接编辑记忆文件或手动运行 Git）、收尾前写入持久事实的正负向边界、`memctl add` / `memory_append` 单条追加优先规则（写操作串行且禁裸相对时间词）、三要素写法（规则/结论 + 实测验证依据 + 常见陷阱警告，及 2 空格缩进子步骤）、`--status hypothesis` 与 `--kind event` 用法、条目失效的判定规则（状态型改写、事件型追加、禁止 changelog）、批量整理走 Dreaming 提案的规定（`--prepare` → `--propose`，确认前不改主库、不自行 `--apply`）与跨主题互链规则（链接目标可以是任意受管文件，不限于 `MEMORY.md`） |
+| R01 | 仅复制二进制到空 HOME，保留系统 Git | 默认指引（精简至 `≤ 30` 行、`≤ 1,500 B`，当前 `24` 行 / `1,472 B`）、UI、模板可用，不依赖独立 INSTRUCTIONS.md；默认指引含受管禁改红线（禁止直接编辑记忆文件或手动运行 Git）、收尾前写入持久事实的正负向边界、`memctl add --detail` / `replace` / `rm` 与对应 MCP 工具规则（写操作串行且禁裸相对时间词）、三要素写法（规则/结论 + 实测验证依据 + 常见陷阱警告，及 2 空格缩进子步骤）、`--status hypothesis` 与 `--kind event` 用法、条目失效的判定规则（状态型改写、事件型追加、禁止 changelog）、批量整理走 Dreaming 提案的规定（`--prepare` → `--propose`，确认前不改主库、不自行 `--apply`）与跨主题互链规则（链接目标可以是任意受管文件，不限于 `MEMORY.md`） |
+| R07 | 仓库含根索引指向 `notes/archive-*`、无摘要裸索引链接、`750 B` 超长单行、`MEMORY.md` 与 `notes/app.md` 端口冲突、以及工作区已删除 `!internal/old.go` 的条件锚点时运行 `doctor --workspace` | 准确输出 `COLD_ARCHIVE_HOT_LEAK`、`BARE_INDEX_LINK`、`ENTRY_LINE_BLOAT`、跨文件 `CONTRADICTION_CANDIDATE` 与 `RESOLVED_CONDITION_ANCHOR`（冷归档与活跃文件间的历史差异不误报跨文件冲突） |
 | R02 | 无 Git、前置条件缺失、凭据环境缺失 | 分别给出针对性错误；不影响无关功能 |
 | R03 | 干净检出后使用已记录工具链构建，执行 `version/help` 与未知命令 | 实际构建与测试入口可用；version/help 不访问仓库、不要求 Git 或 Node.js；未知命令返回用法错误，无占位成功结果 |
 | R04 | 在合成诊断仓库运行 `doctor [--workspace DIR]` / `doctor --telemetry`，对比执行前后文件与 Git 状态 | 诊断级别、路径和计数符合契约（含 `UNCONFIRMED_HYPOTHESIS`、`STALE_HYPOTHESIS`、`STALE_CODE_ANCHOR`、`CONTRADICTION_CANDIDATE`、`TOPIC_BLOAT` 与 `NEAR_DUPLICATE` 非阻塞 `warning`）；error 返回 1，仅 warning/info 返回 0；只读检查不改变记忆内容、Git 索引或 HEAD；`doctor --telemetry` 只读汇总 `$STATE/repos/<repoId>/telemetry/` 脱敏指标 |

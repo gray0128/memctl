@@ -168,10 +168,26 @@ func linkWarnings(work map[string]workFile, changes []Change) []string {
 // no file changes bind the reviewed corpus digests so distinct batches produce
 // distinct hashes.
 func proposalPatchHash(changes []Change, digests []CorpusDigest) string {
+	return proposalPatchHashWithEvents(changes, digests, nil)
+}
+
+func proposalPatchHashWithEvents(changes []Change, digests []CorpusDigest, allowedEventRemovals []string) string {
+	base := ""
 	if len(changes) > 0 {
-		return patchHash(changes)
+		base = patchHash(changes)
+	} else {
+		base = reviewPatchHash(digests)
 	}
-	return reviewPatchHash(digests)
+	if len(allowedEventRemovals) == 0 {
+		return base
+	}
+	hash := sha256.New()
+	writeHashField(hash, []byte("memctl-dream-event-reclassify-v1"))
+	writeHashField(hash, []byte(base))
+	for _, sig := range allowedEventRemovals {
+		writeHashField(hash, []byte(sig))
+	}
+	return "sha256:" + hex.EncodeToString(hash.Sum(nil))
 }
 
 // patchHash binds the ordered change list and every planned revision. Applying

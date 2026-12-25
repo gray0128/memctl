@@ -163,20 +163,29 @@ type TelemetryTokenCount struct {
 	Count int    `json:"count"`
 }
 
+// IndexEntryInfo describes one active file's MEMORY.md ## Index metadata
+// for telemetry hot-residency diagnostics.
+type IndexEntryInfo struct {
+	HasSummary    bool
+	HasProjectTag bool
+}
+
 // TelemetrySummary aggregates anonymized search and read metrics over a
 // lookback window.
 type TelemetrySummary struct {
-	Days                   int                   `json:"days"`
-	Since                  string                `json:"since"`
-	Until                  string                `json:"until"`
-	TotalSearches          int                   `json:"totalSearches"`
-	TotalReads             int                   `json:"totalReads"`
-	ZeroHitSearches        int                   `json:"zeroHitSearches"`
-	ZeroHitRate            float64               `json:"zeroHitRate"`
-	QueryReformulationRate float64               `json:"queryReformulationRate"`
-	SearchToReadRate       float64               `json:"searchToReadRate"`
-	TopZeroHitTokens       []TelemetryTokenCount `json:"topZeroHitTokens"`
-	ChannelCounts          map[string]int        `json:"channelCounts"`
+	Days                             int                   `json:"days"`
+	Since                            string                `json:"since"`
+	Until                            string                `json:"until"`
+	TotalSearches                    int                   `json:"totalSearches"`
+	TotalReads                       int                   `json:"totalReads"`
+	ZeroHitSearches                  int                   `json:"zeroHitSearches"`
+	ZeroHitRate                      float64               `json:"zeroHitRate"`
+	QueryReformulationRate           float64               `json:"queryReformulationRate"`
+	SearchToReadRate                 float64               `json:"searchToReadRate"`
+	TopZeroHitTokens                 []TelemetryTokenCount `json:"topZeroHitTokens"`
+	ChannelCounts                    map[string]int        `json:"channelCounts"`
+	HotFilesZeroSearchHits           []string              `json:"hotFilesZeroSearchHits,omitempty"`
+	HighReadUnindexedOrUntaggedFiles []string              `json:"highReadUnindexedOrUntaggedFiles,omitempty"`
 }
 
 // RecordSearch appends one anonymized search event to the daily JSONL log
@@ -348,9 +357,9 @@ func parseTelemetryFilenameDate(name string) (time.Time, bool) {
 	return parsed.UTC(), true
 }
 
-// SummarizeTelemetry reads daily JSONL telemetry logs in [now - days, now]
-// without mutating any files and computes the summary metrics.
-func SummarizeTelemetry(stateDir, repoID string, now time.Time, days int) TelemetrySummary {
+// LoadTelemetryEvents reads all valid search and read telemetry events in
+// [now - days, now] without mutating any files.
+func LoadTelemetryEvents(stateDir, repoID string, now time.Time, days int) []TelemetryEvent {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -362,30 +371,16 @@ func SummarizeTelemetry(stateDir, repoID string, now time.Time, days int) Teleme
 	sinceDate := windowStart.Format("2006-01-02")
 	untilDate := nowUTC.Format("2006-01-02")
 
-	summary := TelemetrySummary{
-		Days:             days,
-		Since:            sinceDate,
-		Until:            untilDate,
-		TopZeroHitTokens: []TelemetryTokenCount{},
-		ChannelCounts:    map[string]int{},
-	}
-
 	dir := TelemetryDir(stateDir, repoID)
 	if dir == "" {
-		return summary
+		return nil
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return summary
+		return nil
 	}
 
-	type timedEvent struct {
-		ev TelemetryEvent
-		ts time.Time
-	}
-	var searches []timedEvent
-	var reads []timedEvent
-
+	var events []TelemetryEvent
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -417,21 +412,118 @@ func SummarizeTelemetry(stateDir, repoID string, now time.Time, days int) Teleme
 			if !ok || ts.Before(windowStart) || ts.After(nowUTC) {
 				continue
 			}
-			switch ev.Event {
-			case TelemetryEventSearch:
-				searches = append(searches, timedEvent{ev: ev, ts: ts})
-			case TelemetryEventRead:
-				reads = append(reads, timedEvent{ev: ev, ts: ts})
-			default:
+			if ev.Event != TelemetryEventSearch && ev.Event != TelemetryEventRead {
 				continue
 			}
-			ch := strings.TrimSpace(ev.Channel)
-			if ch == "" {
-				ch = "unknown"
-			}
-			summary.ChannelCounts[ch]++
+			events = append(events, ev)
 		}
 		_ = f.Close()
+	}
+	return events
+}
+
+// EnrichTelemetryHotResidency computes hot-residency diagnostics from the
+// lookback window's events and the repository's current MEMORY.md ## Index
+// metadata. It is a no-op when summary.TotalSearches + summary.TotalReads == 0.
+func EnrichTelemetryHotResidency(summary *TelemetrySummary, events []TelemetryEvent, indexTop20 []string, activeIndexed map[string]IndexEntryInfo) {
+	if summary == nil || summary.TotalSearches+summary.TotalReads == 0 {
+		return
+	}
+	searchHits := make(map[string]int)
+	readCounts := make(map[string]int)
+	for _, ev := range events {
+		switch ev.Event {
+		case TelemetryEventSearch:
+			for _, p := range ev.TopFiles {
+				if p = strings.TrimSpace(p); p != "" {
+					searchHits[p]++
+				}
+			}
+		case TelemetryEventRead:
+			if p := strings.TrimSpace(ev.Path); p != "" {
+				readCounts[p]++
+			}
+		}
+	}
+
+	seenTop := make(map[string]bool, len(indexTop20))
+	var zeroHits []string
+	for _, rel := range indexTop20 {
+		rel = strings.TrimSpace(rel)
+		if rel == "" || seenTop[rel] {
+			continue
+		}
+		seenTop[rel] = true
+		if len(seenTop) > 20 {
+			break
+		}
+		if searchHits[rel] == 0 && readCounts[rel] == 0 {
+			zeroHits = append(zeroHits, rel)
+		}
+	}
+	summary.HotFilesZeroSearchHits = zeroHits
+
+	var highRead []string
+	for rel, count := range readCounts {
+		if count < 2 || rel == "MEMORY.md" {
+			continue
+		}
+		info, indexed := activeIndexed[rel]
+		if !indexed || !info.HasSummary || !info.HasProjectTag {
+			highRead = append(highRead, rel)
+		}
+	}
+	sort.Strings(highRead)
+	summary.HighReadUnindexedOrUntaggedFiles = highRead
+}
+
+// SummarizeTelemetry reads daily JSONL telemetry logs in [now - days, now]
+// without mutating any files and computes the summary metrics.
+func SummarizeTelemetry(stateDir, repoID string, now time.Time, days int) TelemetrySummary {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	nowUTC := now.UTC()
+	if days <= 0 {
+		days = DefaultTelemetryDays
+	}
+	windowStart := nowUTC.Add(-time.Duration(days) * 24 * time.Hour)
+	sinceDate := windowStart.Format("2006-01-02")
+	untilDate := nowUTC.Format("2006-01-02")
+
+	summary := TelemetrySummary{
+		Days:             days,
+		Since:            sinceDate,
+		Until:            untilDate,
+		TopZeroHitTokens: []TelemetryTokenCount{},
+		ChannelCounts:    map[string]int{},
+	}
+
+	type timedEvent struct {
+		ev TelemetryEvent
+		ts time.Time
+	}
+	var searches []timedEvent
+	var reads []timedEvent
+
+	for _, ev := range LoadTelemetryEvents(stateDir, repoID, nowUTC, days) {
+		ts, ok := parseTelemetryTimestamp(ev.TS)
+		if !ok {
+			continue
+		}
+		switch ev.Event {
+		case TelemetryEventSearch:
+			searches = append(searches, timedEvent{ev: ev, ts: ts})
+		case TelemetryEventRead:
+			reads = append(reads, timedEvent{ev: ev, ts: ts})
+		default:
+			continue
+		}
+		ch := strings.TrimSpace(ev.Channel)
+		if ch == "" {
+			ch = "unknown"
+		}
+		summary.ChannelCounts[ch]++
 	}
 
 	sort.SliceStable(searches, func(i, j int) bool {

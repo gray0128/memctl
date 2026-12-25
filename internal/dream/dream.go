@@ -76,10 +76,15 @@ type Proposal struct {
 	// HeadDrifted is a derived read-only flag populated when a ready proposal's
 	// baseHead no longer matches the repository's current branch commit. It is
 	// never persisted to disk.
-	HeadDrifted bool     `json:"headDrifted,omitempty"`
-	PatchHash   string   `json:"patchHash,omitempty"`
-	Diff        string   `json:"diff,omitempty"`
-	Changes     []Change `json:"changes,omitempty"`
+	HeadDrifted bool `json:"headDrifted,omitempty"`
+	// TargetDrifted is a derived read-only flag populated when any target file
+	// of a ready proposal drifted from its baseline in a way that cannot be
+	// reconciled by merging appended MEMORY.md ## Index links. It is never
+	// persisted to disk.
+	TargetDrifted bool     `json:"targetDrifted,omitempty"`
+	PatchHash     string   `json:"patchHash,omitempty"`
+	Diff          string   `json:"diff,omitempty"`
+	Changes       []Change `json:"changes,omitempty"`
 	// SessionsScanned and NewMemoriesExtracted are only recorded for a
 	// local-agent proposal: how many unconsumed digests the bundle carried and
 	// how many candidates survived the provenance guard.
@@ -135,8 +140,9 @@ type ApplyChange struct {
 // app.ApplyDream hands to the managed transaction. It carries no repository
 // state: the caller revalidates the baseline under the repository lock.
 type ApplyPlan struct {
-	ProposalID   string
-	BaseRevision string
-	BaseHead     string
-	Changes      []ApplyChange
+	ProposalID           string
+	BaseRevision         string
+	BaseHead             string
+	Changes              []ApplyChange
+	AllowedEventRemovals []string
 }

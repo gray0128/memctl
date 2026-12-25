@@ -47,16 +47,17 @@ func (s *Service) PrepareApply(ctx context.Context, proposalID, expectedHash str
 	// Recompute the hash from the persisted ordered list (or reviewed corpus
 	// digests for review-only proposals) so a record that was modified after
 	// generation is rejected instead of applied.
-	if computed := proposalPatchHash(value.Changes, value.CorpusDigests); computed != value.PatchHash {
+	if computed := proposalPatchHashWithEvents(value.Changes, value.CorpusDigests, value.AllowedEventRemovals); computed != value.PatchHash {
 		return ApplyPlan{}, memerr.New(memerr.IOFailed,
 			"proposal %s record is inconsistent; generate a new proposal", proposalID)
 	}
 
 	plan := ApplyPlan{
-		ProposalID:   proposalID,
-		BaseRevision: value.BaseRevision,
-		BaseHead:     value.BaseHead,
-		Changes:      make([]ApplyChange, 0, len(value.Changes)),
+		ProposalID:           proposalID,
+		BaseRevision:         value.BaseRevision,
+		BaseHead:             value.BaseHead,
+		Changes:              make([]ApplyChange, 0, len(value.Changes)),
+		AllowedEventRemovals: append([]string(nil), value.AllowedEventRemovals...),
 	}
 	for _, change := range value.Changes {
 		switch change.Action {

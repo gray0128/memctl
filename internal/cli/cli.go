@@ -73,6 +73,12 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, version strin
 	case "add":
 		return runAdd(rest, stdout, stderr)
 
+	case "replace":
+		return runReplace(rest, stdout, stderr)
+
+	case "rm":
+		return runRm(rest, stdout, stderr)
+
 	case "write":
 		return runWrite(rest, stdin, stdout, stderr)
 
@@ -350,13 +356,14 @@ func runWrite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return ExitOK
 }
 
-// runAdd implements `add <path> --fact TEXT [--heading TEXT] [--until YYYY-MM-DD]
-// [--kind state|event|procedural] [--status verified|hypothesis]
+// runAdd implements `add <path> --fact TEXT [--detail LINE ...] [--heading TEXT]
+// [--until YYYY-MM-DD] [--kind state|event|procedural] [--status verified|hypothesis]
 // [--anchors LIST] [--index-summary TEXT] [--project NAME] [--agent NAME] [--sid ID] [--json]`.
 func runAdd(args []string, stdout, stderr io.Writer) int {
 	var relPath string
 	var fact string
 	factSet := false
+	var detailLines []string
 	var heading string
 	var until string
 	var kind string
@@ -374,7 +381,7 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 		switch {
 		case arg == "--json":
 			jsonMode = true
-		case arg == "--fact" || arg == "--heading" || arg == "--until" || arg == "--kind" || arg == "--status" || arg == "--anchors" || arg == "--index-summary" || arg == "--project" || arg == "--agent" || arg == "--sid":
+		case arg == "--fact" || arg == "--detail" || arg == "--heading" || arg == "--until" || arg == "--kind" || arg == "--status" || arg == "--anchors" || arg == "--index-summary" || arg == "--project" || arg == "--agent" || arg == "--sid":
 			if index+1 >= len(args) {
 				return usageError(stderr, "add", arg+" requires a value")
 			}
@@ -382,6 +389,8 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 			switch arg {
 			case "--fact":
 				fact, factSet = args[index], true
+			case "--detail":
+				detailLines = append(detailLines, args[index])
 			case "--heading":
 				heading = args[index]
 			case "--until":
@@ -403,6 +412,8 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 			}
 		case strings.HasPrefix(arg, "--fact="):
 			fact, factSet = strings.TrimPrefix(arg, "--fact="), true
+		case strings.HasPrefix(arg, "--detail="):
+			detailLines = append(detailLines, strings.TrimPrefix(arg, "--detail="))
 		case strings.HasPrefix(arg, "--heading="):
 			heading = strings.TrimPrefix(arg, "--heading=")
 		case strings.HasPrefix(arg, "--until="):
@@ -461,6 +472,7 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 		FilePath:      relPath,
 		Heading:       heading,
 		FactText:      fact,
+		DetailLines:   detailLines,
 		Until:         until,
 		Kind:          kind,
 		Status:        status,
@@ -478,19 +490,23 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 
 	if jsonMode {
 		payload := struct {
-			Transaction  string             `json:"transaction"`
-			Commit       string             `json:"commit"`
-			Revision     string             `json:"revision"`
-			Sync         string             `json:"sync"`
-			IndexUpdated bool               `json:"indexUpdated"`
-			Entry        app.MemoryEntryDTO `json:"entry"`
+			Transaction        string                     `json:"transaction"`
+			Commit             string                     `json:"commit"`
+			Revision           string                     `json:"revision"`
+			Sync               string                     `json:"sync"`
+			IndexUpdated       bool                       `json:"indexUpdated"`
+			Entry              app.MemoryEntryDTO         `json:"entry"`
+			Warnings           []string                   `json:"warnings,omitempty"`
+			ConflictCandidates []app.ConflictCandidateDTO `json:"conflictCandidates,omitempty"`
 		}{
-			Transaction:  result.Result.TransactionID,
-			Commit:       result.Result.Commit,
-			Revision:     result.Result.Revision,
-			Sync:         result.Result.SyncState,
-			IndexUpdated: result.IndexUpdated,
-			Entry:        result.Entry,
+			Transaction:        result.Result.TransactionID,
+			Commit:             result.Result.Commit,
+			Revision:           result.Result.Revision,
+			Sync:               result.Result.SyncState,
+			IndexUpdated:       result.IndexUpdated,
+			Entry:              result.Entry,
+			Warnings:           result.Warnings,
+			ConflictCandidates: result.ConflictCandidates,
 		}
 		encoder := json.NewEncoder(stdout)
 		encoder.SetEscapeHTML(false)
@@ -503,6 +519,362 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "transaction: %s\ncommit: %s\nrevision: %s\nsync: %s\nfile: %s\nline: %d\nindexUpdated: %t\n",
 		result.Result.TransactionID, result.Result.Commit, result.Result.Revision, result.Result.SyncState,
 		result.Entry.FilePath, result.Entry.LineNumber, result.IndexUpdated)
+	printEntryWarnings(stdout, result.Warnings, result.ConflictCandidates)
+	return ExitOK
+}
+
+func printEntryWarnings(stdout io.Writer, warnings []string, conflicts []app.ConflictCandidateDTO) {
+	for _, w := range warnings {
+		fmt.Fprintf(stdout, "warning: %s\n", w)
+	}
+	for _, c := range conflicts {
+		fmt.Fprintf(stdout, "warning: potential conflict with %s (%s:%d, %s)\n",
+			c.EntryID, c.FilePath, c.LineNumber, c.Reason)
+	}
+}
+
+// runReplace implements `replace <path> (--id ENTRY_ID | --target-line RAW_LINE)
+// --fact TEXT [--detail LINE ... | --clear-details] [--until YYYY-MM-DD | --clear-until]
+// [--kind state|procedural|event] [--status verified|hypothesis]
+// [--anchors LIST | --clear-anchors] [--verified] [--base FILE_REV]
+// [--agent NAME] [--sid ID] [--json]`.
+func runReplace(args []string, stdout, stderr io.Writer) int {
+	var relPath string
+	var entryID string
+	var targetLine string
+	idSet := false
+	targetLineSet := false
+	var fact string
+	factSet := false
+	var detailLines []string
+	detailSet := false
+	clearDetails := false
+	var until string
+	untilSet := false
+	clearUntil := false
+	var kind string
+	var status string
+	var anchorsRaw string
+	anchorsSet := false
+	clearAnchors := false
+	verified := false
+	var base string
+	var agent string
+	var sid string
+	jsonMode := false
+
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		switch {
+		case arg == "--json":
+			jsonMode = true
+		case arg == "--clear-details":
+			clearDetails = true
+		case arg == "--clear-until":
+			clearUntil = true
+		case arg == "--clear-anchors":
+			clearAnchors = true
+		case arg == "--verified":
+			verified = true
+		case arg == "--id" || arg == "--target-line" || arg == "--fact" || arg == "--detail" || arg == "--until" || arg == "--kind" || arg == "--status" || arg == "--anchors" || arg == "--base" || arg == "--agent" || arg == "--sid":
+			if index+1 >= len(args) {
+				return usageError(stderr, "replace", arg+" requires a value")
+			}
+			index++
+			switch arg {
+			case "--id":
+				entryID, idSet = args[index], true
+			case "--target-line":
+				targetLine, targetLineSet = args[index], true
+			case "--fact":
+				fact, factSet = args[index], true
+			case "--detail":
+				detailLines = append(detailLines, args[index])
+				detailSet = true
+			case "--until":
+				until, untilSet = args[index], true
+			case "--kind":
+				kind = args[index]
+			case "--status":
+				status = args[index]
+			case "--anchors":
+				anchorsRaw, anchorsSet = args[index], true
+			case "--base":
+				base = args[index]
+			case "--agent":
+				agent = args[index]
+			case "--sid":
+				sid = args[index]
+			}
+		case strings.HasPrefix(arg, "--id="):
+			entryID, idSet = strings.TrimPrefix(arg, "--id="), true
+		case strings.HasPrefix(arg, "--target-line="):
+			targetLine, targetLineSet = strings.TrimPrefix(arg, "--target-line="), true
+		case strings.HasPrefix(arg, "--fact="):
+			fact, factSet = strings.TrimPrefix(arg, "--fact="), true
+		case strings.HasPrefix(arg, "--detail="):
+			detailLines = append(detailLines, strings.TrimPrefix(arg, "--detail="))
+			detailSet = true
+		case strings.HasPrefix(arg, "--until="):
+			until, untilSet = strings.TrimPrefix(arg, "--until="), true
+		case strings.HasPrefix(arg, "--kind="):
+			kind = strings.TrimPrefix(arg, "--kind=")
+		case strings.HasPrefix(arg, "--status="):
+			status = strings.TrimPrefix(arg, "--status=")
+		case strings.HasPrefix(arg, "--anchors="):
+			anchorsRaw, anchorsSet = strings.TrimPrefix(arg, "--anchors="), true
+		case strings.HasPrefix(arg, "--base="):
+			base = strings.TrimPrefix(arg, "--base=")
+		case strings.HasPrefix(arg, "--agent="):
+			agent = strings.TrimPrefix(arg, "--agent=")
+		case strings.HasPrefix(arg, "--sid="):
+			sid = strings.TrimPrefix(arg, "--sid=")
+		case strings.HasPrefix(arg, "-"):
+			return usageError(stderr, "replace", fmt.Sprintf("unknown flag %q", arg))
+		case relPath == "":
+			relPath = arg
+		default:
+			return usageError(stderr, "replace", fmt.Sprintf("unexpected argument %q", arg))
+		}
+	}
+
+	if relPath == "" {
+		return usageError(stderr, "replace", "missing required <path> argument")
+	}
+	if idSet == targetLineSet {
+		return usageError(stderr, "replace", "exactly one of --id or --target-line is required")
+	}
+	if !factSet || strings.TrimSpace(fact) == "" {
+		return usageError(stderr, "replace", "missing required --fact text")
+	}
+	if detailSet && clearDetails {
+		return usageError(stderr, "replace", "--detail and --clear-details are mutually exclusive")
+	}
+	if untilSet && clearUntil {
+		return usageError(stderr, "replace", "--until and --clear-until are mutually exclusive")
+	}
+	if anchorsSet && clearAnchors {
+		return usageError(stderr, "replace", "--anchors and --clear-anchors are mutually exclusive")
+	}
+
+	var detailsPtr *[]string
+	if clearDetails {
+		empty := []string{}
+		detailsPtr = &empty
+	} else if detailSet {
+		detailsPtr = &detailLines
+	}
+	var untilPtr *string
+	if clearUntil {
+		empty := ""
+		untilPtr = &empty
+	} else if untilSet {
+		untilPtr = &until
+	}
+	var anchorsPtr *[]string
+	if clearAnchors {
+		empty := []string{}
+		anchorsPtr = &empty
+	} else if anchorsSet {
+		list := make([]string, 0)
+		for _, part := range strings.Split(anchorsRaw, ",") {
+			list = append(list, strings.TrimSpace(part))
+		}
+		anchorsPtr = &list
+	}
+
+	cfg, err := loadConfig()
+	if err != nil {
+		return fail(stderr, "replace", err)
+	}
+	service := app.New(cfg)
+	if cfg.BackgroundSync {
+		service.EnableBackgroundSync()
+	}
+	resolvedAgent := hookio.ResolveAgent(agent, os.Getenv)
+	resolvedSID, sidOrigin := hookio.ResolveSIDWithOrigin(sid, os.Getenv, hookio.Input{})
+	resolvedSID = hookio.NormalizeSID(resolvedSID, resolvedAgent)
+	if hookio.HasControlChar(resolvedSID) {
+		return fail(stderr, "replace", memerr.New(memerr.InvalidArgument, "sid contains a control character"))
+	}
+	result, err := service.ReplaceEntry(context.Background(), app.ReplaceEntryRequest{
+		FilePath:         relPath,
+		EntryID:          entryID,
+		TargetRawLine:    targetLine,
+		ExpectedRevision: base,
+		FactText:         fact,
+		DetailLines:      detailsPtr,
+		Until:            untilPtr,
+		Kind:             kind,
+		Status:           status,
+		Anchors:          anchorsPtr,
+		Verified:         verified,
+		Agent:            resolvedAgent,
+		SessionID:        resolvedSID,
+		SessionOrigin:    sidOrigin,
+		Device:           hookio.ResolveDevice(os.Getenv),
+	})
+	if err != nil {
+		return fail(stderr, "replace", err)
+	}
+
+	if jsonMode {
+		payload := struct {
+			Transaction        string                     `json:"transaction"`
+			Commit             string                     `json:"commit"`
+			Revision           string                     `json:"revision"`
+			Sync               string                     `json:"sync"`
+			Entry              app.MemoryEntryDTO         `json:"entry"`
+			Warnings           []string                   `json:"warnings,omitempty"`
+			ConflictCandidates []app.ConflictCandidateDTO `json:"conflictCandidates,omitempty"`
+		}{
+			Transaction:        result.Result.TransactionID,
+			Commit:             result.Result.Commit,
+			Revision:           result.Result.Revision,
+			Sync:               result.Result.SyncState,
+			Entry:              result.Entry,
+			Warnings:           result.Warnings,
+			ConflictCandidates: result.ConflictCandidates,
+		}
+		encoder := json.NewEncoder(stdout)
+		encoder.SetEscapeHTML(false)
+		if err := encoder.Encode(payload); err != nil {
+			return fail(stderr, "replace", memerr.Wrap(memerr.IOFailed, err, "cannot write JSON output"))
+		}
+		return ExitOK
+	}
+
+	fmt.Fprintf(stdout, "transaction: %s\ncommit: %s\nrevision: %s\nsync: %s\nfile: %s\nline: %d\nid: %s\n",
+		result.Result.TransactionID, result.Result.Commit, result.Result.Revision, result.Result.SyncState,
+		result.Entry.FilePath, result.Entry.LineNumber, result.Entry.ID)
+	printEntryWarnings(stdout, result.Warnings, result.ConflictCandidates)
+	return ExitOK
+}
+
+// runRm implements `rm <path> (--id ENTRY_ID | --target-line RAW_LINE)
+// [--reason TEXT] [--base FILE_REV] [--force-delete-event]
+// [--agent NAME] [--sid ID] [--json]`.
+func runRm(args []string, stdout, stderr io.Writer) int {
+	var relPath string
+	var entryID string
+	var targetLine string
+	idSet := false
+	targetLineSet := false
+	var reason string
+	var base string
+	forceDeleteEvent := false
+	var agent string
+	var sid string
+	jsonMode := false
+
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		switch {
+		case arg == "--json":
+			jsonMode = true
+		case arg == "--force-delete-event":
+			forceDeleteEvent = true
+		case arg == "--id" || arg == "--target-line" || arg == "--reason" || arg == "--base" || arg == "--agent" || arg == "--sid":
+			if index+1 >= len(args) {
+				return usageError(stderr, "rm", arg+" requires a value")
+			}
+			index++
+			switch arg {
+			case "--id":
+				entryID, idSet = args[index], true
+			case "--target-line":
+				targetLine, targetLineSet = args[index], true
+			case "--reason":
+				reason = args[index]
+			case "--base":
+				base = args[index]
+			case "--agent":
+				agent = args[index]
+			case "--sid":
+				sid = args[index]
+			}
+		case strings.HasPrefix(arg, "--id="):
+			entryID, idSet = strings.TrimPrefix(arg, "--id="), true
+		case strings.HasPrefix(arg, "--target-line="):
+			targetLine, targetLineSet = strings.TrimPrefix(arg, "--target-line="), true
+		case strings.HasPrefix(arg, "--reason="):
+			reason = strings.TrimPrefix(arg, "--reason=")
+		case strings.HasPrefix(arg, "--base="):
+			base = strings.TrimPrefix(arg, "--base=")
+		case strings.HasPrefix(arg, "--agent="):
+			agent = strings.TrimPrefix(arg, "--agent=")
+		case strings.HasPrefix(arg, "--sid="):
+			sid = strings.TrimPrefix(arg, "--sid=")
+		case strings.HasPrefix(arg, "-"):
+			return usageError(stderr, "rm", fmt.Sprintf("unknown flag %q", arg))
+		case relPath == "":
+			relPath = arg
+		default:
+			return usageError(stderr, "rm", fmt.Sprintf("unexpected argument %q", arg))
+		}
+	}
+
+	if relPath == "" {
+		return usageError(stderr, "rm", "missing required <path> argument")
+	}
+	if idSet == targetLineSet {
+		return usageError(stderr, "rm", "exactly one of --id or --target-line is required")
+	}
+
+	cfg, err := loadConfig()
+	if err != nil {
+		return fail(stderr, "rm", err)
+	}
+	service := app.New(cfg)
+	if cfg.BackgroundSync {
+		service.EnableBackgroundSync()
+	}
+	resolvedAgent := hookio.ResolveAgent(agent, os.Getenv)
+	resolvedSID, sidOrigin := hookio.ResolveSIDWithOrigin(sid, os.Getenv, hookio.Input{})
+	resolvedSID = hookio.NormalizeSID(resolvedSID, resolvedAgent)
+	if hookio.HasControlChar(resolvedSID) {
+		return fail(stderr, "rm", memerr.New(memerr.InvalidArgument, "sid contains a control character"))
+	}
+	result, err := service.RemoveEntry(context.Background(), app.RemoveEntryRequest{
+		FilePath:         relPath,
+		EntryID:          entryID,
+		TargetRawLine:    targetLine,
+		ExpectedRevision: base,
+		Reason:           reason,
+		ForceDeleteEvent: forceDeleteEvent,
+		Agent:            resolvedAgent,
+		SessionID:        resolvedSID,
+		SessionOrigin:    sidOrigin,
+		Device:           hookio.ResolveDevice(os.Getenv),
+	})
+	if err != nil {
+		return fail(stderr, "rm", err)
+	}
+
+	if jsonMode {
+		payload := struct {
+			Transaction  string   `json:"transaction"`
+			Commit       string   `json:"commit"`
+			Revision     string   `json:"revision"`
+			Sync         string   `json:"sync"`
+			ChangedFiles []string `json:"changedFiles"`
+		}{
+			Transaction:  result.TransactionID,
+			Commit:       result.Commit,
+			Revision:     result.Revision,
+			Sync:         result.SyncState,
+			ChangedFiles: result.ChangedFiles,
+		}
+		encoder := json.NewEncoder(stdout)
+		encoder.SetEscapeHTML(false)
+		if err := encoder.Encode(payload); err != nil {
+			return fail(stderr, "rm", memerr.Wrap(memerr.IOFailed, err, "cannot write JSON output"))
+		}
+		return ExitOK
+	}
+
+	fmt.Fprintf(stdout, "transaction: %s\ncommit: %s\nrevision: %s\nsync: %s\n",
+		result.TransactionID, result.Commit, result.Revision, result.SyncState)
 	return ExitOK
 }
 

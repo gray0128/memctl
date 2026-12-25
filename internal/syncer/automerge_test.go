@@ -125,4 +125,82 @@ func TestTryAutoMergeAppend(t *testing.T) {
 			t.Fatal("expected refusal for non-bullet paragraph")
 		}
 	})
+
+	t.Run("concurrent multi-line bullet blocks with detailLines", func(t *testing.T) {
+		base := "# Topic\n\n## Recipes\n\n- base recipe [source: agent://a/x/1; added: 2026-12-10]\n"
+		onto := base +
+			"- remote recipe [source: agent://mac/agy/2; added: 2026-12-11]\n" +
+			"  step remote 1\n" +
+			"  step remote 2\n"
+		replayed := base +
+			"- local recipe [source: agent://nuc/bot/3; added: 2026-12-11]\n" +
+			"  step local 1\n" +
+			"\tstep local 2\n"
+
+		merged, ok := tryAutoMergeAppend("notes/topic.md", base, onto, replayed)
+		if !ok {
+			t.Fatal("expected multi-line auto-merge to succeed")
+		}
+		wantRemote := "- remote recipe [source: agent://mac/agy/2; added: 2026-12-11]\n  step remote 1\n  step remote 2\n"
+		wantLocal := "- local recipe [source: agent://nuc/bot/3; added: 2026-12-11]\n  step local 1\n\tstep local 2\n"
+		if !strings.Contains(merged, wantRemote) || !strings.Contains(merged, wantLocal) {
+			t.Fatalf("merged content lost detail lines:\n%s", merged)
+		}
+		if strings.Index(merged, wantRemote) > strings.Index(merged, wantLocal) {
+			t.Fatalf("expected remote block before local block:\n%s", merged)
+		}
+	})
+
+	t.Run("deduplicates identical multi-line block", func(t *testing.T) {
+		base := "# Topic\n\n## Recipes\n\n- base recipe\n"
+		block := "- same recipe [source: agent://mac/agy/2; added: 2026-12-11]\n  step 1\n  step 2\n"
+		onto := base + block
+		replayed := base + block
+
+		merged, ok := tryAutoMergeAppend("notes/topic.md", base, onto, replayed)
+		if !ok {
+			t.Fatal("expected duplicate multi-line auto-merge to succeed")
+		}
+		if merged != onto {
+			t.Fatalf("expected merged == onto, got:\n%s", merged)
+		}
+	})
+
+	t.Run("refuses dangling indented detail line without bullet", func(t *testing.T) {
+		base := "# Topic\n\n## Recipes\n\n- base recipe\n"
+		onto := base + "- remote recipe\n"
+		replayed := base + "\n  orphan detail line\n"
+
+		if _, ok := tryAutoMergeAppend("notes/topic.md", base, onto, replayed); ok {
+			t.Fatal("expected refusal for dangling indented line")
+		}
+	})
+
+	t.Run("multi-line bullet in MEMORY.md skips ontoIndexHasLink", func(t *testing.T) {
+		base := "# Memory\n\n## Index\n\n- [[notes/a]] — alpha\n"
+		onto := "# Memory\n\n## Index\n\n- [[notes/a]] — alpha\n- [[notes/b]] — beta\n"
+		replayed := "# Memory\n\n## Index\n\n- [[notes/a]] — alpha\n- [[notes/b]] — detail entry\n  extra note\n"
+
+		merged, ok := tryAutoMergeAppend("MEMORY.md", base, onto, replayed)
+		if !ok {
+			t.Fatal("expected auto-merge to succeed")
+		}
+		if !strings.Contains(merged, "  extra note\n") {
+			t.Fatalf("expected multi-line block not to be dropped by ontoIndexHasLink:\n%s", merged)
+		}
+	})
+
+	t.Run("non-index bullet referencing indexed link is not dropped", func(t *testing.T) {
+		base := "# Memory\n\n## Index\n\n- [[notes/a]] — alpha\n\n## Working preferences\n\n- keep rules crisp\n"
+		onto := "# Memory\n\n## Index\n\n- [[notes/a]] — alpha\n- [[notes/b]] — beta\n\n## Working preferences\n\n- keep rules crisp\n"
+		replayed := base + "- Always follow [[notes/b]] timeout rules\n"
+
+		merged, ok := tryAutoMergeAppend("MEMORY.md", base, onto, replayed)
+		if !ok {
+			t.Fatal("expected auto-merge to succeed")
+		}
+		if !strings.Contains(merged, "- Always follow [[notes/b]] timeout rules\n") {
+			t.Fatalf("expected non-index preference bullet to be preserved:\n%s", merged)
+		}
+	})
 }

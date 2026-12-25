@@ -68,12 +68,18 @@ type MutationRequest struct {
 	// Operation overrides the short operation label in the local commit
 	// message. An empty value means "write".
 	Operation string
+	// Reason records an optional single-line Reason trailer (used by rm).
+	Reason string
 	// ForceDeleteEvent lets a whole-file write delete or rewrite an entry
 	// marked `kind: event`. Without it such a write fails with
 	// EVENT_PROTECTED unless the event moves unchanged to another file of the
 	// same request. See docs/18-agent-memory-review-and-optimization.md
 	// section 4.4.2.
 	ForceDeleteEvent bool
+	// allowedEventRemovals carries hash-locked event removal signatures from
+	// ApplyDream for reviewed reclassifyEventReason operations. Unexported so
+	// no external write path can bypass requireEventsKept.
+	allowedEventRemovals []string
 }
 
 // MutationResult is the outcome of one local transaction.
@@ -148,7 +154,7 @@ func (a *App) Apply(ctx context.Context, req MutationRequest) (MutationResult, e
 		return MutationResult{}, err
 	}
 	if !req.ForceDeleteEvent {
-		if err := requireEventsKept(plans); err != nil {
+		if err := requireEventsKeptAllowing(plans, req.allowedEventRemovals); err != nil {
 			return MutationResult{}, err
 		}
 	}
@@ -209,7 +215,7 @@ func (a *App) commit(ctx context.Context, session *writeSession, operation strin
 		Kind:         state.KindMutation,
 		OriginalHead: head,
 		StartedAt:    state.StartedAt(),
-		Message:      commitMessage(operation, req.Agent, req.SessionID, req.SessionOrigin, req.Device, txID),
+		Message:      commitMessage(operation, req.Agent, req.SessionID, req.SessionOrigin, req.Device, txID, req.Reason),
 		ProposalID:   req.DreamProposalID,
 	}
 	for _, plan := range plans {
@@ -375,7 +381,7 @@ func (a *App) Capture(ctx context.Context, agent, sessionID, device string) (Mut
 	if err != nil {
 		return MutationResult{}, err
 	}
-	commit, err := git.Commit(ctx, session.repoPath, commitMessage("capture", agent, sessionID, "", device, txID))
+	commit, err := git.Commit(ctx, session.repoPath, commitMessage("capture", agent, sessionID, "", device, txID, ""))
 	if err != nil {
 		_ = git.ResetPaths(ctx, session.repoPath, paths)
 		return MutationResult{}, err
@@ -864,14 +870,18 @@ func (a *App) persistLocalCommit(session *writeSession, result MutationResult) {
 // commitMessage renders one managed commit: the operation title, the
 // transaction trailer recovery relies on, then the provenance trailers the
 // audit view reads. See docs/03-workflows-and-dataflows.md section 2 step 5.
-func commitMessage(operation, agent, sessionID, sessionOrigin, device, txID string) string {
+func commitMessage(operation, agent, sessionID, sessionOrigin, device, txID, reason string) string {
 	body := "memctl " + operation + "\n\n" + transactionTrailer + txID
-	return git.AppendTrailers(body, (git.Source{
+	trailers := (git.Source{
 		Agent:         agent,
 		SessionID:     sessionID,
 		SessionOrigin: sessionOrigin,
 		Device:        device,
-	}).Trailers()...)
+	}).Trailers()
+	if reason = strings.TrimSpace(reason); reason != "" {
+		trailers = append(trailers, "Reason: "+reason)
+	}
+	return git.AppendTrailers(body, trailers...)
 }
 
 func fsMode(gitMode string) fs.FileMode {

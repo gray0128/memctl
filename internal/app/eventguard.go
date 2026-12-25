@@ -15,6 +15,13 @@ import (
 
 // requireEventsKept refuses planned changes that drop a `kind: event` entry.
 func requireEventsKept(plans []plannedChange) error {
+	return requireEventsKeptAllowing(plans, nil)
+}
+
+// requireEventsKeptAllowing checks planned changes against EventRemovals,
+// subtracting only the exact multiset of hash-locked signatures supplied by
+// ApplyDream. All external write paths pass nil.
+func requireEventsKeptAllowing(plans []plannedChange, allowed []string) error {
 	before := map[string][]byte{}
 	after := map[string][]byte{}
 	for _, plan := range plans {
@@ -28,12 +35,13 @@ func requireEventsKept(plans []plannedChange) error {
 			after[plan.path] = []byte(plan.content)
 		}
 	}
-	return eventProtectedError(vault.EventRemovals(before, after), "pass --force-delete-event (forceDeleteEvent) to delete it deliberately")
+	removed := filterAllowedEventRemovals(vault.EventRemovals(before, after), allowed)
+	return eventProtectedError(removed, "pass --force-delete-event (forceDeleteEvent) to delete it deliberately")
 }
 
 // requireDreamEventsKept refuses a Dreaming proposal that drops a `kind:
-// event` entry. A proposal has no force flag: an event is only removed by a
-// deliberate write.
+// event` entry unless exempted by a reviewed, hash-locked reclassifyEventReason
+// signature in plan.AllowedEventRemovals.
 func requireDreamEventsKept(root *vault.Root, plan dream.ApplyPlan) error {
 	before := map[string][]byte{}
 	after := map[string][]byte{}
@@ -48,7 +56,27 @@ func requireDreamEventsKept(root *vault.Root, plan dream.ApplyPlan) error {
 			after[change.Path] = []byte(change.Content)
 		}
 	}
-	return eventProtectedError(vault.EventRemovals(before, after), "proposals never delete events; delete it with memctl write --force-delete-event")
+	removed := filterAllowedEventRemovals(vault.EventRemovals(before, after), plan.AllowedEventRemovals)
+	return eventProtectedError(removed, "proposals never delete events; delete it with memctl write --force-delete-event")
+}
+
+func filterAllowedEventRemovals(removed, allowed []string) []string {
+	if len(removed) == 0 || len(allowed) == 0 {
+		return removed
+	}
+	remaining := make(map[string]int, len(allowed))
+	for _, sig := range allowed {
+		remaining[sig]++
+	}
+	var disallowed []string
+	for _, sig := range removed {
+		if remaining[sig] > 0 {
+			remaining[sig]--
+			continue
+		}
+		disallowed = append(disallowed, sig)
+	}
+	return disallowed
 }
 
 // eventProtectedError builds the EVENT_PROTECTED error for the removed events,

@@ -289,7 +289,7 @@ func TestProposeLocalAssemblesMultiSessionSourceCoversD07(t *testing.T) {
 		t.Fatalf("assembled line = %q", line)
 	}
 	input := proposeInput(bundle, []int{0, 1}, fact,
-		"# Memory\n\n## Index\n- [[topic]]\n- [[notes/release]]\n",
+		"# Memory\n\n## Index\n- [[topic]]\n- [[notes/release]] — release notes\n",
 		"# Release\n\n## 规则\n"+line+"\n")
 
 	result, err := service.ProposeLocal(context.Background(), input)
@@ -451,7 +451,7 @@ func TestProposeLocalSkipsDuplicateFactCoversD07(t *testing.T) {
 		Files: []ProposeFile{{
 			Path:    vault.EntryPointName,
 			Action:  ChangeUpdate,
-			Content: "# Memory\n\n## Index\n- [[topic]]\n- [[notes/extra]]\n",
+			Content: "# Memory\n\n## Index\n- [[topic]]\n- [[notes/extra]] — extra notes\n",
 		}, {
 			Path:    "notes/extra.md",
 			Action:  ChangeCreate,
@@ -479,7 +479,7 @@ func TestProposeLocalTimeLimitedUntilCoversD07(t *testing.T) {
 		t.Fatalf("unexpected session order: %+v", bundle.Sessions)
 	}
 	input := proposeInput(bundle, []int{0}, "冻结发布直到新版流水线验收",
-		"# Memory\n\n## Index\n- [[topic]]\n- [[notes/release]]\n", "# Release\n")
+		"# Memory\n\n## Index\n- [[topic]]\n- [[notes/release]] — release notes\n", "# Release\n")
 	input.NewMemories[0].Kind = "time_limited"
 	input.NewMemories[0].Until = testDay(-1)
 	if _, err := service.ProposeLocal(ctx, input); !contractCode(err, "INVALID_ARGUMENT") {
@@ -508,7 +508,7 @@ func TestConsumeCorpusDigestsIsReentrantCoversD08(t *testing.T) {
 	fact := "发布只推标签"
 	line := assembledLine(bundle, []int{0, 1}, fact)
 	result, err := service.ProposeLocal(context.Background(), proposeInput(bundle, []int{0, 1}, fact,
-		"# Memory\n\n## Index\n- [[topic]]\n- [[notes/release]]\n",
+		"# Memory\n\n## Index\n- [[topic]]\n- [[notes/release]] — release notes\n",
 		"# Release\n"+line+"\n"))
 	if err != nil {
 		t.Fatalf("ProposeLocal: %v", err)
@@ -551,7 +551,7 @@ func TestConsumeSkipsChangedDigestCoversD08(t *testing.T) {
 	fact := "发布只推标签"
 	line := assembledLine(bundle, []int{0}, fact)
 	result, err := service.ProposeLocal(context.Background(), proposeInput(bundle, []int{0}, fact,
-		"# Memory\n\n## Index\n- [[topic]]\n- [[notes/release]]\n",
+		"# Memory\n\n## Index\n- [[topic]]\n- [[notes/release]] — release notes\n",
 		"# Release\n"+line+"\n"))
 	if err != nil {
 		t.Fatalf("ProposeLocal: %v", err)
@@ -630,14 +630,14 @@ func TestDreamListOrdersByCreatedAt(t *testing.T) {
 	fact := "first fact"
 	line := assembledLine(bundle, []int{0}, fact)
 	first, err := service.ProposeLocal(context.Background(), proposeInput(bundle, []int{0}, fact,
-		"# Memory\n\n## Index\n- [[topic]]\n- [[notes/release]]\n", "# Release\n"+line+"\n"))
+		"# Memory\n\n## Index\n- [[topic]]\n- [[notes/release]] — release notes\n", "# Release\n"+line+"\n"))
 	if err != nil {
 		t.Fatalf("first propose: %v", err)
 	}
 	// A second proposal needs its own baseline prepare because the repository is
 	// still at the same commit; reusing the same prepare snapshot is valid.
 	secondInput := proposeInput(bundle, []int{1}, "second fact",
-		"# Memory\n\n## Index\n- [[topic]]\n- [[notes/second]]\n",
+		"# Memory\n\n## Index\n- [[topic]]\n- [[notes/second]] — second notes\n",
 		"# Second\n"+assembledLine(bundle, []int{1}, "second fact")+"\n")
 	secondInput.NewMemories[0].TargetPath = "notes/second.md"
 	secondInput.Files[1].Path = "notes/second.md"
@@ -716,7 +716,7 @@ func TestProposeLocalRefusesPrematureExpiredDeletionCoversD07(t *testing.T) {
 	}
 	// The proposal must both index the file it cites and rewrite sprint.md, so
 	// the only remaining finding is the premature deletion.
-	indexed := strings.Replace(memory, "- [[topic]]", "- [[topic]]\n- [[sprint]]", 1)
+	indexed := strings.Replace(memory, "- [[topic]]", "- [[topic]]\n- [[sprint]] — sprint notes", 1)
 	fact := "以后不再冻结发布"
 	line := assembledLine(bundle, []int{0}, fact)
 	input := DreamProposeInput{
@@ -771,7 +771,7 @@ func TestProposeLocalRefusesNewDanglingLinkCoversD07(t *testing.T) {
 func TestProposeLocalRefusesMissingParentDirCoversD07(t *testing.T) {
 	service, bundle := prepareFixture(t)
 	input := proposeInput(bundle, []int{0}, "发布只推标签",
-		"# Memory\n\n## Index\n- [[topic]]\n- [[archive/release]]\n",
+		"# Memory\n\n## Index\n- [[topic]]\n- [[archive/release]] — release archive\n",
 		"# Release\n"+assembledLine(bundle, []int{0}, "发布只推标签")+"\n")
 	input.Files[1].Path = "archive/release.md"
 	input.NewMemories[0].TargetPath = "archive/release.md"
@@ -829,7 +829,7 @@ func TestProposeLocalRefusesNewOrphanCoversD07(t *testing.T) {
 		t.Fatalf("PrepareLocal: %v", err)
 	}
 	input = proposeInput(bundle, []int{0}, "发布只推标签",
-		"# Memory\n\n## Index\n- [[topic]]\n- [[notes/release]]\n",
+		"# Memory\n\n## Index\n- [[topic]]\n- [[notes/release]] — release notes\n",
 		"# Release\n"+assembledLine(bundle, []int{0}, "发布只推标签")+"\n")
 	if _, err := service.ProposeLocal(context.Background(), input); err != nil {
 		t.Fatalf("a pre-existing orphan blocked an unrelated proposal: %v", err)
@@ -841,7 +841,7 @@ func TestProposeLocalRefusesNewOrphanCoversD07(t *testing.T) {
 // never blocks generation.
 func TestProposeLocalWarnsOnEntryBloatCoversD07(t *testing.T) {
 	service, bundle := prepareFixture(t)
-	entry := "# Memory\n\n## Index\n- [[topic]]\n- [[notes/release]]\n"
+	entry := "# Memory\n\n## Index\n- [[topic]]\n- [[notes/release]] — release notes\n"
 	for i := 0; i < EntryBloatLines; i++ {
 		entry += "- filler line " + strings.Repeat("x", 4) + "\n"
 	}
@@ -863,7 +863,7 @@ func TestProposeLocalWarnsOnEntryBloatCoversD07(t *testing.T) {
 	// A short entry file produces no such warning.
 	service, bundle = prepareFixture(t)
 	result, err = service.ProposeLocal(context.Background(), proposeInput(bundle, []int{0}, "发布只推标签",
-		"# Memory\n\n## Index\n- [[topic]]\n- [[notes/release]]\n",
+		"# Memory\n\n## Index\n- [[topic]]\n- [[notes/release]] — release notes\n",
 		"# Release\n"+assembledLine(bundle, []int{0}, "发布只推标签")+"\n"))
 	if err != nil {
 		t.Fatalf("ProposeLocal: %v", err)
@@ -887,7 +887,7 @@ func TestProposeLocalVerifyAssembledRejectsUndeclaredAndForgedEntriesCoversP0_5(
 	ctx := context.Background()
 	fact := "发布只推标签"
 	line := assembledLine(bundle, []int{0}, fact)
-	entry := "# Memory\n\n## Index\n- [[topic]]\n- [[notes/release]]\n"
+	entry := "# Memory\n\n## Index\n- [[topic]]\n- [[notes/release]] — release notes\n"
 
 	// 1. Undeclared business memory bullet in files[] must fail with INVALID_ARGUMENT.
 	undeclared := proposeInput(bundle, []int{0}, fact, entry,
@@ -977,7 +977,7 @@ func TestPrepareBundleIDIsolationAndRetentionCoversP0_5(t *testing.T) {
 	fact := "来自特定快照的提炼事实"
 	line := assembledLine(target, []int{0}, fact)
 	input := proposeInput(target, []int{0}, fact,
-		"# Memory\n\n## Index\n- [[topic]]\n- [[notes/release]]\n",
+		"# Memory\n\n## Index\n- [[topic]]\n- [[notes/release]] — release notes\n",
 		"# Release\n"+line+"\n")
 	input.BundleID = target.BundleID
 
@@ -1030,7 +1030,7 @@ func TestPrepareAndApplyIncrementalTurnsAndSnapshotRevisionCoversP0_4(t *testing
 	fact := "发布只推标签"
 	line := assembledLine(bundle, []int{0}, fact)
 	result, err := service.ProposeLocal(ctx, proposeInput(bundle, []int{0}, fact,
-		"# Memory\n\n## Index\n- [[topic]]\n- [[notes/release]]\n",
+		"# Memory\n\n## Index\n- [[topic]]\n- [[notes/release]] — release notes\n",
 		"# Release\n"+line+"\n"))
 	if err != nil {
 		t.Fatalf("ProposeLocal: %v", err)

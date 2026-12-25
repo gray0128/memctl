@@ -80,6 +80,10 @@ const hypothesisTask = "Confirm hypotheses (UNCONFIRMED_HYPOTHESIS): %d unexpire
 // with stale code anchors against the resolved workspace root.
 const staleAnchorTask = "Review stale code anchors (STALE_CODE_ANCHOR): %d entries reference missing paths, missing symbols, or code changed since their anchor commit/date (pinned in relatedExistingEntries with staleAnchors); inspect the current workspace and either update the entry with replace_entry (passing verified: true and updated anchors if still valid) or remove an obsolete fact."
 
+// resolvedConditionAnchorTask is appended to Rules.Tasks when the baseline
+// holds entries with `!` condition anchors whose target disappeared.
+const resolvedConditionAnchorTask = "Review resolved condition anchors (RESOLVED_CONDITION_ANCHOR): %d entries carry `!` condition anchors whose target path or symbol disappeared (pinned in relatedExistingEntries with staleAnchors); remove the completed temporary entry with delete_entry or update it with replace_entry."
+
 // prepareRuleTasks returns the documented task list, plus the hypothesis
 // review task when the baseline has unconfirmed hypotheses.
 func prepareRuleTasks(base *baseline, now time.Time) []string {
@@ -91,22 +95,31 @@ func prepareRuleTasksWithAnchors(base *baseline, now time.Time, staleAnchors []d
 	if count := len(hypothesisEntries(base, now)); count > 0 {
 		tasks = append(tasks, fmt.Sprintf(hypothesisTask, count))
 	}
-	if count := distinctStaleAnchorEntries(staleAnchors); count > 0 {
-		tasks = append(tasks, fmt.Sprintf(staleAnchorTask, count))
+	staleCount, resolvedCount := countAnchorFindingEntries(staleAnchors)
+	if staleCount > 0 {
+		tasks = append(tasks, fmt.Sprintf(staleAnchorTask, staleCount))
+	}
+	if resolvedCount > 0 {
+		tasks = append(tasks, fmt.Sprintf(resolvedConditionAnchorTask, resolvedCount))
 	}
 	return tasks
 }
 
-func distinctStaleAnchorEntries(findings []doctor.StaleAnchorFinding) int {
+func countAnchorFindingEntries(findings []doctor.StaleAnchorFinding) (staleCount, resolvedCount int) {
 	if len(findings) == 0 {
-		return 0
+		return 0, 0
 	}
-	seen := make(map[string]bool, len(findings))
+	staleSeen := make(map[string]bool)
+	resolvedSeen := make(map[string]bool)
 	for _, f := range findings {
 		key := fmt.Sprintf("%s\x00%d", f.FilePath, f.LineNumber)
-		seen[key] = true
+		if f.Resolved {
+			resolvedSeen[key] = true
+		} else {
+			staleSeen[key] = true
+		}
 	}
-	return len(seen)
+	return len(staleSeen), len(resolvedSeen)
 }
 
 // BundleFinding is one static diagnosis candidate of the fixed baseline. It is
@@ -283,6 +296,20 @@ func (s *Service) PrepareLocal(ctx context.Context, req PrepareRequest) (DreamPr
 	}
 	nowTime := s.timeNow()
 	workspaceRoot := resolveWorkspaceRoot(cwd, s.Source.RepoPath)
+	if project != "" && cwdKey != projectFilter.CwdKey {
+		workspaceRoot = ""
+		cache := s.corpusCache()
+		lookedUp := ""
+		if projectFilter.CwdKey != "" {
+			lookedUp = corpus.LookupProjectRoot(cache, projectFilter.CwdKey)
+		}
+		if lookedUp == "" {
+			lookedUp = corpus.LookupProjectRoot(cache, project)
+		}
+		if lookedUp != "" {
+			workspaceRoot = resolveWorkspaceRoot(lookedUp, s.Source.RepoPath)
+		}
+	}
 	findings, staleAnchors := bundleFindingsWithWorkspace(ctx, workspaceRoot, base, nowTime)
 	bundleID := computeBundleID(head, revision, sessions, digests)
 	bundle := DreamPrepareBundle{
@@ -655,7 +682,9 @@ func findingSeverity(code string) string {
 	switch code {
 	case "ENTRY_BLOAT", "ORPHAN_FILE", "AMBIGUOUS_LINK", "DUPLICATE_ENTRY",
 		doctor.CodeUnconfirmedHypothesis, doctor.CodeTopicBloat, doctor.CodeNearDuplicate,
-		doctor.CodeStaleCodeAnchor, doctor.CodeStaleHypothesis, doctor.CodeContradictionCandidate:
+		doctor.CodeStaleCodeAnchor, doctor.CodeStaleHypothesis, doctor.CodeContradictionCandidate,
+		doctor.CodeColdArchiveHotLeak, doctor.CodeBareIndexLink, doctor.CodeEntryLineBloat,
+		doctor.CodeResolvedConditionAnchor:
 		return "warning"
 	case "INVALID_LINK", "MISSING_LINK":
 		return "error"
@@ -732,13 +761,28 @@ func bundleFiles(base *baseline, projectFilter ProjectRef, sessions []BundleSess
 		projects := collectBundleProjects(projectFilter, sessions)
 		if len(projects) > 0 {
 			linkIdx := vault.NewLinkIndex(paths)
+			backlinks := make(map[string][]string)
+			for _, rel := range paths {
+				if !markdownPath(rel) {
+					continue
+				}
+				parsed := vault.ParseFile(rel, base.files[rel].revision, base.files[rel].content)
+				links, _ := parsed.ResolveLinks(linkIdx)
+				for _, link := range links {
+					if link.ResolvedPath != "" {
+						backlinks[link.ResolvedPath] = append(backlinks[link.ResolvedPath], rel)
+					}
+				}
+			}
 			memoryRaw := string(base.files[vault.EntryPointName].content)
 			for _, project := range projects {
-				for rel := range vault.ProjectIndexFiles(memoryRaw, project, linkIdx) {
+				projFiles := vault.ProjectIndexFiles(memoryRaw, project, linkIdx)
+				for rel := range projFiles {
 					included[rel] = true
 				}
 				for _, rel := range paths {
-					if vault.IsProjectNotePath(rel, project) {
+					if vault.IsProjectNotePath(rel, project) ||
+						(vault.IsArchiveNotePath(rel) && vault.ArchiveMatchesProject(rel, project, projFiles, backlinks)) {
 						included[rel] = true
 					}
 				}

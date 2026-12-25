@@ -12,7 +12,6 @@ import (
 	"github.com/gray0128/memctl/internal/corpus"
 	"github.com/gray0128/memctl/internal/dream"
 	"github.com/gray0128/memctl/internal/memerr"
-	"github.com/gray0128/memctl/internal/vault"
 )
 
 // This file verifies the explicit Dreaming apply of stage D-2 (T036) at the
@@ -157,17 +156,23 @@ func TestApplyDreamRefusesStaleBaselineCoversD02(t *testing.T) {
 	ctx := context.Background()
 
 	proposal := proposeNewTopic(t, service)
-	// Move the repository with an unrelated managed commit.
+	// Move a target file (MEMORY.md with a non-index edit) after generation.
+	// Under Wave 2 D10, unrelated files never invalidate a proposal; a modified
+	// target file still triggers PROPOSAL_STALE.
+	memoryFile, err := service.ReadFile(ctx, "MEMORY.md")
+	if err != nil {
+		t.Fatalf("read MEMORY.md: %v", err)
+	}
 	if _, err := service.Apply(ctx, MutationRequest{
 		BaseRevision: proposal.BaseRevision,
 		Changes: []FileChange{{
-			Path:             "other.md",
-			ExpectedRevision: vault.AbsentRevision,
+			Path:             "MEMORY.md",
+			ExpectedRevision: memoryFile.FileRevision,
 			Action:           ActionPut,
-			RawContent:       "# Other\n- fact\n",
+			RawContent:       memoryFile.RawContent + "- concurrent non-index fact\n",
 		}},
 	}); err != nil {
-		t.Fatalf("unrelated apply: %v", err)
+		t.Fatalf("target apply: %v", err)
 	}
 
 	before := readTestFile(t, filepath.Join(repo, "MEMORY.md"))

@@ -76,9 +76,11 @@
 
 ## MCP 通道
 
-- `memory_entries`（只读，标 `readOnlyHint: true`）：支持 `q`（跨文件路径、小节标题、条目正文与 `DetailLines` 的多字段分词 BM25 加新鲜度排序）、`file`、`project`、`includeTranscripts`（同步检索最近 14 天本地会话摘要，返回 `transcriptHits`）、`agent`、`device`、`from`、`to`、`limit`、`offset`，返回 `revision`、`items`、`total`、一跳关联邻居 `relatedFiles` 及可选 `transcriptHits`。它只做只读检索，不写仓库。
-- `memory_read`（只读，标 `readOnlyHint: true`）：读取单个受管文件（缺省 `MEMORY.md`），返回 `filePath`、`fileRevision`、`rawContent`、`hiddenExpired` 与一跳关联邻居 `relatedFiles`。
-- `memory_append`（日常单条新增首选）：参数为必填 `path`、`fact` 及可选 `heading`、`until`、`kind`、`status`、`anchors`、`indexSummary`、`sid`；无需预读 `fileRevision` 基线，服务端在排他锁内追加条目并同事务幂等维护 `MEMORY.md` 的 `## Index`（目标父目录必须已存在）。
-- `memory_write`（仅用于改写、删除或重排已有条目及编写 `DetailLines`）：参数为 `path`、`base`（取自 `memory_read`，新建文件传 `absent`）、`content` 与可选 `sid`；不自动创建缺失父目录。
-- `memory_dream_prepare` / `memory_dream_propose`：对应本地两阶段整理（`prepare` 支持 `project`、`maxBytes`、`includeAllFiles`、`sid`；`propose` 支持 `operations[]`、`reviewedSessionIndices` 或 `files[]` + `newMemories[]`）。MCP 不提供 `apply` 工具，提案由人工确认应用。
+- `memory_entries`（只读，标 `readOnlyHint: true`）：支持 `q`（跨文件路径、小节标题、条目正文与 `DetailLines` 的多字段分词 BM25、新鲜度与四档层级强度乘数 `gamma(e)` 排序）、`file`、`project`、`scope`（`all|active|archive`，默认 `all`）、`includeTranscripts`（同步检索最近 14 天本地会话摘要，返回 `transcriptHits`）、`includeRaw`、`agent`、`device`、`from`、`to`、`limit`、`offset`、`sid`，返回 `revision`、`items`、`total`、一跳关联邻居 `relatedFiles` 及可选 `transcriptHits`。它只做只读检索，不写仓库。
+- `memory_read`（只读，标 `readOnlyHint: true`）：读取单个受管文件（缺省 `MEMORY.md`），支持可选 `heading` 或 `startLine`/`endLine` 切片读取与 `sid` 遥测归因，返回 `filePath`、`fileRevision`、`rawContent`、`hiddenExpired` 与一跳关联邻居 `relatedFiles`。整文件 `memory_write` 前仍须先执行不带切片的完整读取。
+- `memory_append`（日常单条新增首选）：参数为必填 `path`、`fact` 及可选 `detailLines`、`heading`、`until`、`kind`、`status`、`anchors`、`project`、`indexSummary`、`sid`；无需预读 `fileRevision` 基线，服务端在排他锁内追加条目，活跃非 `MEMORY.md` 文件同事务幂等维护 `MEMORY.md` 的 `## Index`（冷归档跳过根索引挂接），并返回 `warnings` 与同文件 `conflictCandidates`。
+- `memory_replace`（日常单条原位改写首选）：必填 `path`、`fact` 及 `entryId` 或 `targetRawLine` 之一，可选 `detailLines`（省略保留、`[]` 清空）、`until`（省略保留、`""` 清空）、`kind`、`status`、`anchors`（省略保留、`[]` 清空）、`verified`、`base`、`sid`；保留原 `added` 日期并去重追加新 `source`，拒绝基线 `kind: event`（`EVENT_PROTECTED`）与未满 30 天隐藏期的到期条目（`DELETION_DEFERRED`）。
+- `memory_delete`（日常单条整块删除首选）：必填 `path` 及 `entryId` 或 `targetRawLine` 之一，可选 `reason`、`base`、`sid`；连带移除 `detailLines`，强制执行 `DELETION_DEFERRED` 与 `EVENT_PROTECTED`，不开放 `forceDeleteEvent`。
+- `memory_write`（仅用于整文件多段重构或重排）：参数为 `path`、`base`（取自完整 `memory_read`，新建文件传 `absent`）、`content` 与可选 `sid`；不自动创建缺失父目录。
+- `memory_dream_prepare` / `memory_dream_propose`：对应本地两阶段整理（`prepare` 支持 `project`、`maxBytes`、`includeAllFiles`、`sid`；`propose` 支持 `operations[]`（含 `archive_entries`、`reclassifyEventReason`、`userExplicitDirective`）、`reviewedSessionIndices` 或 `files[]` + `newMemories[]`）。MCP 不提供 `apply` 工具，提案由人工确认应用。
 - 所有工具契约错误均通过 `isError: true` 与 `CODE: message` 返回，处置规则与 CLI 相同；通道是否可用及各宿主注册命令见 `memctl install --status` 末尾的 `mcp:` 块，或本机 Web UI「客户端接入」视图。

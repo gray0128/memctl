@@ -24,6 +24,12 @@ type fakeService struct {
 	appendResult  app.AppendEntryResult
 	appendErrs    []error
 	appends       []app.AppendEntryRequest
+	replaceResult app.ReplaceEntryResult
+	replaceErrs   []error
+	replaces      []app.ReplaceEntryRequest
+	removeResult  app.MutationResult
+	removeErrs    []error
+	removes       []app.RemoveEntryRequest
 	entryPage     app.EntryPage
 	entryErr      error
 	entryQueries  []app.EntryQuery
@@ -75,6 +81,26 @@ func (f *fakeService) AppendEntry(_ context.Context, req app.AppendEntryRequest)
 	return f.appendResult, nil
 }
 
+func (f *fakeService) ReplaceEntry(_ context.Context, req app.ReplaceEntryRequest) (app.ReplaceEntryResult, error) {
+	f.replaces = append(f.replaces, req)
+	if len(f.replaceErrs) > 0 {
+		err := f.replaceErrs[0]
+		f.replaceErrs = f.replaceErrs[1:]
+		return app.ReplaceEntryResult{}, err
+	}
+	return f.replaceResult, nil
+}
+
+func (f *fakeService) RemoveEntry(_ context.Context, req app.RemoveEntryRequest) (app.MutationResult, error) {
+	f.removes = append(f.removes, req)
+	if len(f.removeErrs) > 0 {
+		err := f.removeErrs[0]
+		f.removeErrs = f.removeErrs[1:]
+		return app.MutationResult{}, err
+	}
+	return f.removeResult, nil
+}
+
 func newTestServer(service Service) *Server {
 	return NewServer(service, Session{Agent: "dsh", SessionID: "session-1", Device: "device-1"})
 }
@@ -85,14 +111,14 @@ func newTestServer(service Service) *Server {
 func TestM02ToolsList(t *testing.T) {
 	server := newTestServer(&fakeService{})
 	tools := server.Tools()
-	if len(tools) != 6 {
-		t.Fatalf("want 6 tools, got %d", len(tools))
+	if len(tools) != 8 {
+		t.Fatalf("want 8 tools, got %d", len(tools))
 	}
 	names := make([]string, 0, len(tools))
 	for _, tool := range tools {
 		names = append(names, tool.Name)
 	}
-	want := []string{"memory_read", "memory_entries", "memory_dream_prepare", "memory_dream_propose", "memory_write", "memory_append"}
+	want := []string{"memory_read", "memory_entries", "memory_dream_prepare", "memory_dream_propose", "memory_write", "memory_append", "memory_replace", "memory_delete"}
 	for index, name := range want {
 		if names[index] != name {
 			t.Fatalf("tool %d = %q, want %q (all: %v)", index, names[index], name, names)
@@ -176,7 +202,7 @@ func TestM02ToolsList(t *testing.T) {
 		}
 	}
 
-	if got := ToolNames(); len(got) != 6 {
+	if got := ToolNames(); len(got) != 8 {
 		t.Fatalf("ToolNames() = %v", got)
 	}
 }
@@ -445,7 +471,7 @@ func TestM13MemoryEntries(t *testing.T) {
 	server := newTestServer(service)
 
 	result, rpcErr := server.CallTool(context.Background(), "memory_entries", json.RawMessage(
-		`{"q":"vim","file":"notes/prefs.md","project":"atlas","includeTranscripts":true,"agent":"dsh","device":"mac","from":"2026-01-01","to":"2026-12-31","limit":5,"offset":2}`))
+		`{"q":"vim","file":"notes/prefs.md","project":"atlas","scope":"active","includeTranscripts":true,"agent":"dsh","device":"mac","from":"2026-01-01","to":"2026-12-31","limit":5,"offset":2}`))
 	if rpcErr != nil {
 		t.Fatalf("unexpected protocol error: %v", rpcErr)
 	}
@@ -453,7 +479,7 @@ func TestM13MemoryEntries(t *testing.T) {
 		t.Fatalf("unexpected tool error: %+v", result)
 	}
 	want := app.EntryQuery{
-		Q: "vim", File: "notes/prefs.md", Project: "atlas", IncludeTranscripts: true,
+		Q: "vim", File: "notes/prefs.md", Project: "atlas", Scope: "active", IncludeTranscripts: true,
 		Agent: "dsh", Device: "mac", From: "2026-01-01", To: "2026-12-31", Limit: 5, Offset: 2,
 	}
 	if len(service.entryQueries) != 1 || service.entryQueries[0] != want {

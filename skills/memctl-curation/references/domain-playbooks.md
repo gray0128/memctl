@@ -102,4 +102,4 @@
    - 任务一旦在后续会话或代码仓提交中确认完结，整理时**立即 `delete_entry`**（不保留 `[x]` 已完成历史行，历史在 Git 中可查），彻底消除模型误将已完成事项当作待办重复执行的风险。
 2. **`notes/daily-work-log.md`（按期滚动封卷）**：
    - 单日单项目仅保留 1–2 句「核心产出 + 关键版本号 + 收尾状态」（`kind: event`），剔除具体文件名、函数名与排障中间枝节（技术细节归入对应项目的 `notes/<repo>.md`）。
-   - 当 `notes/daily-work-log.md` 超过 `12 KiB`（或跨周/跨双周）时，通过 **Mode B（`dream --propose` `files[]`）** 将已封周的历史 `kind: event` 条目逐字无损迁入 `notes/daily-work-log-YYYY-wNN.md`（单卷 `<= 14.2 KiB`），在 `notes/daily-work-log.md` 顶部链接 `[[notes/daily-work-log-YYYY-wNN]]`，**不挂入 `MEMORY.md` 的 `## Index`**。
+   - 当 `notes/daily-work-log.md` 超过 `12 KiB`（或跨周/跨双周）时，通过 **Mode A（`dream --propose` `operations[]` 的 `archive_entries`）** 将已封周的历史 `kind: event` 条目逐字无损迁入 `notes/daily-work-log-YYYY-wNN.md`（原生 `TOPIC_BLOAT` 阈值 `400` 行 / `48 KiB`，建议单卷 `<= 40 KiB`），在 `notes/daily-work-log.md` 顶部链接 `[[notes/daily-work-log-YYYY-wNN]]`，**不挂入 `MEMORY.md` 的 `## Index`**。

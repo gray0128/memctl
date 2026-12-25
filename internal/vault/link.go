@@ -241,7 +241,7 @@ func ExtractIndexSummaries(memoryParsed ParsedFile, index *LinkIndex) map[string
 		if !strings.EqualFold(strings.TrimSpace(entry.Heading), "Index") {
 			continue
 		}
-		summary := extractEntryIndexSummary(entry.FactText)
+		summary := ExtractEntryIndexSummary(entry.FactText)
 		if summary == "" {
 			continue
 		}
@@ -265,12 +265,22 @@ func ExtractIndexSummaries(memoryParsed ParsedFile, index *LinkIndex) map[string
 	return summaries
 }
 
-func extractEntryIndexSummary(factText string) string {
+// ExtractEntryIndexSummary returns the summary text after the last `]]` in a
+// MEMORY.md `## Index` bullet's FactText, after stripping leading separator
+// characters (`—`, `–`, `-`, `:`) and any trailing bracket metadata.
+func ExtractEntryIndexSummary(factText string) string {
 	idx := strings.LastIndex(factText, "]]")
 	if idx < 0 {
 		return ""
 	}
 	rest := strings.TrimSpace(factText[idx+2:])
+	for strings.HasSuffix(rest, "]") {
+		open := strings.LastIndex(rest, "[")
+		if open < 0 || (open > 0 && rest[open-1] == '[') {
+			break
+		}
+		rest = strings.TrimSpace(rest[:open])
+	}
 	rest = strings.TrimLeftFunc(rest, func(r rune) bool {
 		return unicode.IsSpace(r) || r == '—' || r == '–' || r == '-' || r == ':'
 	})

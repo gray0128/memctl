@@ -63,7 +63,7 @@ python3 scripts/inspect_curation_radar.py \
    - **高密度格式**：顶层单行控制在 `<= 450 B`（硬上限 `600 B`），严格遵循**「结论/规则 + 实测验证依据 + 常见陷阱」**三要素并绑定 `anchors`；多步排障命令放入顶层条目下方 2 空格缩进 `DetailLines`（`<= 20` 行 / `2 KiB`）。**严禁在浓缩时丢失反引号标识符、`--flag`、端口号、错误码或「严禁/禁止/不得」否定极性**。
 3. **热转冷归档（ARCHIVE: Hot $\to$ Cold）**：
    - **`kind: event` 严苛准入**：仅限「失效后未来仍需知晓其曾存在」的已封板版本里程碑、重大架构转向定稿与故障复盘（单条 `<= 600 B`）。**严禁把演进中的架构现态或日常提交误标为 `kind: event`**。
-   - 当主热文件触发 `TOPIC_BLOAT`（或超过 `12 KiB` / `kind: event >= 8` 条）时，将早期 `kind: event` **逐字无损**迁入冷归档分卷 `notes/archive-<slug>-p<N>.md`（单卷 `<= 14.2 KiB`）。
+   - 当主热文件触发 `TOPIC_BLOAT`（或超过 `12 KiB` / `kind: event >= 8` 条）时，将早期 `kind: event` **逐字无损**迁入冷归档分卷 `notes/archive-<slug>-p<N>.md`（原生 `TOPIC_BLOAT` 阈值 `400` 行 / `48 KiB`，建议单卷 `<= 40 KiB`）。
 4. **从项目变更中反向抓取（HARVEST — 五通道 + 反复制三问门禁）**：
    - 只消费 `inspect_curation_radar.py --workspace` 筛出的五类高信噪比变更：① 命中存量记忆 `anchors` 的 `git diff`（优先证伪/更新旧记忆）；② PR Review 人类打回意见与会话内用户否定；③ `AGENTS.md` / `docs/*.md` 权威契约状态切换；④ `go.mod` / `package.json` / CLI Flag / Schema 破坏性边界迁移；⑤ `SessionDigest.toolOutcomes` 中连续失败后跑通的排障终点。
    - **入库前反复制三问门禁（任一为「是」则拒绝入库）**：
@@ -73,32 +73,34 @@ python3 scripts/inspect_curation_radar.py \
 
 ---
 
-## 第三步：按 `memctl v0.20.0` 内核边界选择执行通道
+## 第三步：按内核边界选择执行通道
 
-`memctl v0.20.0` 的三种写入通道对 `factText` 改写、`kind: event` 跨文件迁移与根索引自动挂接有严格的代码级互斥边界（详见 [references/channel-and-archive-contracts.md](references/channel-and-archive-contracts.md)），禁止混用或误选：
+`memctl` 的三种写入通道在 `operations[]` 新增无损跨文件移卷 `archive_entries` 后，单项目瘦身与冷归档可在**单次 `operations[]` 提案**内一次完成（详参 [references/channel-and-archive-contracts.md](references/channel-and-archive-contracts.md)）：
 
 ### 3.1 通道选择决策表
 
 | 模式与通道 | 适用场景 | 核心能力与硬边界 |
 | --- | --- | --- |
-| **Mode A（默认首选）**<br>`dream --prepare` + `dream --propose` **`operations[]`** | 日常跨会话提炼、单项目迭代刷新、消解 `STALE_CODE_ANCHOR` / `CONTRADICTION_CANDIDATE` / `NEAR_DUPLICATE` / `STALE_HYPOTHESIS`、`<= 30` 条状态浓缩或删除 | 支持无 `sessionIndices` 的 `replace_entry`（含 `targetEntryIds` 跨条目归并，自动继承基线 `source` 并集与最新 `added`）、`detailLines`、`anchors`、`verified: true`（仅距 `max(added, verified) >= 14` 天或消警时刷写）及 `reviewedSessionIndices` 排空无产出会话。**硬限制**：单批 `<= 30` 条；不可触碰 `kind: event`；新建文件会自动挂入 `MEMORY.md` `## Index`，**严禁用 `operations[]` 或 `memctl add` 创建 `notes/archive-*` 冷归档**。 |
-| **Mode B（结构分卷与根索引治理）**<br>`dream --prepare --include-all-files` + `dream --propose` **`files[]`** | 拆分历史 `kind: event` 至冷归档 `notes/archive-<slug>-p<N>.md`、清理 `MEMORY.md` `## Index` 中的冷归档泄漏/裸链接、补标 `[project: <repo>]` | 同一提案内将 `kind: event` 从主文件移入 `notes/archive-<slug>-p<N>.md`（`factText`、`added`、`kind: event` 逐字不变）天然通过跨文件 `EventRemovals` 守恒校验，**无需 `--force-delete-event`**，且不自动污染根索引。**硬限制**：无新会话引用时不可改写存量条目的 `factText`（需改写 `factText` 时先跑 Mode A，应用后再跑 Mode B 分卷）。 |
-| **Mode C（受控全库大修）**<br>四层沙箱门禁 + 串行 `memctl write` | 用户**显式授权**直接执行大规模存量瘦身（单批 `> 30` 条状态重写，或经用户白名单批准用 `--force-delete-event` 清理历史误标的冗余 `event`） | 必须先冻结基线并在 `/tmp` 隔离沙箱跑通 `audit_curation_gates.py` 的 `selftest` + `verify-draft`（Gate 0/1/2 全绿），再以 `AGENT_MEMORY_BACKGROUND=0` 串行落盘，最后跑 `verify-live` 与 `memctl sync --wait`。 |
+| **Mode A（单次默认首选）**<br>`dream --prepare` + `dream --propose` **`operations[]`** | 日常跨会话提炼、单项目迭代刷新、消解 `STALE_CODE_ANCHOR` / `RESOLVED_CONDITION_ANCHOR` / `CONTRADICTION_CANDIDATE` / `NEAR_DUPLICATE` / `STALE_HYPOTHESIS`、状态浓缩/删除**及同批 `kind: event` 冷归档分卷** | 支持 `archive_entries`（将 `event`/`state`/`procedural` 连同 `DetailLines` 逐字节迁入 `notes/archive-<slug>-p<N>.md`，跳过根索引并自动在活跃主文件补 `历史归档：[[...]]`，单提案上限 `200` 条）、无 `sessionIndices` 的 `replace_entry`（含 `targetEntryIds` 跨条目归并）、误标 `event` 的受控 `reclassifyEventReason`（记 `[EVENT_RECLASSIFY]` 警告供人工必审）、`userExplicitDirective` 豁免多会话假设晋升门控、`detailLines`、`anchors`（含 `!anchor`）、`verified: true` 及 `reviewedSessionIndices`。单批 `operations[] <= 30` 条。 |
+| **Mode B（整文件重排与根索引大修）**<br>`dream --prepare --include-all-files` + `dream --propose` **`files[]`** | 全库重排、批量清理 `MEMORY.md` `## Index` 的 `COLD_ARCHIVE_HOT_LEAK` / `BARE_INDEX_LINK`、批量补标 `[project: <repo>]` | 可自由重构完整文件文本；跨文件原样搬移 `kind: event` 通过 `EventRemovals` 守恒校验。无新会话引用时不可改写存量条目的 `factText`。 |
+| **Mode C（受控全库大修）**<br>四层沙箱门禁 + 串行 `memctl write` | 用户**显式授权**直接执行大规模存量瘦身（单批 `> 30` 条状态重写，或经用户白名单批准用 `rm --force-delete-event` / `write --force-delete-event` 清理历史误标的冗余 `event`） | 必须先冻结基线并在 `/tmp` 隔离沙箱跑通 `audit_curation_gates.py` 的 `selftest` + `verify-draft`（Gate 0/1/2 全绿），再以 `AGENT_MEMORY_BACKGROUND=0` 串行落盘，最后跑 `verify-live` 与 `memctl sync --wait`。 |
+
+> **原生 `doctor` 覆盖说明**：`COLD_ARCHIVE_HOT_LEAK`、`BARE_INDEX_LINK`、`ENTRY_LINE_BLOAT`、跨文件 `CONTRADICTION_CANDIDATE`（自动排除冷归档层）、冷归档分档 `TOPIC_BLOAT`（活跃 `150` 行 / `16 KiB`，冷归档 `400` 行 / `48 KiB`）以及 `!anchor` 的 `RESOLVED_CONDITION_ANCHOR` 现已内置于原生 `memctl doctor [--workspace DIR]` 与 `propose` 守卫；外置 `audit_curation_gates.py` 仍保留用于 Mode C 的基线条目 100% 去向台账核对与机器字面量回归检查。
 
 ### 3.2 冷归档防热泄漏四条铁律（所有通道强制遵守）
 
-1. **命名避开项目前缀**：`memctl start` 会自动预加载所有匹配 `notes/<cwdBase>.md` 与 `notes/<cwdBase>-*.md` 的非事件条目。冷归档必须命名为 **`notes/archive-<slug>-p<N>.md`**（周日志为 `notes/daily-work-log-YYYY-wNN.md`），**严禁命名为 `notes/<project>-archive.md` 或 `notes/<project>-history.md`**。
-2. **禁止挂入 `MEMORY.md` `## Index`**：根索引只挂活跃热主题。冷归档仅由对应主热文件顶部单向引用（如独立段落 `历史归档：[[notes/archive-<slug>-p1]]`），既满足从 `MEMORY.md` 出发的传递闭包可达性（零 `ORPHAN_FILE`），又保证一跳 `relatedFiles` 与 BM25 深搜随时可查。
-3. **单分卷体积上限**：每个冷归档分卷控制在 **`<= 14.2 KiB` 且 `<= 135` 行**，预留安全余量避免再次触发 `16 KiB / 150 行` `TOPIC_BLOAT`。
-4. **事件元组 100% 守恒**：未经用户显式书面列出 `approved_event_purge_ids` 白名单，任何 `kind: event` 的 `(factText, added)` 元组跨「热文件 + 冷归档」必须逐字守恒。
+1. **命名遵循一等归档路径**：`memctl` 内核按 `vault.IsArchiveNotePath` 识别冷归档并物理隔离出 `SessionStart` 热面板。冷归档必须命名为 **`notes/archive-<slug>-p<N>.md`**（周日志为 `notes/daily-work-log-YYYY-wNN.md`），**严禁命名为 `notes/<project>-archive.md` 或 `notes/<project>-history.md`**（触发 `COLD_ARCHIVE_HOT_LEAK`）。
+2. **禁止挂入 `MEMORY.md` `## Index`**：根索引只挂活跃热主题。`archive_entries` 与 `memctl add` 对归档路径均自动跳过根索引挂接；冷归档由对应主热文件单向引用 `历史归档：[[notes/archive-<slug>-p1]]`（零 `ORPHAN_FILE` 且 `entries --project` 自动经一跳入链检索）。
+3. **单分卷体积上限**：冷归档文件原生 `TOPIC_BLOAT` 阈值已放宽至 `400` 行 / `48 KiB`（建议单卷控制在 `<= 40 KiB` 预留余量）。
+4. **事件元组 100% 守恒**：未经用户显式书面列出 `approved_event_purge_ids` 白名单（或在人工必审提案内填写 `reclassifyEventReason`），任何 `kind: event` 的 `(factText, added)` 元组跨「热文件 + 冷归档」必须逐字守恒。
 
 ### 3.3 标准操作步骤
 
 #### 走 Mode A / Mode B（生成待审提案，零直写主库）
 
-1. 运行 `memctl dream --prepare [--project <repo>] [--include-all-files] --json`（沙箱宿主用 MCP `memory_dream_prepare`），记下 `bundleId`、`baseHead`、`baseRevision`。
-2. 按 [references/channel-and-archive-contracts.md](references/channel-and-archive-contracts.md) 构造提案 JSON，通过 `memctl dream --propose --stdin`（或 MCP `memory_dream_propose`）提交。
-3. 确认返回 `status: "ready"`、`proposalId` 与 `patchHash`。若同时需要「浓缩 `state` 正文」与「拆分 `event` 冷归档」，先提交 Mode A 提案交用户应用，再基于新基线提交 Mode B 分卷提案。
+1. 运行 `memctl dream --prepare [--project <repo>] [--include-all-files] --json`（沙箱宿主用 MCP `memory_dream_prepare`；跨项目时自动经 `projects.json` 回查工作区检查锚点漂移），记下 `bundleId`、`baseHead`、`baseRevision`。
+2. 按 [references/channel-and-archive-contracts.md](references/channel-and-archive-contracts.md) 构造提案 JSON，通过 `memctl dream --propose --stdin`（或 MCP `memory_dream_propose`）提交；单项目浓缩与 `kind: event` 冷归档现可在同一 `operations[]` 提案内通过 `archive_entries` 一次完成，无需再拆双波次。
+3. 确认返回 `status: "ready"`、`proposalId` 与 `patchHash`（注意 `ApplyDream` 按文件级基线校验且自动合并并发新增的 `MEMORY.md` `## Index` 链接，仅 `targetDrifted: true` 才会失效）。
 4. 向用户展示精炼变更摘要（新增/浓缩/归档/清理条数及核心裁决理由），给出确认命令 `memctl dream --apply <proposalId> --patch-hash <patchHash>`（或提示在 `memctl ui`「整理」视图审阅确认），**到此停止，绝不代跑 `--apply`**。
 
 #### 走 Mode C（用户显式授权批量受管落盘）

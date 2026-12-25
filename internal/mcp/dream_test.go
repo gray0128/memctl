@@ -290,7 +290,7 @@ func TestDreamProposeForwardsOperationsCoversT143(t *testing.T) {
 		}
 	}
 	op, _ := itemProps["op"].(map[string]any)
-	if enum, _ := op["enum"].([]string); strings.Join(enum, ",") != "append_entry,replace_entry,delete_entry" {
+	if enum, _ := op["enum"].([]string); strings.Join(enum, ",") != "append_entry,replace_entry,delete_entry,archive_entries" {
 		t.Fatalf("op enum = %v", op["enum"])
 	}
 	if required, _ := schema["required"].([]string); strings.Join(required, ",") != "baseHead,baseRevision" {
@@ -306,7 +306,8 @@ func TestDreamProposeForwardsOperationsCoversT143(t *testing.T) {
 			{"op": "append_entry", "path": "notes/release.md", "heading": "Rules", "fact": "release by tag", "detailLines": ["step 1", "step 2"], "until": "2026-12-01", "indexSummary": "release", "sessionIndices": [0]},
 			{"op": "replace_entry", "path": "notes/db.md", "targetEntryId": "sha256:e1", "fact": "statement_timeout", "detailLines": [], "sessionIndices": [0, 1]},
 			{"op": "replace_entry", "path": "notes/db.md", "targetEntryIds": ["sha256:e2", "sha256:e3"], "fact": "merged db rule", "detailLines": ["check pool"]},
-			{"op": "delete_entry", "path": "notes/db.md", "targetRawLine": "- old [source: x; added: 2026-01-01]", "reason": "moved"}
+			{"op": "delete_entry", "path": "notes/db.md", "targetRawLine": "- old [source: x; added: 2026-01-01]", "reason": "moved"},
+			{"op": "archive_entries", "path": "notes/archive-db-p1.md", "targetEntryIds": ["sha256:e4"]}
 		]
 	}`)
 	result, rpcErr := newTestServer(service).CallTool(context.Background(), "memory_dream_propose", params)
@@ -314,8 +315,11 @@ func TestDreamProposeForwardsOperationsCoversT143(t *testing.T) {
 		t.Fatalf("unexpected failure: %v %+v", rpcErr, result)
 	}
 	input := service.proposeInputs[0]
-	if input.BundleID != "b1" || len(input.Operations) != 4 || len(input.Files) != 0 || len(input.NewMemories) != 0 {
+	if input.BundleID != "b1" || len(input.Operations) != 5 || len(input.Files) != 0 || len(input.NewMemories) != 0 {
 		t.Fatalf("input = %+v", input)
+	}
+	if input.Operations[4].Op != dream.OpArchiveEntries || input.Operations[4].Path != "notes/archive-db-p1.md" || strings.Join(input.Operations[4].TargetEntryIDs, ",") != "sha256:e4" {
+		t.Fatalf("archive_entries op = %+v", input.Operations[4])
 	}
 	if input.Operations[1].DetailLines == nil || len(input.Operations[1].DetailLines) != 0 {
 		t.Fatalf("operations[1].DetailLines = %#v, want non-nil empty slice", input.Operations[1].DetailLines)
@@ -325,6 +329,7 @@ func TestDreamProposeForwardsOperationsCoversT143(t *testing.T) {
 		{Op: "replace_entry", Path: "notes/db.md", TargetEntryID: "sha256:e1", Fact: "statement_timeout", DetailLines: []string{}, SessionIndices: []int{0, 1}},
 		{Op: "replace_entry", Path: "notes/db.md", TargetEntryIDs: []string{"sha256:e2", "sha256:e3"}, Fact: "merged db rule", DetailLines: []string{"check pool"}},
 		{Op: "delete_entry", Path: "notes/db.md", TargetRawLine: "- old [source: x; added: 2026-01-01]", Reason: "moved"},
+		{Op: "archive_entries", Path: "notes/archive-db-p1.md", TargetEntryIDs: []string{"sha256:e4"}},
 	}
 	for index, op := range input.Operations {
 		got, _ := json.Marshal(op)

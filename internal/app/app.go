@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -253,12 +254,89 @@ func (a *App) ReadFile(ctx context.Context, relPath string) (vault.FileRead, err
 }
 
 // TelemetrySummary returns the anonymized search/read telemetry summary for
-// the configured repository over the given lookback window in days.
+// the configured repository over the given lookback window in days, enriched
+// with read-only hot-residency diagnostics against MEMORY.md ## Index.
 func (a *App) TelemetrySummary(days int) state.TelemetrySummary {
 	if a == nil {
 		return state.SummarizeTelemetry("", "", time.Now(), days)
 	}
-	return state.SummarizeTelemetry(a.cfg.StateDir, config.RepoID(a.cfg.RepoPath), a.clock(), days)
+	now := a.clock()
+	repoID := config.RepoID(a.cfg.RepoPath)
+	summary := state.SummarizeTelemetry(a.cfg.StateDir, repoID, now, days)
+	if summary.TotalSearches+summary.TotalReads == 0 || a.cfg.RepoPath == "" {
+		return summary
+	}
+	events := state.LoadTelemetryEvents(a.cfg.StateDir, repoID, now, days)
+	indexTop20, activeIndexed, activeTopics := a.loadTelemetryIndexContext()
+	if activeTopics == nil {
+		return summary
+	}
+	filtered := make([]state.TelemetryEvent, 0, len(events))
+	for _, ev := range events {
+		if ev.Event == state.TelemetryEventRead && !activeTopics[ev.Path] {
+			continue
+		}
+		filtered = append(filtered, ev)
+	}
+	state.EnrichTelemetryHotResidency(&summary, filtered, indexTop20, activeIndexed)
+	return summary
+}
+
+func (a *App) loadTelemetryIndexContext() (indexTop20 []string, activeIndexed map[string]state.IndexEntryInfo, activeTopics map[string]bool) {
+	root, err := vault.OpenRoot(a.cfg.RepoPath)
+	if err != nil {
+		return nil, nil, nil
+	}
+	defer root.Close()
+	paths, err := root.ListManaged()
+	if err != nil {
+		return nil, nil, nil
+	}
+	activeTopics = make(map[string]bool, len(paths))
+	for _, rel := range paths {
+		if vault.ClassifyKind(rel) == vault.KindMarkdown && !vault.IsArchiveNotePath(rel) {
+			activeTopics[rel] = true
+		}
+	}
+	activeIndexed = make(map[string]state.IndexEntryInfo)
+	memFile, err := root.ReadFile(vault.EntryPointName)
+	if err != nil {
+		return nil, activeIndexed, activeTopics
+	}
+	parsed := vault.ParseFile(memFile.RelPath, memFile.FileRevision, []byte(memFile.RawContent))
+	linkIdx := vault.NewLinkIndex(paths)
+	seenTop := make(map[string]bool)
+	for _, entry := range parsed.Entries {
+		if !strings.EqualFold(strings.TrimSpace(entry.Heading), "Index") {
+			continue
+		}
+		hasSummary := vault.ExtractEntryIndexSummary(entry.FactText) != ""
+		hasProject := false
+		for _, meta := range entry.Metadata {
+			if strings.EqualFold(strings.TrimSpace(meta.Key), "project") && strings.TrimSpace(meta.Value) != "" {
+				hasProject = true
+				break
+			}
+		}
+		entryParsed := vault.ParseFile(memFile.RelPath, memFile.FileRevision, []byte(entry.RawLine))
+		links, _ := entryParsed.ResolveLinks(linkIdx)
+		for _, link := range links {
+			rel := link.ResolvedPath
+			if rel == "" || !activeTopics[rel] {
+				continue
+			}
+			prev := activeIndexed[rel]
+			activeIndexed[rel] = state.IndexEntryInfo{
+				HasSummary:    prev.HasSummary || hasSummary,
+				HasProjectTag: prev.HasProjectTag || hasProject,
+			}
+			if !seenTop[rel] && len(indexTop20) < 20 {
+				seenTop[rel] = true
+				indexTop20 = append(indexTop20, rel)
+			}
+		}
+	}
+	return indexTop20, activeIndexed, activeTopics
 }
 
 func (a *App) recordReadTelemetry(ctx context.Context, relPath string) {

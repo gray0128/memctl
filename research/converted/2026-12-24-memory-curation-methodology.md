@@ -1,7 +1,7 @@
 # 从第一性原理到工程闭环：AI Agent 分场景记忆整理方法论与 `memctl` 治理体系
 
 > 报告编号：`RES-20261224-MEMORY-CURATION`（`v1.0`）
-> 状态：`Pending`（配套整理技能 [`skills/memctl-curation/`](../../skills/memctl-curation/SKILL.md) 已落盘并通过植错自检与隔离沙箱三通道实测；第 7 节涉及 `memctl` 二进制内核的增强建议待维护者拍板前不直接作为 Go 内核开发依据）
+> 状态：`Converted`（配套整理技能 [`skills/memctl-curation/`](../../skills/memctl-curation/SKILL.md) 已落盘，衍生的 [21. 条目级写原语、一等冷归档与检索分层演进方案](../../docs/21-curation-primitives-and-archive-tier-plan.md) Wave 1a–3 已完成内核实现并同步 `docs/01/02/03/04/05/09/10/12`、`SKILL.md` 与 `README.md`；以源码与 `docs/` 为准）
 > 调研日期：`2026-12-24`
 > 运行基线：`memctl v0.20.0`、`darwin/arm64`
 > 证据分级：`【一手实证】` 表示已核对公开论文、官方工程博客或技术报告的具体实验指标；`【源码/实测证实】` 表示已直接验证本仓 `memctl v0.20.0` Go 源码或真实生产记忆库只读统计数据；`【工程推演】` 表示基于上述事实导出的形式化准则与参数阈值。

@@ -7,6 +7,7 @@ import {
   isLocalProposal,
   isTerminalProposal,
   proposalDetail,
+  proposalDriftBadge,
   proposalStatusLabel,
   runnerLabel,
   summarizeProposal,
@@ -44,9 +45,25 @@ describe('dream helpers', () => {
   it('only allows applying a ready proposal with a patch hash', () => {
     expect(canApply(ready, false)).toBe(true)
     expect(canApply(ready, true)).toBe(false)
+    expect(canApply({ ...ready, headDrifted: true, targetDrifted: false }, false)).toBe(true)
+    expect(canApply({ ...ready, headDrifted: true, targetDrifted: true }, false)).toBe(false)
     expect(canApply({ ...ready, status: 'stale' }, false)).toBe(false)
     expect(canApply({ ...ready, patchHash: '' }, false)).toBe(false)
     expect(canApply(null, false)).toBe(false)
+  })
+
+  it('distinguishes headDrifted and targetDrifted badges', () => {
+    expect(proposalDriftBadge(ready)).toBeNull()
+    expect(proposalDriftBadge({ ...ready, headDrifted: true, targetDrifted: false })).toEqual({
+      tone: 'info',
+      label: 'HEAD 已推进（可安全应用）',
+    })
+    expect(proposalDriftBadge({ ...ready, headDrifted: true, targetDrifted: true })).toEqual({
+      tone: 'stale',
+      label: '目标文件已变更',
+    })
+    expect(proposalDriftBadge({ ...ready, status: 'applied', targetDrifted: true })).toBeNull()
+    expect(proposalDriftBadge(null)).toBeNull()
   })
 
   it('quotes the reviewed id and hash', () => {

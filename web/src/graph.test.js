@@ -66,4 +66,21 @@ describe('buildGraphElements', () => {
       summary: { files: 0, relations: 0, orphans: 0, deadLinks: 0, ambiguousLinks: 0 },
     })
   })
+
+  it('defaults node tier to active and marks archive nodes with the archive class', () => {
+    const { nodes } = buildGraphElements({
+      nodes: [
+        { path: 'notes/svc.md', kind: 'markdown', entryCount: 2, orphan: false },
+        { path: 'notes/archive-svc-p1.md', kind: 'markdown', tier: 'archive', entryCount: 10, orphan: false },
+        { path: 'notes/archive-old.md', kind: 'markdown', tier: 'archive', entryCount: 1, orphan: true },
+      ],
+      edges: [],
+    })
+    expect(nodes[0].data.tier).toBe('active')
+    expect(nodes[0].classes).toBe('reachable')
+    expect(nodes[1].data.tier).toBe('archive')
+    expect(nodes[1].classes).toBe('reachable archive')
+    expect(nodes[2].data.tier).toBe('archive')
+    expect(nodes[2].classes).toBe('orphan archive')
+  })
 })

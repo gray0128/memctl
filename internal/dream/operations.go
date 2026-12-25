@@ -25,14 +25,19 @@ import (
 
 // Operation kinds of DreamOperation.Op.
 const (
-	OpAppendEntry  = "append_entry"
-	OpReplaceEntry = "replace_entry"
-	OpDeleteEntry  = "delete_entry"
+	OpAppendEntry    = "append_entry"
+	OpReplaceEntry   = "replace_entry"
+	OpDeleteEntry    = "delete_entry"
+	OpArchiveEntries = "archive_entries"
 )
 
 // MaxProposeOperations bounds the operations of one proposal. It matches the
 // newMemories bound, so both channels admit the same amount of change.
 const MaxProposeOperations = MaxExtractedCandidates
+
+// MaxArchiveEntriesPerProposal bounds the total number of baseline entries
+// moved by archive_entries operations in one proposal.
+const MaxArchiveEntriesPerProposal = 200
 
 // DreamOperation is one structured change of DreamProposeInput.operations.
 //
@@ -57,6 +62,11 @@ const MaxProposeOperations = MaxExtractedCandidates
 //   - delete_entry: path and one of targetEntryId or targetRawLine are
 //     required; reason and sessionIndices are optional. The target line and
 //     its DetailLines are removed.
+//   - archive_entries: path (must satisfy vault.IsArchiveNotePath) and
+//     targetEntryIds are required; heading is optional. Moves each targeted
+//     baseline entry (event, state or procedural) verbatim with its
+//     DetailLines into path without touching MEMORY.md ## Index, and ensures
+//     each active non-MEMORY.md source file links to path.
 //
 // kind and status are the optional `kind` and `status` metadata of
 // docs/18-agent-memory-review-and-optimization.md section 4.4.2. A baseline
@@ -68,22 +78,24 @@ const MaxProposeOperations = MaxExtractedCandidates
 // entry line of that baseline file. Each target must resolve to exactly one
 // entry.
 type DreamOperation struct {
-	Op             string   `json:"op"`
-	Path           string   `json:"path"`
-	Heading        string   `json:"heading,omitempty"`
-	Fact           string   `json:"fact,omitempty"`
-	DetailLines    []string `json:"detailLines,omitempty"`
-	Until          string   `json:"until,omitempty"`
-	Kind           string   `json:"kind,omitempty"`
-	Status         string   `json:"status,omitempty"`
-	IndexSummary   string   `json:"indexSummary,omitempty"`
-	TargetEntryID  string   `json:"targetEntryId,omitempty"`
-	TargetEntryIDs []string `json:"targetEntryIds,omitempty"`
-	TargetRawLine  string   `json:"targetRawLine,omitempty"`
-	Reason         string   `json:"reason,omitempty"`
-	SessionIndices []int    `json:"sessionIndices,omitempty"`
-	Anchors        []string `json:"anchors,omitempty"`
-	Verified       bool     `json:"verified,omitempty"`
+	Op                    string   `json:"op"`
+	Path                  string   `json:"path"`
+	Heading               string   `json:"heading,omitempty"`
+	Fact                  string   `json:"fact,omitempty"`
+	DetailLines           []string `json:"detailLines,omitempty"`
+	Until                 string   `json:"until,omitempty"`
+	Kind                  string   `json:"kind,omitempty"`
+	Status                string   `json:"status,omitempty"`
+	IndexSummary          string   `json:"indexSummary,omitempty"`
+	TargetEntryID         string   `json:"targetEntryId,omitempty"`
+	TargetEntryIDs        []string `json:"targetEntryIds,omitempty"`
+	TargetRawLine         string   `json:"targetRawLine,omitempty"`
+	Reason                string   `json:"reason,omitempty"`
+	SessionIndices        []int    `json:"sessionIndices,omitempty"`
+	Anchors               []string `json:"anchors,omitempty"`
+	Verified              bool     `json:"verified,omitempty"`
+	ReclassifyEventReason string   `json:"reclassifyEventReason,omitempty"`
+	UserExplicitDirective bool     `json:"userExplicitDirective,omitempty"`
 }
 
 // validateOperationsShape enforces the per-input rules of the operations
@@ -98,9 +110,18 @@ func validateOperationsShape(input DreamProposeInput) error {
 			"the proposal carries %d operations; at most %d are accepted per proposal",
 			len(input.Operations), MaxProposeOperations)
 	}
+	archivedTotal := 0
 	for index, op := range input.Operations {
 		if _, err := vault.ValidateRelPath(op.Path); err != nil {
 			return memerr.New(memerr.InvalidArgument, "operations[%d].path: %v", index, err)
+		}
+		if op.Op != OpReplaceEntry && op.ReclassifyEventReason != "" {
+			return memerr.New(memerr.InvalidArgument,
+				"operations[%d] (%s) does not accept reclassifyEventReason; it is only valid on replace_entry", index, op.Op)
+		}
+		if op.Op != OpReplaceEntry && op.UserExplicitDirective {
+			return memerr.New(memerr.InvalidArgument,
+				"operations[%d] (%s) does not accept userExplicitDirective; it is only valid on replace_entry", index, op.Op)
 		}
 		switch op.Op {
 		case OpAppendEntry:
@@ -155,9 +176,42 @@ func validateOperationsShape(input DreamProposeInput) error {
 				return memerr.New(memerr.InvalidArgument,
 					"operations[%d] (%s) needs targetEntryId or targetRawLine", index, op.Op)
 			}
+		case OpArchiveEntries:
+			if !vault.IsArchiveNotePath(op.Path) {
+				return memerr.New(memerr.InvalidArgument,
+					"operations[%d].path %q is not a valid archive note path (expected notes/archive-<slug>.md or notes/daily-work-log-YYYY-wNN.md)", index, op.Path)
+			}
+			if op.TargetEntryID != "" || op.TargetRawLine != "" || op.Fact != "" ||
+				op.DetailLines != nil || op.Until != "" || op.Kind != "" ||
+				op.Status != "" || op.Anchors != nil || op.Verified {
+				return memerr.New(memerr.InvalidArgument,
+					"operations[%d] (%s) cannot be combined with targetEntryId, targetRawLine, fact, detailLines, until, kind, status, anchors or verified", index, op.Op)
+			}
+			if len(op.TargetEntryIDs) == 0 {
+				return memerr.New(memerr.InvalidArgument,
+					"operations[%d] (%s) needs non-empty targetEntryIds", index, op.Op)
+			}
+			seenIDs := make(map[string]bool, len(op.TargetEntryIDs))
+			for _, id := range op.TargetEntryIDs {
+				if strings.TrimSpace(id) == "" {
+					return memerr.New(memerr.InvalidArgument,
+						"operations[%d].targetEntryIds must not contain empty entry ids", index)
+				}
+				if seenIDs[id] {
+					return memerr.New(memerr.InvalidArgument,
+						"operations[%d].targetEntryIds contains duplicate entry id %q", index, id)
+				}
+				seenIDs[id] = true
+			}
+			archivedTotal += len(op.TargetEntryIDs)
+			if archivedTotal > MaxArchiveEntriesPerProposal {
+				return memerr.New(memerr.LimitExceeded,
+					"the proposal archives %d entries; at most %d are accepted per proposal",
+					archivedTotal, MaxArchiveEntriesPerProposal)
+			}
 		default:
 			return memerr.New(memerr.InvalidArgument,
-				"operations[%d] uses the unsupported op %q; use append_entry, replace_entry or delete_entry", index, op.Op)
+				"operations[%d] uses the unsupported op %q; use append_entry, replace_entry, delete_entry or archive_entries", index, op.Op)
 		}
 	}
 	return nil
@@ -184,16 +238,23 @@ type resolvedTarget struct {
 	entry vault.MemoryEntry
 }
 
+type archiveLinkPair struct {
+	srcRel  string
+	archRel string
+}
+
 // assembleOperations turns operations[] into the target tree. It returns the
 // tree, the accepted lines the provenance guard must find verbatim, the cited
-// sessions that apply marks consumed, and review warnings.
-func (s *Service) assembleOperations(ops []DreamOperation, snapshot prepareSnapshot, base *baseline) (map[string]workFile, []acceptedCandidate, []acceptedCandidate, []string, error) {
+// sessions that apply marks consumed, review warnings, allowed event removal
+// signatures, and any bare index lines auto-inserted by linkAppendedFiles.
+func (s *Service) assembleOperations(ops []DreamOperation, snapshot prepareSnapshot, base *baseline) (map[string]workFile, []acceptedCandidate, []acceptedCandidate, []string, []string, map[string]bool, error) {
 	now := s.timeNow()
 	known := knownFacts(base)
 	seen := map[string]bool{}
 	edits := map[string]*fileEdit{}
 	var accepted, cited []acceptedCandidate
-	var warnings []string
+	var warnings, allowedEvents []string
+	var archiveLinks []archiveLinkPair
 	editFor := func(rel string) *fileEdit {
 		if edits[rel] == nil {
 			edits[rel] = &fileEdit{replace: map[int]string{}, remove: map[int]bool{}}
@@ -204,34 +265,34 @@ func (s *Service) assembleOperations(ops []DreamOperation, snapshot prepareSnaps
 	for index, op := range ops {
 		rel, err := vault.ValidateRelPath(op.Path)
 		if err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, nil, err
 		}
 		if protectedPath(rel) {
-			return nil, nil, nil, nil, memerr.New(memerr.Unsupported,
+			return nil, nil, nil, nil, nil, nil, memerr.New(memerr.Unsupported,
 				"operations[%d] modifies the protected path %q; proposals never rewrite Git or workflow configuration", index, rel)
 		}
 		if kind := vault.ClassifyKind(rel); kind != vault.KindEntryPoint && kind != vault.KindMarkdown {
-			return nil, nil, nil, nil, memerr.New(memerr.InvalidArgument,
+			return nil, nil, nil, nil, nil, nil, memerr.New(memerr.InvalidArgument,
 				"operations[%d].path %q is not a Markdown memory file", index, rel)
 		}
 		if base.skipped[rel] {
-			return nil, nil, nil, nil, memerr.New(memerr.Unsupported,
+			return nil, nil, nil, nil, nil, nil, memerr.New(memerr.Unsupported,
 				"operations[%d].path %q is not exported to proposals", index, rel)
 		}
 
 		entryKind, entryStatus, err := vault.CheckKindStatus(op.Kind, op.Status)
 		if err != nil {
 			if contractErr, ok := memerr.As(err); ok {
-				return nil, nil, nil, nil, memerr.New(contractErr.Code, "operations[%d]: %s", index, contractErr.Message)
+				return nil, nil, nil, nil, nil, nil, memerr.New(contractErr.Code, "operations[%d]: %s", index, contractErr.Message)
 			}
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, nil, err
 		}
 		var tags, sessionIDs []string
 		latest := ""
 		if len(op.SessionIndices) > 0 {
 			tags, sessionIDs, latest, err = citedSessions(index, op.SessionIndices, snapshot)
 			if err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, nil, err
 			}
 		}
 
@@ -239,32 +300,40 @@ func (s *Service) assembleOperations(ops []DreamOperation, snapshot prepareSnaps
 		case OpAppendEntry:
 			fact, err := s.operationFact(index, op.Fact)
 			if err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, nil, err
 			}
 			detailLines, err := s.operationDetailLines(index, op.DetailLines)
 			if err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, nil, err
 			}
 			if err := singleLineField(index, "heading", op.Heading); err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, nil, err
 			}
 			summary, err := s.operationIndexSummary(index, op.IndexSummary)
 			if err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, nil, err
 			}
 			until, err := operationUntil(index, op.Until, latest)
 			if err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, nil, err
 			}
 			if err := vault.CheckRelativeTime(fact, until); err != nil {
 				if contractErr, ok := memerr.As(err); ok {
-					return nil, nil, nil, nil, memerr.New(contractErr.Code, "operations[%d]: %s", index, contractErr.Message)
+					return nil, nil, nil, nil, nil, nil, memerr.New(contractErr.Code, "operations[%d]: %s", index, contractErr.Message)
 				}
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, nil, err
+			}
+			if warn, err := vault.CheckFactLength(fact, entryKind); err != nil {
+				if contractErr, ok := memerr.As(err); ok {
+					return nil, nil, nil, nil, nil, nil, memerr.New(contractErr.Code, "operations[%d]: %s", index, contractErr.Message)
+				}
+				return nil, nil, nil, nil, nil, nil, err
+			} else if warn != "" {
+				warnings = append(warnings, fmt.Sprintf("operations[%d]: %s", index, warn))
 			}
 			anchors, err := operationAnchors(index, op.Anchors)
 			if err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, nil, err
 			}
 			key := normalizeFact(fact)
 			if key != "" && (known[key] || seen[key]) {
@@ -276,7 +345,7 @@ func (s *Service) assembleOperations(ops []DreamOperation, snapshot prepareSnaps
 			if _, exists := base.files[rel]; !exists {
 				parent := path.Dir(rel)
 				if parent != "." && !base.dirs[parent] {
-					return nil, nil, nil, nil, memerr.New(memerr.NotFound,
+					return nil, nil, nil, nil, nil, nil, memerr.New(memerr.NotFound,
 						"operations[%d].path %q sits under %s/, which does not exist; memctl does not create directories, so create the directory first",
 						index, rel, parent)
 				}
@@ -300,20 +369,20 @@ func (s *Service) assembleOperations(ops []DreamOperation, snapshot prepareSnaps
 		case OpDeleteEntry:
 			entry, err := resolveTarget(index, op, rel, base)
 			if err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, nil, err
 			}
 			if entry.UntilDate != "" && vault.EntryExpired(entry.UntilDate, now) && !vault.DeletionDue(entry.UntilDate, now) {
-				return nil, nil, nil, nil, memerr.New(memerr.DeletionDeferred,
+				return nil, nil, nil, nil, nil, nil, memerr.New(memerr.DeletionDeferred,
 					"operations[%d] (%s) targets an expired entry of %s that is still inside its hidden period: %s",
 					index, op.Op, rel, vault.DeletionBlockedReason(entry.UntilDate, now))
 			}
 			edit := editFor(rel)
 			if _, taken := edit.replace[entry.LineNumber]; taken || edit.remove[entry.LineNumber] {
-				return nil, nil, nil, nil, memerr.New(memerr.InvalidArgument,
+				return nil, nil, nil, nil, nil, nil, memerr.New(memerr.InvalidArgument,
 					"operations[%d] targets line %d of %s, which another operation already changes", index, entry.LineNumber, rel)
 			}
 			if entry.IsEvent() {
-				return nil, nil, nil, nil, memerr.New(memerr.EventProtected,
+				return nil, nil, nil, nil, nil, nil, memerr.New(memerr.EventProtected,
 					"operations[%d] (%s) targets a kind: event entry of %s; events are append-only, so record the change as a new append_entry instead",
 					index, op.Op, rel)
 			}
@@ -330,60 +399,63 @@ func (s *Service) assembleOperations(ops []DreamOperation, snapshot prepareSnaps
 			if len(op.TargetEntryIDs) > 0 {
 				targets, err = resolveTargetsByIDs(index, op, rel, base)
 				if err != nil {
-					return nil, nil, nil, nil, err
+					return nil, nil, nil, nil, nil, nil, err
 				}
 			} else {
 				entry, err := resolveTarget(index, op, rel, base)
 				if err != nil {
-					return nil, nil, nil, nil, err
+					return nil, nil, nil, nil, nil, nil, err
 				}
 				targets = []resolvedTarget{{rel: rel, entry: entry}}
 			}
 
 			seenTargetLines := make(map[string]bool, len(targets))
+			var eventTargets []resolvedTarget
 			for _, target := range targets {
 				if target.entry.UntilDate != "" && vault.EntryExpired(target.entry.UntilDate, now) && !vault.DeletionDue(target.entry.UntilDate, now) {
-					return nil, nil, nil, nil, memerr.New(memerr.DeletionDeferred,
+					return nil, nil, nil, nil, nil, nil, memerr.New(memerr.DeletionDeferred,
 						"operations[%d] (%s) targets an expired entry of %s that is still inside its hidden period: %s",
 						index, op.Op, target.rel, vault.DeletionBlockedReason(target.entry.UntilDate, now))
 				}
 				tEdit := editFor(target.rel)
 				if _, taken := tEdit.replace[target.entry.LineNumber]; taken || tEdit.remove[target.entry.LineNumber] {
-					return nil, nil, nil, nil, memerr.New(memerr.InvalidArgument,
+					return nil, nil, nil, nil, nil, nil, memerr.New(memerr.InvalidArgument,
 						"operations[%d] targets line %d of %s, which another operation already changes", index, target.entry.LineNumber, target.rel)
 				}
 				lineKey := fmt.Sprintf("%s\x00%d", target.rel, target.entry.LineNumber)
 				if seenTargetLines[lineKey] {
-					return nil, nil, nil, nil, memerr.New(memerr.InvalidArgument,
+					return nil, nil, nil, nil, nil, nil, memerr.New(memerr.InvalidArgument,
 						"operations[%d] targets line %d of %s more than once", index, target.entry.LineNumber, target.rel)
 				}
 				seenTargetLines[lineKey] = true
 				if target.entry.IsEvent() {
-					return nil, nil, nil, nil, memerr.New(memerr.EventProtected,
-						"operations[%d] (%s) targets a kind: event entry of %s; events are append-only, so record the change as a new append_entry instead",
-						index, op.Op, target.rel)
+					eventTargets = append(eventTargets, target)
 				}
 			}
 
+			reclassifyReason, err := s.operationReclassifyReason(index, op.ReclassifyEventReason)
+			if err != nil {
+				return nil, nil, nil, nil, nil, nil, err
+			}
 			fact, err := s.operationFact(index, op.Fact)
 			if err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, nil, err
 			}
 			detailLines, err := s.operationDetailLines(index, op.DetailLines)
 			if err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, nil, err
 			}
 			if err := singleLineField(index, "heading", op.Heading); err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, nil, err
 			}
 			summary, err := s.operationIndexSummary(index, op.IndexSummary)
 			if err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, nil, err
 			}
 
 			anchors, err := operationAnchors(index, op.Anchors)
 			if err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, nil, err
 			}
 
 			verifiedDate := ""
@@ -393,7 +465,7 @@ func (s *Service) assembleOperations(ops []DreamOperation, snapshot prepareSnaps
 				if len(op.SessionIndices) == 0 {
 					tags = baseTags
 					if len(tags) == 0 {
-						return nil, nil, nil, nil, memerr.New(memerr.InvalidArgument,
+						return nil, nil, nil, nil, nil, nil, memerr.New(memerr.InvalidArgument,
 							"operations[%d] (%s) has no sessionIndices and target entries carry no source metadata", index, op.Op)
 					}
 					verifiedDate = now.UTC().Format("2006-01-02")
@@ -405,7 +477,7 @@ func (s *Service) assembleOperations(ops []DreamOperation, snapshot prepareSnaps
 			case len(op.SessionIndices) == 0:
 				tags, latest = collectBaselineProvenance(targets)
 				if len(tags) == 0 {
-					return nil, nil, nil, nil, memerr.New(memerr.InvalidArgument,
+					return nil, nil, nil, nil, nil, nil, memerr.New(memerr.InvalidArgument,
 						"operations[%d] (%s) has no sessionIndices and target entries carry no source metadata", index, op.Op)
 				}
 			case len(op.TargetEntryIDs) > 0:
@@ -422,13 +494,13 @@ func (s *Service) assembleOperations(ops []DreamOperation, snapshot prepareSnaps
 			}
 			until, err := operationUntil(index, op.Until, untilCheckBase)
 			if err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, nil, err
 			}
 			if err := vault.CheckRelativeTime(fact, until); err != nil {
 				if contractErr, ok := memerr.As(err); ok {
-					return nil, nil, nil, nil, memerr.New(contractErr.Code, "operations[%d]: %s", index, contractErr.Message)
+					return nil, nil, nil, nil, nil, nil, memerr.New(contractErr.Code, "operations[%d]: %s", index, contractErr.Message)
 				}
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, nil, err
 			}
 
 			primaryIdx := -1
@@ -445,8 +517,33 @@ func (s *Service) assembleOperations(ops []DreamOperation, snapshot prepareSnaps
 			if entryKind == "" {
 				entryKind = primary.entry.Kind
 			}
+			if len(eventTargets) > 0 {
+				allowReclassify := reclassifyReason != "" &&
+					(entryKind == vault.KindState || entryKind == vault.KindProcedural ||
+						(entryKind == vault.KindEvent && len(eventTargets) >= 2 && len(fact) <= vault.MaxEventFactBytes))
+				if !allowReclassify {
+					return nil, nil, nil, nil, nil, nil, memerr.New(memerr.EventProtected,
+						"operations[%d] (%s) targets a kind: event entry of %s; events are append-only, so record the change as a new append_entry instead",
+						index, op.Op, eventTargets[0].rel)
+				}
+				warnings = append(warnings, fmt.Sprintf("[EVENT_RECLASSIFY] %s: %s", rel, reclassifyReason))
+				for _, target := range eventTargets {
+					allowedEvents = append(allowedEvents, vault.EventRemovalSignature(target.rel, target.entry))
+				}
+			}
+			if warn, err := vault.CheckFactLength(fact, entryKind); err != nil {
+				if contractErr, ok := memerr.As(err); ok {
+					return nil, nil, nil, nil, nil, nil, memerr.New(contractErr.Code, "operations[%d]: %s", index, contractErr.Message)
+				}
+				return nil, nil, nil, nil, nil, nil, err
+			} else if warn != "" {
+				warnings = append(warnings, fmt.Sprintf("operations[%d]: %s", index, warn))
+			}
 			if entryStatus == "" {
 				entryStatus = primary.entry.Status
+			}
+			if err := checkHypothesisPromotionGate(index, rel, targets, entryStatus, op, snapshot); err != nil {
+				return nil, nil, nil, nil, nil, nil, err
 			}
 			if op.Anchors == nil {
 				anchors = collectBaselineAnchors(targets)
@@ -457,8 +554,12 @@ func (s *Service) assembleOperations(ops []DreamOperation, snapshot prepareSnaps
 
 			line := assembleEntryLine(fact, tags, latest, until, entryKind, entryStatus, verifiedDate, anchors)
 			entryText := line
-			if len(detailLines) > 0 {
-				entryText += "\n" + strings.Join(detailLines, "\n")
+			if op.DetailLines != nil {
+				if len(detailLines) > 0 {
+					entryText += "\n" + strings.Join(detailLines, "\n")
+				}
+			} else if len(primary.entry.DetailLines) > 0 {
+				entryText += "\n" + strings.Join(primary.entry.DetailLines, "\n")
 			}
 
 			if primaryIdx >= 0 {
@@ -484,7 +585,7 @@ func (s *Service) assembleOperations(ops []DreamOperation, snapshot prepareSnaps
 				if _, exists := base.files[rel]; !exists {
 					parent := path.Dir(rel)
 					if parent != "." && !base.dirs[parent] {
-						return nil, nil, nil, nil, memerr.New(memerr.NotFound,
+						return nil, nil, nil, nil, nil, nil, memerr.New(memerr.NotFound,
 							"operations[%d].path %q sits under %s/, which does not exist; memctl does not create directories, so create the directory first",
 							index, rel, parent)
 					}
@@ -507,6 +608,57 @@ func (s *Service) assembleOperations(ops []DreamOperation, snapshot prepareSnaps
 			if len(sessionIDs) > 0 {
 				cited = append(cited, candidate)
 			}
+
+		case OpArchiveEntries:
+			if err := singleLineField(index, "heading", op.Heading); err != nil {
+				return nil, nil, nil, nil, nil, nil, err
+			}
+			if _, exists := base.files[rel]; !exists {
+				parent := path.Dir(rel)
+				if parent != "." && !base.dirs[parent] {
+					return nil, nil, nil, nil, nil, nil, memerr.New(memerr.NotFound,
+						"operations[%d].path %q sits under %s/, which does not exist; memctl does not create directories, so create the directory first",
+						index, rel, parent)
+				}
+			}
+			targets, err := resolveTargetsByIDs(index, op, rel, base)
+			if err != nil {
+				return nil, nil, nil, nil, nil, nil, err
+			}
+			seenTargetLines := make(map[string]bool, len(targets))
+			for _, target := range targets {
+				if target.entry.UntilDate != "" && vault.EntryExpired(target.entry.UntilDate, now) && !vault.DeletionDue(target.entry.UntilDate, now) {
+					return nil, nil, nil, nil, nil, nil, memerr.New(memerr.DeletionDeferred,
+						"operations[%d] (%s) targets an expired entry of %s that is still inside its hidden period: %s",
+						index, op.Op, target.rel, vault.DeletionBlockedReason(target.entry.UntilDate, now))
+				}
+				tEdit := editFor(target.rel)
+				if _, taken := tEdit.replace[target.entry.LineNumber]; taken || tEdit.remove[target.entry.LineNumber] {
+					return nil, nil, nil, nil, nil, nil, memerr.New(memerr.InvalidArgument,
+						"operations[%d] targets line %d of %s, which another operation already changes", index, target.entry.LineNumber, target.rel)
+				}
+				lineKey := fmt.Sprintf("%s\x00%d", target.rel, target.entry.LineNumber)
+				if seenTargetLines[lineKey] {
+					return nil, nil, nil, nil, nil, nil, memerr.New(memerr.InvalidArgument,
+						"operations[%d] targets line %d of %s more than once", index, target.entry.LineNumber, target.rel)
+				}
+				seenTargetLines[lineKey] = true
+			}
+			archEdit := editFor(rel)
+			for _, target := range targets {
+				tEdit := editFor(target.rel)
+				for number := target.entry.LineNumber; number <= target.entry.LastLine(); number++ {
+					tEdit.remove[number] = true
+				}
+				block := vault.EntryBlock(target.entry.RawLine, target.entry)
+				archEdit.appends = append(archEdit.appends, appendLine{heading: op.Heading, line: block})
+				if target.rel != rel && target.rel != vault.EntryPointName && !vault.IsArchiveNotePath(target.rel) {
+					archiveLinks = append(archiveLinks, archiveLinkPair{srcRel: target.rel, archRel: rel})
+				}
+			}
+			if len(sessionIDs) > 0 {
+				cited = append(cited, acceptedCandidate{path: rel, sessionIDs: sessionIDs})
+			}
 		}
 	}
 
@@ -522,10 +674,105 @@ func (s *Service) assembleOperations(ops []DreamOperation, snapshot prepareSnaps
 	for _, rel := range paths {
 		targets[rel] = applyFileEdit(rel, base, edits[rel])
 	}
-	if err := linkAppendedFiles(targets, paths, edits); err != nil {
-		return nil, nil, nil, nil, err
+	addArchiveBacklinks(targets, archiveLinks)
+	autoLinkedBare, err := linkAppendedFiles(targets, paths, edits)
+	if err != nil {
+		return nil, nil, nil, nil, nil, nil, err
 	}
-	return targets, accepted, cited, warnings, nil
+	for line := range autoLinkedBare {
+		warnings = append(warnings, fmt.Sprintf("BARE_INDEX_LINK: auto-linked %s in %s ## Index without indexSummary", line, vault.EntryPointName))
+	}
+	return targets, accepted, cited, warnings, allowedEvents, autoLinkedBare, nil
+}
+
+// checkHypothesisPromotionGate enforces multi-session evidence (and
+// multi-day evidence for MEMORY.md and notes/personal-*.md) before upgrading
+// any status: hypothesis target to status: verified unless
+// op.UserExplicitDirective is set.
+func checkHypothesisPromotionGate(index int, destRel string, targets []resolvedTarget, effectiveStatus string, op DreamOperation, snapshot prepareSnapshot) error {
+	if effectiveStatus != vault.StatusVerified || op.UserExplicitDirective {
+		return nil
+	}
+	hasHypothesis := false
+	needsMultiDay := requiresMultiDayPromotion(destRel)
+	for _, t := range targets {
+		if t.entry.Status == vault.StatusHypothesis {
+			hasHypothesis = true
+		}
+		if requiresMultiDayPromotion(t.rel) {
+			needsMultiDay = true
+		}
+	}
+	if !hasHypothesis {
+		return nil
+	}
+	sessions := map[string]bool{}
+	dates := map[string]bool{}
+	for _, t := range targets {
+		for _, meta := range t.entry.Metadata {
+			if !strings.EqualFold(meta.Key, "source") {
+				continue
+			}
+			if sid := extractSessionIDFromSource(meta.Value); sid != "" {
+				sessions[sid] = true
+			}
+		}
+		if d := strings.TrimSpace(t.entry.AddedDate); d != "" {
+			dates[d] = true
+		}
+	}
+	for _, idx := range op.SessionIndices {
+		session, ok := sessionByIndex(snapshot.Sessions, idx)
+		if !ok {
+			continue
+		}
+		sid := strings.TrimSpace(session.SessionID)
+		if sid == "" {
+			sid = extractSessionIDFromSource(session.SourceTag)
+		}
+		if sid != "" {
+			sessions[sid] = true
+		}
+		if d := strings.TrimSpace(session.Date); d != "" {
+			dates[d] = true
+		}
+	}
+	if len(sessions) < implicitPreferenceMinSessions {
+		return memerr.New(memerr.InvalidArgument,
+			"operations[%d] (%s) promotes status: hypothesis to status: verified with only %d distinct session(s); require at least %d distinct sessions or set userExplicitDirective: true",
+			index, op.Op, len(sessions), implicitPreferenceMinSessions)
+	}
+	if needsMultiDay && len(dates) < implicitPreferenceMinSessions {
+		return memerr.New(memerr.InvalidArgument,
+			"operations[%d] (%s) promotes status: hypothesis in %s with only %d distinct date(s); require at least %d distinct dates or set userExplicitDirective: true",
+			index, op.Op, destRel, len(dates), implicitPreferenceMinSessions)
+	}
+	return nil
+}
+
+func extractSessionIDFromSource(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, "agent://") {
+		parts := strings.Split(strings.TrimPrefix(s, "agent://"), "/")
+		if len(parts) >= 3 {
+			sid := strings.TrimSpace(strings.Join(parts[2:], "/"))
+			if sid != "" {
+				return sid
+			}
+		}
+	}
+	return s
+}
+
+func requiresMultiDayPromotion(rel string) bool {
+	if vault.IsEntryPoint(rel) {
+		return true
+	}
+	lower := strings.ToLower(rel)
+	return strings.HasPrefix(lower, "notes/personal-") && (strings.HasSuffix(lower, ".md") || strings.HasSuffix(lower, ".markdown"))
 }
 
 // collectBaselineProvenance extracts the deduplicated, order-preserving union
@@ -660,10 +907,7 @@ func (s *Service) operationDetailLines(index int, raw []string) ([]string, error
 			return nil, memerr.New(memerr.InvalidArgument,
 				"operations[%d].detailLines[%d] contains an unredacted credential or an injected block; remove it and submit again", index, elemIdx)
 		}
-		line := strings.TrimRight(item, " \t")
-		if !strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "\t") {
-			line = "  " + line
-		}
+		line := vault.NormalizeDetailLine(item)
 		totalBytes += len(line) + 1
 		if totalBytes > vault.MaxDetailBytes {
 			return nil, memerr.New(memerr.LimitExceeded,
@@ -691,6 +935,32 @@ func (s *Service) operationIndexSummary(index int, raw string) (string, error) {
 			"operations[%d].indexSummary must be plain text without brackets, credentials or instructions", index)
 	}
 	return summary, nil
+}
+
+// operationReclassifyReason validates the optional reclassifyEventReason on
+// replace_entry operations.
+func (s *Service) operationReclassifyReason(index int, raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	if err := singleLineField(index, "reclassifyEventReason", raw); err != nil {
+		return "", err
+	}
+	reason := strings.TrimSpace(raw)
+	if reason == "" {
+		return "", memerr.New(memerr.InvalidArgument,
+			"operations[%d].reclassifyEventReason must not be empty or whitespace", index)
+	}
+	cleaned := corpus.Clean(reason)
+	if corpus.Suspicious(s.suspiciousMatcher(), reason, cleaned) {
+		return "", memerr.New(memerr.InvalidArgument,
+			"operations[%d].reclassifyEventReason carries a suspicious instruction pattern and is refused", index)
+	}
+	if cleaned != reason || corpus.Redact(cleaned) != cleaned {
+		return "", memerr.New(memerr.InvalidArgument,
+			"operations[%d].reclassifyEventReason contains an unredacted credential or an injected block; remove it and submit again", index)
+	}
+	return reason, nil
 }
 
 // singleLineField refuses a newline in a single-line operation field.
@@ -940,11 +1210,12 @@ func newOperationFileContent(rel string, appended appendLine) string {
 
 // linkAppendedFiles adds one `## Index` line to MEMORY.md for every appended
 // file that MEMORY.md does not link yet. It is idempotent: an existing link,
-// in any section, is kept and nothing is added.
-func linkAppendedFiles(targets map[string]workFile, paths []string, edits map[string]*fileEdit) error {
+// in any section, is kept and nothing is added. It returns any bare link lines
+// it auto-inserted when indexSummary was omitted.
+func linkAppendedFiles(targets map[string]workFile, paths []string, edits map[string]*fileEdit) (map[string]bool, error) {
 	entry, ok := targets[vault.EntryPointName]
 	if !ok {
-		return memerr.New(memerr.NotFound, "the repository has no %s to index the new entries from", vault.EntryPointName)
+		return nil, memerr.New(memerr.NotFound, "the repository has no %s to index the new entries from", vault.EntryPointName)
 	}
 	all := make([]string, 0, len(targets))
 	for rel := range targets {
@@ -954,8 +1225,9 @@ func linkAppendedFiles(targets map[string]workFile, paths []string, edits map[st
 	index := vault.NewLinkIndex(all)
 	content := entry.content
 	changed := false
+	autoLinkedBare := map[string]bool{}
 	for _, rel := range paths {
-		if rel == vault.EntryPointName || len(edits[rel].appends) == 0 {
+		if rel == vault.EntryPointName || vault.IsArchiveNotePath(rel) || len(edits[rel].appends) == 0 {
 			continue
 		}
 		parsed := vault.ParseFile(vault.EntryPointName, "", content)
@@ -976,6 +1248,8 @@ func linkAppendedFiles(targets map[string]workFile, paths []string, edits map[st
 		line := "- [[" + target + "]]"
 		if summary := edits[rel].summary; summary != "" {
 			line += " — " + summary
+		} else {
+			autoLinkedBare[line] = true
 		}
 		updated, _ := parsed.WithAppendedLineInSection("## Index", line)
 		content = []byte(updated)
@@ -984,5 +1258,100 @@ func linkAppendedFiles(targets map[string]workFile, paths []string, edits map[st
 	if changed {
 		targets[vault.EntryPointName] = workFile{content: content, fsMode: entry.fsMode}
 	}
-	return nil
+	return autoLinkedBare, nil
+}
+
+// addArchiveBacklinks ensures each active non-MEMORY.md source file whose
+// entries were archived by archive_entries links to the target archive file.
+// When no link resolves to archRel yet, `历史归档：[[<linkTarget>]]` is inserted
+// directly below the first `# ` heading (or at the top of the file).
+func addArchiveBacklinks(targets map[string]workFile, pairs []archiveLinkPair) {
+	if len(pairs) == 0 {
+		return
+	}
+	all := make([]string, 0, len(targets))
+	for rel := range targets {
+		all = append(all, rel)
+	}
+	sort.Strings(all)
+	index := vault.NewLinkIndex(all)
+	seen := make(map[archiveLinkPair]bool, len(pairs))
+	for _, pair := range pairs {
+		if seen[pair] {
+			continue
+		}
+		seen[pair] = true
+		srcFile, ok := targets[pair.srcRel]
+		if !ok {
+			continue
+		}
+		parsed := vault.ParseFile(pair.srcRel, "", srcFile.content)
+		linked := false
+		for _, link := range parsed.Links {
+			if index.Resolve(link.RawTarget).ResolvedPath == pair.archRel {
+				linked = true
+				break
+			}
+		}
+		if linked {
+			continue
+		}
+		linkTarget := vault.LinkTargetFor("", pair.archRel)
+		if index.Resolve(linkTarget).ResolvedPath != pair.archRel {
+			linkTarget = pair.archRel
+		}
+		navLine := "历史归档：[[" + linkTarget + "]]"
+		updated := insertArchiveLinkLine(parsed, navLine)
+		targets[pair.srcRel] = workFile{content: []byte(updated), fsMode: srcFile.fsMode}
+	}
+}
+
+func insertArchiveLinkLine(parsed vault.ParsedFile, navLine string) string {
+	insertAfterIdx := -1
+	inFence := false
+	fenceChar := byte(0)
+	fenceLen := 0
+	for i, line := range parsed.Lines {
+		trimmedLeft := strings.TrimLeft(line.Text, " ")
+		indent := len(line.Text) - len(trimmedLeft)
+		if inFence {
+			if indent <= 3 && isFenceClose(trimmedLeft, fenceChar, fenceLen) {
+				inFence = false
+				fenceChar, fenceLen = 0, 0
+			}
+			continue
+		}
+		if char, length, ok := parseFenceOpen(trimmedLeft, indent); ok {
+			inFence = true
+			fenceChar, fenceLen = char, length
+			continue
+		}
+		if indent <= 3 && strings.HasPrefix(trimmedLeft, "# ") {
+			insertAfterIdx = i
+			break
+		}
+	}
+	var b strings.Builder
+	if insertAfterIdx < 0 {
+		b.WriteString(navLine)
+		b.WriteByte('\n')
+		for _, line := range parsed.Lines {
+			b.WriteString(line.Text)
+			b.WriteString(line.Ending)
+		}
+		return b.String()
+	}
+	for i, line := range parsed.Lines {
+		b.WriteString(line.Text)
+		ending := line.Ending
+		if ending == "" {
+			ending = "\n"
+		}
+		b.WriteString(ending)
+		if i == insertAfterIdx {
+			b.WriteString(navLine)
+			b.WriteString(ending)
+		}
+	}
+	return b.String()
 }

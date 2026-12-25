@@ -248,6 +248,7 @@ func (a *App) buildSessionBody(ctx context.Context, opts SessionOptions, out *Se
 
 	var readErr error
 	staleAnchorCount := 0
+	hypothesisCount := 0
 	if out.SyncState != SessionSyncNoRepo {
 		forceTruncated := false
 		var file vault.FileRead
@@ -281,8 +282,9 @@ func (a *App) buildSessionBody(ctx context.Context, opts SessionOptions, out *Se
 			}
 
 			if cwdBase != "" && usedBytes < MaxInjectedBytes {
-				projectSection, staleCount := a.buildProjectMemorySectionWithAnchors(ctx, cwdBase, workspaceRoot, managedPaths, linkedProjectPaths, MaxInjectedBytes-usedBytes)
+				projectSection, staleCount, hypCount := a.buildProjectMemorySectionWithStats(ctx, cwdBase, workspaceRoot, managedPaths, linkedProjectPaths, MaxInjectedBytes-usedBytes)
 				staleAnchorCount = staleCount
+				hypothesisCount = hypCount
 				if projectSection != "" {
 					b.WriteString(projectSection)
 				}
@@ -304,6 +306,13 @@ func (a *App) buildSessionBody(ctx context.Context, opts SessionOptions, out *Se
 	if out.SyncState == SessionSyncFailed || out.SyncState == SessionSyncBusy {
 		fmt.Fprintf(&b, "[agent-memory] sync detail: remote=%s reason=%s; local content stays available and the next hook retries\n",
 			valueOrUnknown(out.RemoteState), valueOrUnknown(out.ReasonCode))
+	}
+	if hypothesisCount > 0 {
+		noun := "entry"
+		if hypothesisCount > 1 {
+			noun = "entries"
+		}
+		fmt.Fprintf(&b, "[agent-memory] project has %d unconfirmed hypothesis %s; verify or run 'memctl dream --prepare'\n", hypothesisCount, noun)
 	}
 	if out.SyncState != SessionSyncNoRepo && readErr == nil {
 		if hint := a.dreamHintWithStaleAnchors(ctx, out.RepoID, staleAnchorCount); hint != "" {
@@ -338,7 +347,7 @@ func (a *App) dreamHintWithStaleAnchors(ctx context.Context, repoID string, stal
 				currentHead = a.snapshotHead(ctx)
 				headLoaded = true
 			}
-			if isProposalHeadDrifted(p, currentHead) {
+			if isProposalHeadDrifted(p, currentHead) && a.isProposalTargetDrifted(ctx, p, currentHead) {
 				continue
 			}
 			readyCount++
@@ -587,10 +596,12 @@ func renderInjectedMemory(rawContent, cwdBase string, linkIdx *vault.LinkIndex, 
 }
 
 type projectMemoryItem struct {
-	relPath     string
-	lineNumber  int
-	recencyDate string
-	rawLine     string
+	relPath          string
+	lineNumber       int
+	recencyDate      string
+	rawLine          string
+	firstStaleAnchor string
+	detailCount      int
 }
 
 func (a *App) buildProjectMemorySection(ctx context.Context, cwdBase string, managedPaths, linkedProjectPaths []string, remainingBytes int) string {
@@ -599,12 +610,20 @@ func (a *App) buildProjectMemorySection(ctx context.Context, cwdBase string, man
 }
 
 func (a *App) buildProjectMemorySectionWithAnchors(ctx context.Context, cwdBase, workspaceRoot string, managedPaths, linkedProjectPaths []string, remainingBytes int) (string, int) {
+	section, staleCount, _ := a.buildProjectMemorySectionWithStats(ctx, cwdBase, workspaceRoot, managedPaths, linkedProjectPaths, remainingBytes)
+	return section, staleCount
+}
+
+func (a *App) buildProjectMemorySectionWithStats(ctx context.Context, cwdBase, workspaceRoot string, managedPaths, linkedProjectPaths []string, remainingBytes int) (string, int, int) {
 	if cwdBase == "" || remainingBytes <= 0 {
-		return "", 0
+		return "", 0, 0
 	}
 	seen := map[string]bool{}
 	var targetFiles []string
 	for _, rel := range managedPaths {
+		if vault.IsArchiveNotePath(rel) {
+			continue
+		}
 		if vault.IsProjectNotePath(rel, cwdBase) && !seen[rel] {
 			seen[rel] = true
 			targetFiles = append(targetFiles, rel)
@@ -612,19 +631,20 @@ func (a *App) buildProjectMemorySectionWithAnchors(ctx context.Context, cwdBase,
 	}
 	for _, rel := range linkedProjectPaths {
 		clean, err := vault.ValidateRelPath(rel)
-		if err == nil && clean != vault.EntryPointName && !seen[clean] {
+		if err == nil && clean != vault.EntryPointName && !vault.IsArchiveNotePath(clean) && !seen[clean] {
 			seen[clean] = true
 			targetFiles = append(targetFiles, clean)
 		}
 	}
 	sort.Strings(targetFiles)
 	if len(targetFiles) == 0 {
-		return "", 0
+		return "", 0, 0
 	}
 
 	now := a.clock()
 	var items []projectMemoryItem
-	var loadedEntries []vault.MemoryEntry
+	staleAnchors := 0
+	hypothesisCount := 0
 	for _, relPath := range targetFiles {
 		file, err := a.ReadFile(ctx, relPath)
 		if err != nil {
@@ -635,22 +655,37 @@ func (a *App) buildProjectMemorySectionWithAnchors(ctx context.Context, cwdBase,
 			if entry.IsEvent() || vault.EntryExpired(entry.UntilDate, now) || entry.FactText == vault.ExpiredFactPlaceholder {
 				continue
 			}
-			loadedEntries = append(loadedEntries, entry)
+			if entry.Status == vault.StatusHypothesis {
+				hypothesisCount++
+				continue
+			}
+			firstStale := ""
+			if workspaceRoot != "" {
+				if staleList := doctor.CheckEntryAnchorsFast(workspaceRoot, entry); len(staleList) > 0 {
+					firstStale = staleList[0]
+					staleAnchors += len(staleList)
+				}
+			}
 			items = append(items, projectMemoryItem{
-				relPath:     relPath,
-				lineNumber:  entry.LineNumber,
-				recencyDate: entry.EffectiveRecencyDate(),
-				rawLine:     entry.RawLine,
+				relPath:          relPath,
+				lineNumber:       entry.LineNumber,
+				recencyDate:      entry.EffectiveRecencyDate(),
+				rawLine:          entry.RawLine,
+				firstStaleAnchor: firstStale,
+				detailCount:      len(entry.DetailLines),
 			})
 		}
 	}
 	if len(items) == 0 {
-		return "", 0
+		return "", staleAnchors, hypothesisCount
 	}
 
-	staleAnchors := countStaleExplicitAnchors(workspaceRoot, loadedEntries)
-
 	sort.SliceStable(items, func(i, j int) bool {
+		staleI := items[i].firstStaleAnchor != ""
+		staleJ := items[j].firstStaleAnchor != ""
+		if staleI != staleJ {
+			return !staleI
+		}
 		if items[i].recencyDate != items[j].recencyDate {
 			return items[i].recencyDate > items[j].recencyDate
 		}
@@ -662,7 +697,7 @@ func (a *App) buildProjectMemorySectionWithAnchors(ctx context.Context, cwdBase,
 
 	header := fmt.Sprintf("----- CURRENT PROJECT MEMORY (%s) -----\n", cwdBase)
 	if len(header) >= remainingBytes {
-		return "", staleAnchors
+		return "", staleAnchors, hypothesisCount
 	}
 
 	var b strings.Builder
@@ -670,7 +705,15 @@ func (a *App) buildProjectMemorySectionWithAnchors(ctx context.Context, cwdBase,
 	count := 0
 	for _, item := range items {
 		body := strings.TrimPrefix(strings.TrimSpace(item.rawLine), "- ")
-		line := fmt.Sprintf("- [%s] %s\n", item.relPath, body)
+		prefix := ""
+		if item.firstStaleAnchor != "" {
+			prefix = fmt.Sprintf("[STALE_ANCHOR: %s] ", item.firstStaleAnchor)
+		}
+		suffix := ""
+		if item.detailCount > 0 {
+			suffix = fmt.Sprintf(" (+%d detail lines; read %s#L%d)", item.detailCount, item.relPath, item.lineNumber)
+		}
+		line := fmt.Sprintf("- %s[%s] %s%s\n", prefix, item.relPath, body, suffix)
 		if b.Len()+len(line) > remainingBytes {
 			break
 		}
@@ -678,42 +721,9 @@ func (a *App) buildProjectMemorySectionWithAnchors(ctx context.Context, cwdBase,
 		count++
 	}
 	if count == 0 {
-		return "", staleAnchors
+		return "", staleAnchors, hypothesisCount
 	}
-	return b.String(), staleAnchors
-}
-
-func countStaleExplicitAnchors(workspaceRoot string, entries []vault.MemoryEntry) int {
-	ws := strings.TrimSpace(workspaceRoot)
-	if ws == "" || len(entries) == 0 {
-		return 0
-	}
-	root, err := os.OpenRoot(ws)
-	if err != nil {
-		return 0
-	}
-	defer root.Close()
-
-	statCache := make(map[string]bool)
-	staleCount := 0
-	for _, entry := range entries {
-		for _, rawAnchor := range entry.Anchors {
-			relPath, ok := doctor.ParseAnchorRelPath(rawAnchor)
-			if !ok {
-				continue
-			}
-			exists, cached := statCache[relPath]
-			if !cached {
-				_, statErr := root.Stat(relPath)
-				exists = statErr == nil
-				statCache[relPath] = exists
-			}
-			if !exists {
-				staleCount++
-			}
-		}
-	}
-	return staleCount
+	return b.String(), staleAnchors, hypothesisCount
 }
 
 // readEntryWithoutLock reads the context entry file for injection when an

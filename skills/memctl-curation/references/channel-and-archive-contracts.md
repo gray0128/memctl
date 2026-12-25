@@ -1,25 +1,19 @@
-# `memctl v0.20.0` 三通道整理协议、冷归档契约与门禁台账格式
+# `memctl` 三通道整理协议、冷归档契约与门禁台账格式
 
-本文档给出 `Mode A`（`operations[]`）、`Mode B`（`files[]`）与 `Mode C`（四层沙箱门禁 + 串行 `memctl write`）的精确输入结构与内核守卫边界。
+本文档给出 `Mode A`（`operations[]`，含单次无损冷归档 `archive_entries`）、`Mode B`（`files[]`）与 `Mode C`（四层沙箱门禁 + 串行 `memctl write`）的精确输入结构与内核守卫边界。
 
 ---
 
-## 1. 为什么必须区分 Mode A 与 Mode B（源码级机制）
+## 1. 通道选择与内核机制
 
-`memctl v0.20.0` 的 `dream --propose` 提供两个互斥通道（不可在同一提案中同时传 `operations[]` 与 `files[]`）：
+`memctl` 的 `dream --propose` 提供两个互斥通道（不可在同一提案中同时传 `operations[]` 与 `files[]`）：
 
-1. **`operations[]` 通道（Mode A）**：
-   - **优势**：支持 `replace_entry` 在**无 `sessionIndices`** 时对单条（`targetEntryId`）或多条跨文件基线条目（`targetEntryIds`）执行静态浓缩改写，服务端自动合并被归并条目的 `source` 并集与最新 `added` 日期，自动拼装 `verified: YYYY-MM-DD`、`anchors` 与 2 空格缩进 `detailLines`。
-   - **两条内核硬约束**：
-     - 对任何带 `kind: event` 的基线条目调用 `replace_entry` 或 `delete_entry` 直接返回 `EVENT_PROTECTED`；
-     - `linkAppendedFiles` 会将任何新追加且未出现在 `MEMORY.md` 中的文件路径自动追加进 `MEMORY.md` `## Index`——若用它创建 `notes/archive-*`，会直接导致冷归档暴露在根索引热区（`COLD_ARCHIVE_HOT_LEAK`）。
+1. **`operations[]` 通道（Mode A，单项目整理与冷归档默认首选）**：
+   - 支持 `replace_entry` 在无 `sessionIndices` 时对单条（`targetEntryId`）或多条跨文件基线条目（`targetEntryIds`）执行静态浓缩改写，自动合并 `source` 并集与最新 `added` 日期，支持 `reclassifyEventReason` 受控重分类误标 `event` 与 `userExplicitDirective` 豁免多会话假设晋升门控。
+   - 新增 **`archive_entries`**：可在同一 `operations[]` 提案内将 `kind: event` / `state` / `procedural` 条目连同 `DetailLines` 逐字节无损迁入合法冷归档路径（`notes/archive-<slug>[-p<N>].md` 或 `notes/daily-work-log-YYYY-wNN.md`，单提案上限 `200` 条），自动跳过 `MEMORY.md` `## Index` 挂接并在活跃非入口源文件插入 `历史归档：[[<linkTarget>]]`（零 `ORPHAN_FILE`、零 `COLD_ARCHIVE_HOT_LEAK`）。
+   - 单项目「浓缩现行 `state`/`procedural` + 归档历史 `kind: event`」现已收敛为**单次 `operations[]` 提案**，无需再拆成双波次。
 2. **`files[]` 通道（Mode B，配合 `dream --prepare --include-all-files`）**：
-   - **优势**：`verifyEventsKept` 跨提案内的**全部文件**对比 `EventRemovals(before, after)`——把历史 `kind: event` 从 `notes/<repo>.md` 原样剪切到新建的 `notes/archive-<repo>-p1.md`（保持归一化 `factText`、`added` 与 `kind: event` 不变）在同提案内一减一增，净丢失为 `0`，**无需 `--force-delete-event` 即可安全生成待审冷归档提案**；同时允许自由编辑 `MEMORY.md` `## Index` 的 `[[...]]` 导航行（补摘要、补 `[project: <repo>]`、删掉误挂的 `[[notes/archive-...]]` 裸链接），只需在主热文件保留 `历史归档：[[notes/archive-<repo>-p1]]` 即可满足传递可达性（零 `ORPHAN_FILE`）。
-   - **一条内核硬约束**：`isBaselineDeduplicatedEntry` 要求 `files[]` 中所有未在 `newMemories[]` 申报（即无新会话 `sessionIndices` 支撑）的业务条目，其归一化 `factText` 必须已存在于整理前基线中。因此 `files[]` 不能在无新会话时改写存量条目的文字措辞。
-
-**双波次黄金组合**：当某个臃肿项目同时需要「浓缩合并现行 `state`/`procedural` 文字」和「将大批历史 `kind: event` 拆入冷归档」时：
-- **第一波（Mode A）**：用 `operations[]` 完成所有 `state`/`procedural` 的浓缩改写、矛盾消解、锚点刷新与废弃项清理，交用户 `--apply`；
-- **第二波（Mode B）**：在新基线上运行 `dream --prepare --include-all-files`，用 `files[]` 原样搬移历史 `kind: event` 到 `notes/archive-<slug>-p1.md` 并修正 `MEMORY.md` `## Index` 导航行，交用户 `--apply`。全程零直写主库、零强制破守卫。
+   - 用于全库整文件重排或批量修复 `MEMORY.md` `## Index` 的 `COLD_ARCHIVE_HOT_LEAK` / `BARE_INDEX_LINK` / `[project: <repo>]`。跨文件原样搬移 `kind: event` 天然通过 `EventRemovals` 守恒校验，但无新会话引用时不可改写存量条目的 `factText`。
 
 ---
 
@@ -69,6 +63,12 @@
       "path": "notes/my-service.md",
       "targetEntryId": "sha256:obsolete_rule...",
       "reason": "Rule encoded into internal/server/auth_lint_test.go in v1.4.0"
+    },
+    {
+      "op": "archive_entries",
+      "path": "notes/archive-my-service-p1.md",
+      "heading": "## 历史里程碑",
+      "targetEntryIds": ["sha256:old_event_1...", "sha256:old_event_2..."]
     }
   ],
   "reviewedSessionIndices": [1, 2, 3]
@@ -112,7 +112,7 @@
 ```
 
 校验要点：
-- `notes/archive-my-service-p1.md` 父目录 `notes/` 必须已存在于基线中，单文件总大小 `<= 14.2 KiB`。
+- `notes/archive-my-service-p1.md` 父目录 `notes/` 必须已存在于基线中，原生 `TOPIC_BLOAT` 阈值为 `400` 行 / `48 KiB`（建议单卷 `<= 40 KiB` 预留余量）。
 - `MEMORY.md` 的 `## Index` 中**不得**出现 `[[notes/archive-...]]` 或 `[[notes/daily-work-log-YYYY-w...]]`；所有主项目索引行均须包含 `— <简述>`，且当笔记文件名词干与代码仓库目录名不一致时必须显式带 `[project: <repo-dir-name>]`。
 
 ---

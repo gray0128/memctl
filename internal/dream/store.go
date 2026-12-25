@@ -29,6 +29,10 @@ type record struct {
 	// from. It is written by the local propose path and read back by the apply
 	// write-back; the remote path leaves it empty.
 	CorpusDigests []CorpusDigest `json:"corpusDigests,omitempty"`
+	// AllowedEventRemovals holds sorted event removal signatures explicitly
+	// exempted by reclassifyEventReason operations. It is internal to the apply
+	// workflow, bound into patchHash, and never returned to a client.
+	AllowedEventRemovals []string `json:"allowedEventRemovals,omitempty"`
 }
 
 // Store persists proposals under $STATE/repos/<repoId>/proposals. Proposals are

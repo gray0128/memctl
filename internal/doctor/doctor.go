@@ -58,11 +58,16 @@ const (
 	CodeUnconfirmedHypothesis = "UNCONFIRMED_HYPOTHESIS"
 	CodeTopicBloat            = "TOPIC_BLOAT"
 	CodeNearDuplicate         = "NEAR_DUPLICATE"
-	// CodeStaleCodeAnchor, CodeStaleHypothesis and CodeContradictionCandidate
-	// are the warning-level anti-rot review hints of Wave 3.
-	CodeStaleCodeAnchor        = "STALE_CODE_ANCHOR"
-	CodeStaleHypothesis        = "STALE_HYPOTHESIS"
-	CodeContradictionCandidate = "CONTRADICTION_CANDIDATE"
+	// CodeStaleCodeAnchor, CodeStaleHypothesis, CodeContradictionCandidate,
+	// CodeColdArchiveHotLeak, CodeBareIndexLink, CodeEntryLineBloat, and
+	// CodeResolvedConditionAnchor are the warning-level anti-rot review hints.
+	CodeStaleCodeAnchor         = "STALE_CODE_ANCHOR"
+	CodeStaleHypothesis         = "STALE_HYPOTHESIS"
+	CodeContradictionCandidate  = "CONTRADICTION_CANDIDATE"
+	CodeColdArchiveHotLeak      = "COLD_ARCHIVE_HOT_LEAK"
+	CodeBareIndexLink           = "BARE_INDEX_LINK"
+	CodeEntryLineBloat          = "ENTRY_LINE_BLOAT"
+	CodeResolvedConditionAnchor = "RESOLVED_CONDITION_ANCHOR"
 )
 
 // EntryBloatLineThreshold is the project hint that MEMORY.md is growing past a
@@ -72,10 +77,13 @@ const EntryBloatLineThreshold = 100
 // Topic bloat and near-duplicate bounds of docs/18 section 4.4.3. They are
 // shared with the Dreaming static findings so the two diagnoses cannot drift.
 const (
-	// MaxTopicLines and MaxTopicBytes bound one Markdown topic file other than
-	// MEMORY.md; exceeding either reports TOPIC_BLOAT.
-	MaxTopicLines = 150
-	MaxTopicBytes = 16 * 1024
+	// MaxTopicLines and MaxTopicBytes bound one active Markdown topic file other
+	// than MEMORY.md; exceeding either reports TOPIC_BLOAT. Cold archive files
+	// use the relaxed MaxArchiveTopicLines and MaxArchiveTopicBytes limits.
+	MaxTopicLines        = 150
+	MaxTopicBytes        = 16 * 1024
+	MaxArchiveTopicLines = 400
+	MaxArchiveTopicBytes = 48 * 1024
 	// NearDuplicateThreshold is the minimum token-set Jaccard similarity of
 	// two entries reported as NEAR_DUPLICATE.
 	NearDuplicateThreshold = 0.75
@@ -223,6 +231,7 @@ func CheckWithOptions(ctx context.Context, repoPath string, opts CheckOptions) (
 	report.Issues = append(report.Issues, checkTopicBloat(parsed)...)
 	report.Issues = append(report.Issues, checkNearDuplicates(parsed, now)...)
 	report.Issues = append(report.Issues, checkContradictions(parsed, now)...)
+	report.Issues = append(report.Issues, checkHygiene(parsed, now)...)
 	if strings.TrimSpace(opts.WorkspacePath) != "" {
 		report.Issues = append(report.Issues, checkStaleCodeAnchors(ctx, opts.WorkspacePath, parsed, now, opts.AllProjects)...)
 	}
@@ -494,10 +503,14 @@ func UnconfirmedHypothesis(entry vault.MemoryEntry, now time.Time) bool {
 }
 
 // TopicBloat reports whether one Markdown topic file other than MEMORY.md
-// exceeds MaxTopicLines lines or MaxTopicBytes bytes (docs/18 section 4.4.3).
+// exceeds its tier's line or byte limit (docs/18 section 4.4.3, docs/21
+// section 2.3).
 func TopicBloat(rel string, lines, size int) bool {
 	if vault.ClassifyKind(rel) != vault.KindMarkdown {
 		return false
+	}
+	if vault.IsArchiveNotePath(rel) {
+		return lines > MaxArchiveTopicLines || size > MaxArchiveTopicBytes
 	}
 	return lines > MaxTopicLines || size > MaxTopicBytes
 }
@@ -510,12 +523,16 @@ func checkTopicBloat(parsed map[string]vault.ParsedFile) []Issue {
 		if !TopicBloat(rel, lines, size) {
 			continue
 		}
+		maxLines, maxBytes, label := MaxTopicLines, MaxTopicBytes, "topic"
+		if vault.IsArchiveNotePath(rel) {
+			maxLines, maxBytes, label = MaxArchiveTopicLines, MaxArchiveTopicBytes, "archive"
+		}
 		issues = append(issues, Issue{
 			Code:     CodeTopicBloat,
 			Severity: SeverityWarning,
 			FilePath: rel,
-			Message: fmt.Sprintf("%s has %d lines and %d bytes, above the %d line or %d byte topic hint",
-				rel, lines, size, MaxTopicLines, MaxTopicBytes),
+			Message: fmt.Sprintf("%s has %d lines and %d bytes, above the %d line or %d byte %s hint",
+				rel, lines, size, maxLines, maxBytes, label),
 			Suggestion: "condense it into a summary or split it into linked topic files in the next Dreaming run",
 		})
 	}

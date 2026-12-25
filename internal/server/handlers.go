@@ -82,6 +82,7 @@ func (s *Server) handleEntries(w http.ResponseWriter, r *http.Request) {
 		Device:             query.Get("device"),
 		File:               query.Get("file"),
 		Project:            query.Get("project"),
+		Scope:              query.Get("scope"),
 		IncludeTranscripts: includeTranscripts,
 		From:               query.Get("from"),
 		To:                 query.Get("to"),

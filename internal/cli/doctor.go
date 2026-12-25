@@ -212,10 +212,16 @@ func printDoctorTelemetry(stdout io.Writer, summary state.TelemetrySummary) {
 
 	if len(summary.TopZeroHitTokens) == 0 {
 		fmt.Fprintln(stdout, "topZeroHitTokens: none")
-		return
+	} else {
+		fmt.Fprintln(stdout, "topZeroHitTokens:")
+		for _, item := range summary.TopZeroHitTokens {
+			fmt.Fprintf(stdout, "  %s: %d\n", item.Token, item.Count)
+		}
 	}
-	fmt.Fprintln(stdout, "topZeroHitTokens:")
-	for _, item := range summary.TopZeroHitTokens {
-		fmt.Fprintf(stdout, "  %s: %d\n", item.Token, item.Count)
+	if len(summary.HotFilesZeroSearchHits) > 0 {
+		fmt.Fprintf(stdout, "hotFilesZeroSearchHits: %s\n", strings.Join(summary.HotFilesZeroSearchHits, ", "))
+	}
+	if len(summary.HighReadUnindexedOrUntaggedFiles) > 0 {
+		fmt.Fprintf(stdout, "highReadUnindexedOrUntaggedFiles: %s\n", strings.Join(summary.HighReadUnindexedOrUntaggedFiles, ", "))
 	}
 }

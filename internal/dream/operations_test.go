@@ -302,14 +302,16 @@ func TestOperationsDetailLines(t *testing.T) {
 				Op:             OpAppendEntry,
 				Path:           "notes/alpha.md",
 				Fact:           "entry with details",
-				DetailLines:    []string{"plain subline  ", "  already indented", "\ttab indented"},
+				DetailLines:    []string{"plain subline  ", "  already indented", "\ttab indented", "```", "# shell comment"},
 				SessionIndices: []int{0},
 			}},
 		})
 		want := "- entry with details [source: agent://d1/claude/sess-consolidate; added: 2026-10-20]\n" +
 			"  plain subline\n" +
 			"  already indented\n" +
-			"\ttab indented\n"
+			"\ttab indented\n" +
+			"    ```\n" +
+			"    # shell comment\n"
 		if !strings.Contains(planned["notes/alpha.md"], want) {
 			t.Fatalf("append detailLines = %q, want %q", planned["notes/alpha.md"], want)
 		}
@@ -369,6 +371,60 @@ func TestOperationsDetailLines(t *testing.T) {
 		})["notes/alpha.md"]
 		if strings.Contains(replaced, "step 1") || !strings.Contains(replaced, "- replaced details fact [source: agent://d1/claude/s1; added: 2026-10-01; kind: procedural]\n  new step\n- second config fact") {
 			t.Fatalf("non-empty detailLines did not replace details:\n%s", replaced)
+		}
+	})
+
+	t.Run("cross-file replace_entry detailLines omitted preserves, empty clears, non-empty replaces", func(t *testing.T) {
+		omitJSON, _ := json.Marshal(map[string]any{
+			"bundleId":     bundle.BundleID,
+			"baseHead":     bundle.BaseHead,
+			"baseRevision": bundle.BaseRevision,
+			"operations": []map[string]any{{
+				"op":             OpReplaceEntry,
+				"path":           "notes/beta.md",
+				"targetEntryIds": []string{first.ID},
+				"fact":           "moved kept details",
+			}},
+		})
+		omitPlanned := t144Planned(t, service, decodeInput(string(omitJSON)))
+		if !strings.Contains(omitPlanned["notes/beta.md"], "- moved kept details [source: agent://d1/claude/s1; added: 2026-10-01; kind: procedural]\n  step 1\n  step 2\n") {
+			t.Fatalf("cross-file omitted detailLines did not preserve primary details:\n%s", omitPlanned["notes/beta.md"])
+		}
+		if strings.Contains(omitPlanned["notes/alpha.md"], "step 1") || strings.Contains(omitPlanned["notes/alpha.md"], "step 2") {
+			t.Fatalf("cross-file move left old detail lines in source:\n%s", omitPlanned["notes/alpha.md"])
+		}
+
+		clearJSON, _ := json.Marshal(map[string]any{
+			"bundleId":     bundle.BundleID,
+			"baseHead":     bundle.BaseHead,
+			"baseRevision": bundle.BaseRevision,
+			"operations": []map[string]any{{
+				"op":             OpReplaceEntry,
+				"path":           "notes/beta.md",
+				"targetEntryIds": []string{first.ID},
+				"fact":           "moved cleared details",
+				"detailLines":    []string{},
+			}},
+		})
+		clearPlanned := t144Planned(t, service, decodeInput(string(clearJSON)))
+		if strings.Contains(clearPlanned["notes/beta.md"], "step 1") || strings.Contains(clearPlanned["notes/beta.md"], "step 2") {
+			t.Fatalf("cross-file empty detailLines[] did not clear primary details:\n%s", clearPlanned["notes/beta.md"])
+		}
+
+		replacedPlanned := t144Planned(t, service, DreamProposeInput{
+			BundleID:     bundle.BundleID,
+			BaseHead:     bundle.BaseHead,
+			BaseRevision: bundle.BaseRevision,
+			Operations: []DreamOperation{{
+				Op:             OpReplaceEntry,
+				Path:           "notes/beta.md",
+				TargetEntryIDs: []string{first.ID},
+				Fact:           "moved replaced details",
+				DetailLines:    []string{"moved step"},
+			}},
+		})
+		if strings.Contains(replacedPlanned["notes/beta.md"], "step 1") || !strings.Contains(replacedPlanned["notes/beta.md"], "- moved replaced details [source: agent://d1/claude/s1; added: 2026-10-01; kind: procedural]\n  moved step\n") {
+			t.Fatalf("cross-file non-empty detailLines did not replace primary details:\n%s", replacedPlanned["notes/beta.md"])
 		}
 	})
 

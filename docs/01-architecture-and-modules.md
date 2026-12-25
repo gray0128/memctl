@@ -10,7 +10,7 @@ parent: memctl-goal
 
 ## 1. 系统如何工作
 
-`memctl` 以独立 Git 工作树保存记忆，用短生命周期 CLI 处理 Hook、读取、受管写入和同步；`memctl ui` 才启动 HTTP 服务、文件监听和完整图谱索引。宿主沙箱之外的 Agent 还可通过宿主派生的 `memctl mcp` 调用 `memory_entries`（检索条目）、`memory_read`、`memory_append`、`memory_write`、`memory_dream_prepare` 与 `memory_dream_propose`。UI、CLI 与 MCP 通道调用同一应用服务，不相互依赖进程常驻。
+`memctl` 以独立 Git 工作树保存记忆，用短生命周期 CLI 处理 Hook、读取、受管写入和同步；`memctl ui` 才启动 HTTP 服务、文件监听和完整图谱索引。宿主沙箱之外的 Agent 还可通过宿主派生的 `memctl mcp` 调用 `memory_entries`（检索条目）、`memory_read`、`memory_append`、`memory_replace`、`memory_delete`、`memory_write`、`memory_dream_prepare` 与 `memory_dream_propose`。UI、CLI 与 MCP 通道调用同一应用服务，不相互依赖进程常驻。
 
 一次受管写入包含版本校验、文件变更和本地 Git 提交。远端同步独立进行，失败不会撤销已经成功的本地提交。Dreaming 生成可审阅提案，只有显式确认后才进入同一写入事务。
 
@@ -113,15 +113,15 @@ Git 引擎沿用用户已有签名和 hooks 策略，不默认设置 `commit.gpg
 | 包 | 输入与输出 | 职责及依赖 |
 | --- | --- | --- |
 | `internal/cli`、`hookio` | argv、stdin → 请求、stdout、退出码 | 协议转换，不直接写工作树 |
-| `internal/mcp` | stdio 上的 JSON-RPC → MCP 响应；通道探测与各宿主注册动作 | 协议适配，把 `memory_entries`、`memory_read`、`memory_append`、`memory_write`、`memory_dream_prepare`、`memory_dream_propose` 映射为 app 读写与本地整理；不新增存储、锁或事务，不读宿主配置 |
+| `internal/mcp` | stdio 上的 JSON-RPC → MCP 响应；通道探测与各宿主注册动作 | 协议适配，把 `memory_entries`、`memory_read`、`memory_append`、`memory_replace`、`memory_delete`、`memory_write`、`memory_dream_prepare`、`memory_dream_propose` 映射为 app 读写与本地整理（共 8 个工具）；不新增存储、锁或事务，不读宿主配置 |
 | `internal/app` | 类型化请求 → 结果或错误 | 唯一事务入口，调用锁、vault、git、state；按 `Static-First, Volatile-Last` 顺序拼装会话注入 |
-| `internal/vault` | 文件快照 → 条目、图谱、变更计划 | 解析顶层条目、`detailLines`、开放元数据（`kind`、`status`、`anchors`、`verified`、`until`）、相对时间写时守卫（`timeguard.go`）、项目索引映射（`project.go`）与纯 Go 内存分词 BM25 检索；不执行 Git，不取得应用锁 |
+| `internal/vault` | 文件快照 → 条目、图谱、变更计划 | 解析顶层条目、`detailLines`、开放元数据（`kind`、`status`、`anchors`、`verified`、`until`）、一等冷归档分层判定与项目归属继承（`tier.go`）、写时单行长度守卫（`entry_guard.go`：`600 B` / `1,200 B`）、相对时间写时守卫（`timeguard.go`）、项目索引映射（`project.go`）与带四档层级乘数 `gamma(e)` 的纯 Go 内存分词 BM25 检索；不执行 Git，不取得应用锁 |
 | `internal/git` | Git 命令请求 → 状态、结果、错误 | 使用 argv 调用 Git，检查操作状态，不自行决定 abort 或忽略错误 |
 | `internal/syncer` | 同步请求 → 本地与远端状态 | 编排 fetch、rebase、push，通过 app 的仓库执行上下文互斥 |
 | `internal/state`、`lock` | 仓库身份 → 状态、恢复记录、遥测、锁 | 原子状态写入、内核锁，以及 `$STATE/repos/<repoId>/telemetry/` 下本地脱敏检索/读取遥测日志与汇总；PID 仅供诊断，不能决定锁是否仍有效 |
-| `internal/doctor` | vault 快照与可选工作区 → 诊断和修复计划 | 默认只读；支持 `--workspace` 检查 `STALE_CODE_ANCHOR`、`STALE_HYPOTHESIS`、`CONTRADICTION_CANDIDATE`、`TOPIC_BLOAT`、`NEAR_DUPLICATE`；修复计划交 app 提交 |
-| `internal/corpus` | 宿主会话日志路径或 payload、会话身份、当前项目 → 脱敏 `SessionDigest` 缓存 | 纯确定性提取用户/助手文本、工具签名与有界 `toolOutcomes`（覆盖 Claude Code、Codex、pi、OMP、dsh、Antigravity、CodeBuddy、WorkBuddy 与 Delta），支持 `PreCompact`（`sync --corpus-only`）重刷时保留未消费压缩前轨迹，剔除大输出并正则脱敏凭据，写入 `$STATE/repos/<repoId>/cache/corpus/`；0 次模型调用，失败静默跳过，不阻塞 Hook；格式未核对的宿主必须静默跳过而不是猜测字段。存量补扫入口 `Backfill` 对日志 `cwd` 调用 `ResolveProjectRoot` 归一化至主仓库根、按文件修改时间增量刷新并支持跨 `--project` 补扫（`MaxBackfillFilesPerRun`、`MaxBackfillFileBytes`、`BackfillBudget`）；Delta 没有会话日志，其采集入口 `CollectDelta` 读 `delta thread watch` 的结构化 JSONL 流，与文件路径共用同一套限额与脱敏 |
-| `internal/dream` | 固定基线、未消费会话摘要与工作区锚点 → 提案 | 单轨本地整理（`static.go`、`local.go`、`propose.go`、`operations.go`、`related.go`）：`prepare` 本地固定基线（默认按项目折叠非当前项目文件摘要，支持 `--include-all-files` 展开全库）、检查工作区代码锚点漂移并召回最多 20 条 `relatedExistingEntries`（空会话时仍召回假设与漂移锚点）；`propose` 支持结构化 `operations[]`（含 `targetEntryIds` 跨文件无会话基线归并、`detailLines`、`anchors`、`verified: true` 与相对时间守卫）、`files[]`+`newMemories[]` 与 `reviewedSessionIndices`（含纯审阅提案），并共用提案持久化、列举与 `ApplyDream` 幂等消费写回流程 |
+| `internal/doctor` | vault 快照与可选工作区 → 诊断和修复计划 | 默认只读；支持 `--workspace` 检查 `STALE_CODE_ANCHOR`、`RESOLVED_CONDITION_ANCHOR`（`!anchor` 条件锚点）、`STALE_HYPOTHESIS`、跨文件 `CONTRADICTION_CANDIDATE`（排除冷归档层）、`COLD_ARCHIVE_HOT_LEAK`、`BARE_INDEX_LINK`、`ENTRY_LINE_BLOAT`、`TOPIC_BLOAT`（活跃 `150` 行 / `16 KiB`，冷归档 `400` 行 / `48 KiB`）、`NEAR_DUPLICATE`；修复计划交 app 提交 |
+| `internal/corpus` | 宿主会话日志路径或 payload、会话身份、当前项目 → 脱敏 `SessionDigest` 缓存 | 纯确定性提取用户/助手文本、工具签名与有界 `toolOutcomes`（覆盖 Claude Code、Codex、pi、OMP、dsh、Antigravity、CodeBuddy、WorkBuddy 与 Delta），在本机状态目录维护 `projects.json`（`projects.go`）记录 `cwdKey -> projectRoot` 映射供跨项目 `dream --prepare` 工作区回查，支持 `PreCompact`（`sync --corpus-only`）重刷时保留未消费压缩前轨迹，剔除大输出并正则脱敏凭据，写入 `$STATE/repos/<repoId>/cache/corpus/`；0 次模型调用，失败静默跳过，不阻塞 Hook；格式未核对的宿主必须静默跳过而不是猜测字段。存量补扫入口 `Backfill` 对日志 `cwd` 调用 `ResolveProjectRoot` 归一化至主仓库根、按文件修改时间增量刷新并支持跨 `--project` 补扫（`MaxBackfillFilesPerRun`、`MaxBackfillFileBytes`、`BackfillBudget`）；Delta 没有会话日志，其采集入口 `CollectDelta` 读 `delta thread watch` 的结构化 JSONL 流，与文件路径共用同一套限额与脱敏 |
+| `internal/dream` | 固定基线、未消费会话摘要与工作区锚点 → 提案 | 单轨本地整理（`static.go`、`local.go`、`propose.go`、`operations.go`、`related.go`）：`prepare` 本地固定基线（默认按项目折叠非当前项目文件摘要，支持 `--include-all-files` 展开全库）、经 `projects.json` 自动回查目标项目工作区检查代码锚点漂移与 `!anchor` 消亡条件，并召回最多 20 条 `relatedExistingEntries`（置顶 `hypothesis`、`STALE_CODE_ANCHOR`、`RESOLVED_CONDITION_ANCHOR`、`CONTRADICTION_CANDIDATE` 与 `NEAR_DUPLICATE`）；`propose` 支持结构化 `operations[]`（含 `archive_entries` 无损移卷、`targetEntryIds` 跨文件无会话基线归并、`reclassifyEventReason` 受控重分类、`userExplicitDirective` 隐式晋升门控、`detailLines`、`anchors`、`verified: true` 与相对时间守卫）、`files[]`+`newMemories[]` 与 `reviewedSessionIndices`（含纯审阅提案），并共用提案持久化、列举与文件级基线 `ApplyDream` 幂等消费写回流程 |
 | `internal/adapters` | 探测环境、已知宿主版本与配置 → 安装计划、检测结果及安装后状态 | 按配置路径独立加锁，保留语义定点更新 JSON/JSONC/YAML/TOML，备份并支持中断恢复；不持仓库锁等待配置安装 |
 | `internal/server` | HTTP → app 请求、SSE、adapter 探测与安装、MCP 通道状态 | 鉴权、请求限制和响应转换，不重复加锁；安装只把 `expectedConfigRevisions` 转换成配置基线，不重复实现合并与恢复；MCP 状态复用 `internal/mcp` 的探测与注册表 |
 | `internal/update` | 当前版本与平台 → 下载、校验与替换结果 | 只请求固定的 GitHub Releases 地址；校验 SHA-256 后同目录原子替换，不执行下载的二进制，不自动重启 |
@@ -159,6 +159,8 @@ memctl/
     16-mcp-tool-annotations.md # MCP 工具注解与宿主审批（只读工具免审方案）
     17-omp-integration.md   # OMP 宿主接入（复用 memctl-pi 的宿主识别与适配器契约）
     18-agent-memory-review-and-optimization.md # 实现审查与记忆架构优化方案（P0–P3 分阶段演进路线）
+    20-dream-v2-antirot-and-eval-plan.md # Dreaming v2 去远端化、防腐与评测方案（已于 v0.19.0 落地）
+    21-curation-primitives-and-archive-tier-plan.md # 条目级写原语、一等冷归档与检索分层演进方案（已落地）
     STATUS.md               # 当前任务、证据、阻塞与下一步
     validation/             # 按阶段归档的历史任务验收记录与平台报告
   cmd/memctl/main.go         # 进程入口与依赖装配

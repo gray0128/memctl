@@ -147,25 +147,34 @@ func relatedExistingEntriesWithStale(base *baseline, sessions []BundleSession, n
 	}
 
 	staleByEntry := mapStaleAnchorsByEntry(staleFindings)
+	conflictKeys := collectConflictAndDuplicateKeys(base, projectNames, projectFiles, now)
 
-	// Unexpired `status: hypothesis` and stale-anchor entries come first
-	// whatever their score (docs/18 section 4.4.2 and Wave 3): the sessions and
-	// current workspace state are the evidence that confirms or updates them.
-	// Inside each group the BM25 order applies.
-	pinned := make([]bool, len(entries))
+	// Priority order:
+	//   tier 0: unexpired `status: hypothesis` and stale-anchor entries
+	//   tier 1: CONTRADICTION_CANDIDATE and NEAR_DUPLICATE entries
+	//   tier 2: regular BM25 session-term recall
+	pinTier := make([]int, len(entries))
 	order := make([]int, 0, len(entries))
 	for index, entry := range entries {
+		key := staleEntryKey(entry.FilePath, entry.LineNumber)
 		isHyp := doctor.UnconfirmedHypothesis(entry, now)
-		hasStale := len(staleByEntry[staleEntryKey(entry.FilePath, entry.LineNumber)]) > 0
-		pinned[index] = isHyp || hasStale
-		if scores[index] > 0 || pinned[index] {
+		hasStale := len(staleByEntry[key]) > 0
+		switch {
+		case isHyp || hasStale:
+			pinTier[index] = 0
+		case conflictKeys[key]:
+			pinTier[index] = 1
+		default:
+			pinTier[index] = 2
+		}
+		if scores[index] > 0 || pinTier[index] < 2 {
 			order = append(order, index)
 		}
 	}
 	sort.SliceStable(order, func(i, j int) bool {
 		a, b := order[i], order[j]
-		if pinned[a] != pinned[b] {
-			return pinned[a]
+		if pinTier[a] != pinTier[b] {
+			return pinTier[a] < pinTier[b]
 		}
 		if scores[a] != scores[b] {
 			return scores[a] > scores[b]
@@ -211,6 +220,52 @@ func relatedExistingEntriesWithStale(base *baseline, sessions []BundleSession, n
 
 func staleEntryKey(filePath string, lineNumber int) string {
 	return fmt.Sprintf("%s\x00%d", filePath, lineNumber)
+}
+
+func collectConflictAndDuplicateKeys(base *baseline, projectNames []string, projectFiles map[string]map[string]bool, now time.Time) map[string]bool {
+	if base == nil {
+		return nil
+	}
+	paths := make([]string, 0, len(base.files))
+	for rel := range base.files {
+		if !markdownPath(rel) {
+			continue
+		}
+		if len(projectNames) > 0 {
+			matched := false
+			for _, name := range projectNames {
+				if projectFiles[name][rel] || vault.IsProjectNotePath(rel, name) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		paths = append(paths, rel)
+	}
+	sort.Strings(paths)
+	if len(paths) == 0 {
+		return nil
+	}
+	files := make([]vault.ParsedFile, 0, len(paths))
+	for _, rel := range paths {
+		file := base.files[rel]
+		files = append(files, vault.ParseFile(rel, file.revision, file.content))
+	}
+	out := make(map[string]bool)
+	cPairs, _ := doctor.ContradictionCandidates(files, now)
+	for _, pair := range cPairs {
+		out[staleEntryKey(pair.Left.FilePath, pair.Left.LineNumber)] = true
+		out[staleEntryKey(pair.Right.FilePath, pair.Right.LineNumber)] = true
+	}
+	dupPairs, _ := doctor.NearDuplicates(files, now)
+	for _, pair := range dupPairs {
+		out[staleEntryKey(pair.Left.FilePath, pair.Left.LineNumber)] = true
+		out[staleEntryKey(pair.Right.FilePath, pair.Right.LineNumber)] = true
+	}
+	return out
 }
 
 func mapStaleAnchorsByEntry(findings []doctor.StaleAnchorFinding) map[string][]string {

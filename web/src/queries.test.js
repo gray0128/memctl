@@ -10,6 +10,7 @@ describe('buildQuery', () => {
 
   it('encodes every value and returns an empty string without filters', () => {
     expect(buildQuery({ q: 'a b&c' })).toBe('?q=a+b%26c')
+    expect(buildQuery({ q: 'timeout', scope: 'archive' })).toBe('?q=timeout&scope=archive')
     expect(buildQuery({})).toBe('')
   })
 })

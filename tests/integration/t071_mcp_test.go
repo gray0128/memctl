@@ -119,9 +119,10 @@ func TestM01MCPHandshake(t *testing.T) {
 	if err := json.Unmarshal(responses[1].Result, &list); err != nil {
 		t.Fatalf("tools/list: %v", err)
 	}
-	// Stage H added the two local Dreaming tools; Stage I added memory_append.
+	// Stage H added the two local Dreaming tools; Stage I added memory_append;
+	// Plan 21 added memory_replace and memory_delete.
 	// Apply is never exposed over MCP: it must stay a user-initiated CLI or Web UI action.
-	want := []string{"memory_read", "memory_entries", "memory_dream_prepare", "memory_dream_propose", "memory_write", "memory_append"}
+	want := []string{"memory_read", "memory_entries", "memory_dream_prepare", "memory_dream_propose", "memory_write", "memory_append", "memory_replace", "memory_delete"}
 	if len(list.Tools) != len(want) {
 		t.Fatalf("unexpected tool list %+v", list.Tools)
 	}
@@ -163,8 +164,8 @@ func TestM15MCPToolAnnotations(t *testing.T) {
 	if err := json.Unmarshal(responses[1].Result, &list); err != nil {
 		t.Fatalf("tools/list: %v", err)
 	}
-	if len(list.Tools) != 6 {
-		t.Fatalf("want 6 tools, got %d", len(list.Tools))
+	if len(list.Tools) != 8 {
+		t.Fatalf("want 8 tools, got %d", len(list.Tools))
 	}
 
 	annotated := []string{}

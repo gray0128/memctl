@@ -155,6 +155,7 @@ func (c Collector) digestFrom(agent, fallbackSID string, parsed parseInput) (Dig
 		Truncated:         parsed.truncated,
 		WroteMemoryInSess: parsed.wroteMemory,
 		Turns:             turns,
+		projectRoot:       cwd,
 	}, true
 }
 

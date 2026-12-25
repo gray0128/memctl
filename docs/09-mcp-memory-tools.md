@@ -16,7 +16,7 @@ references: [memctl-workflows]
 
 - 会话没有记忆更新的直接原因不是插件失效，而是写入动作落在宿主沙箱之外：生命周期插件在宿主进程内运行，能注入和同步；Agent 通过 bash 执行 `memctl read/write` 时，子进程受工作区沙箱约束，无法打开记忆仓库的锁文件。
 - 生命周期插件只做桥接，不写入记忆。写入必须由 Agent 主动发起，因此需要一个不受 bash 沙箱约束、且跨宿主通用的调用通道。
-- 选定方案：`memctl` 二进制新增 `memctl mcp` 子命令，以标准输入输出实现 MCP server，暴露 `memory_read`、`memory_entries`、`memory_append` 与 `memory_write` 四个日常工具，以及阶段 H 新增的两个本地 Dreaming 工具（`memory_dream_prepare`、`memory_dream_propose`，见 4.4）。各宿主通过自带 MCP 客户端配置注册该 server。
+- 选定方案：`memctl` 二进制新增 `memctl mcp` 子命令，以标准输入输出实现 MCP server，暴露 `memory_read`、`memory_entries`、`memory_append`、`memory_replace`、`memory_delete`、`memory_write` 六个日常工具，以及两个本地 Dreaming 工具（`memory_dream_prepare`、`memory_dream_propose`，共 8 个工具，见 4.4）。各宿主通过自带 MCP 客户端配置注册该 server。
 - 该通道已在 macOS arm64、DSH 0.2.1-rc.2 上验证：宿主派生的 MCP 子进程可以写入 `~/memory` 并成功执行 `memctl read`，不受 `workspace-write` 沙箱限制。
 - 「子进程不受沙箱约束」是宿主相关的结论，不是通用性质：Grok 的 `workspace` profile 会对子进程施加同样的写限制，必须显式把记忆仓库加入 `read_write`，而该授权同时放开 shell。pi 没有文件沙箱，shell 本就可写。各宿主的实测矩阵见 6.2。
 - 不采用的两条路线：把记忆仓库移入工作区会破坏跨项目共享语义；为每个宿主单独实现插件内工具会引入宿主内部依赖，且无法覆盖没有插件机制的宿主。
@@ -68,7 +68,7 @@ DSH 的 `workspace-write` 可写根在实现中由 `writableRoots` 固定为工�
 
 1. MCP 是各宿主共同支持的外部工具协议，注册位置是宿主自身的配置，不需要 memctl 依赖宿主内部包。
 2. MCP 子进程由宿主直接派生，权限等同于宿主进程；DSH 与 Codex 实测可写 `~/memory`，Grok 需放开 `read_write`。
-3. 工具语义可以完全映射到既有 CLI：`memory_read` 对应 `read --json`，`memory_entries` 对应 `entries --json`，`memory_append` 对应 `add --json`，`memory_write` 对应 `write --base --stdin`，不新增独立的锁或事务模型。
+3. 工具语义可以完全映射到既有 CLI：`memory_read` 对应 `read --json`，`memory_entries` 对应 `entries --json`，`memory_append` 对应 `add --json`，`memory_replace` 对应 `replace --json`，`memory_delete` 对应 `rm --json`，`memory_write` 对应 `write --base --stdin`，不新增独立的锁或事务模型。
 4. B 仍需为每个宿主维护宿主专属实现；对 DSH 而言还需引入 peer 依赖，违背插件「零依赖、只执行固定 memctl 二进制」的既定边界。
 
 方案 D 保留为不支持 MCP 的宿主的后备，不在本方案内实现。
@@ -91,7 +91,7 @@ Agent（模型）
 ### 4.2 会话身份
 
 - `--agent` 与 `--sid` 由宿主配置固定传入，或在配置中由宿主注入环境变量后由 `memctl mcp` 读取。
-- 宿主无法按会话固定 `--sid` 时，`memory_append`、`memory_write` 与 `memory_dream_prepare` 接受可选的 `sid` 参数，取值为本次注入的 `source` 标签最后一段（用于写入提交的 `Session:` trailer、服务端拼装 `[source: ...]` 或在整理准备阶段刷新当前会话摘要）；`memory_entries` 与 `memory_read` 亦接受可选 `sid` 参数，仅用于匿名化本地遥测归因（`sidHash`）。DSH profile 只写 `args: ["mcp","--agent","dsh"]`，MCP 传输没有会话通道，stdio 子进程又不继承 `DSH_*` 环境变量，因此这是该宿主唯一可用的来源。
+- 宿主无法按会话固定 `--sid` 时，`memory_append`、`memory_replace`、`memory_delete`、`memory_write` 与 `memory_dream_prepare` 接受可选的 `sid` 参数，取值为本次注入的 `source` 标签最后一段（用于写入提交的 `Session:` trailer、服务端拼装 `[source: ...]` 或在整理准备阶段刷新当前会话摘要）；`memory_entries` 与 `memory_read` 亦接受可选 `sid` 参数，仅用于匿名化本地遥测归因（`sidHash`）。DSH profile 只写 `args: ["mcp","--agent","dsh"]`，MCP 传输没有会话通道，stdio 子进程又不继承 `DSH_*` 环境变量，因此这是该宿主唯一可用的来源。
 - 启动时配置了 `--sid` 就忽略调用值：宿主为该进程固定的会话身份不能被单次工具调用覆盖。未配置时调用值写入提交的 `Session:` trailer 或用于定位当前会话日志。当 `sid` 传入完整 `agent://<device>/<agent>/<sid>` URI 且 `<agent>` 与当前调用方 Agent 一致时，服务端自动剥离前缀并对末段 `<sid>` 执行 URL 解码，避免双重转义。当存在有效 `sid` 时，Git 提交说明还会在 `Session:` 之后记录 `Session-Origin: host-flag|env|model` trailer，用于标识会话标识来自命令行标志、宿主环境变量还是模型工具调用参数。
 - 调用值超过 200 字节或含控制字符返回 `INVALID_ARGUMENT`，不静默改写，也不产生提交或快照。
 - 未提供任何会话标识时，工具仍可工作，提交只记录 `Agent` 与 `Device`，且不参与跨进程去重。不伪造来源。
@@ -108,24 +108,26 @@ Agent（模型）
 
 ### 4.4 工具集
 
-已实现六个工具：四个日常读写工具（`memory_read`、`memory_entries`、`memory_append`、`memory_write`），以及阶段 H 新增的两个本地交互式 Dreaming 工具（`memory_dream_prepare`、`memory_dream_propose`），使受沙箱限制的宿主也能在当前会话内完成跨会话新记忆提炼与提案生成（见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md)）。
+已实现八个工具：六个日常读写工具（`memory_read`、`memory_entries`、`memory_append`、`memory_replace`、`memory_delete`、`memory_write`），以及两个本地交互式 Dreaming 工具（`memory_dream_prepare`、`memory_dream_propose`），使受沙箱限制的宿主也能在当前会话内完成日常原位更新/删除、跨会话新记忆提炼与无损冷归档提案生成（见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md)）。
 
-「注解」列给出 `tools/list` 里的 `annotations`：只有不修改记忆仓库、不产生提交、不改写提案与 `prepare` 快照的工具才声明 `readOnlyHint: true`，其余四个工具不声明该字段，宿主按 MCP 规范默认值（`readOnlyHint=false`、`destructiveHint=true`）继续要求确认。各宿主如何采纳注解见 [16. MCP 工具注解与宿主审批](./16-mcp-tool-annotations.md#25-其他-agent-是否读取注解)。
+「注解」列给出 `tools/list` 里的 `annotations`：只有不修改记忆仓库、不产生提交、不改写提案与 `prepare` 快照的工具才声明 `readOnlyHint: true`，其余六个工具不声明该字段（`memory_replace` 与 `memory_delete` 亦不带 `readOnlyHint`，且 `memory_delete` 严禁暴露 `forceDeleteEvent`），宿主按 MCP 规范默认值（`readOnlyHint=false`、`destructiveHint=true`）继续要求确认。各宿主如何采纳注解见 [16. MCP 工具注解与宿主审批](./16-mcp-tool-annotations.md#25-其他-agent-是否读取注解)。
 
 | 工具 | 用途 | 参数 | 成功返回 | 注解 |
 | --- | --- | --- | --- | --- |
 | `memory_read` | 读取记忆文件并返回修订标识与一跳图谱关联邻居（锁忙时无锁回退读取 `refs/heads/<branch>` 提交树快照）；默认记录本地脱敏读取遥测（`AGENT_MEMORY_TELEMETRY=0` 可关闭） | `path`（仓库相对路径，可选，默认 `MEMORY.md`）、`heading?`、`startLine?`、`endLine?`、`sid?`（可选，仅用于遥测归因） | `filePath`、`fileRevision`、`rawContent`，存在到期条目时附带 `hiddenExpired`，受管 Markdown 文件存在一跳关联邻居时附带 `relatedFiles`；按 `heading`/`startLine`/`endLine` 切片读取时另返回 `partial: true`、`startLine`、`endLine` 与 `totalLines`（调用 `memory_write` 整文件写入前仍须先执行完整 `memory_read`） | `readOnlyHint: true`、`destructiveHint: false` |
-| `memory_entries` | 检索已解析条目、一跳图谱关联文件与近期会话轨迹，定位事实所在文件（锁忙时无锁回退读取 `refs/heads/<branch>` 提交树快照）；默认记录本地脱敏检索遥测 | `q`、`file`、`project`、`includeTranscripts`、`includeRaw?`、`agent`、`device`、`from`、`to`、`limit`、`offset`、`sid?`（全部可选） | `revision`、`items`（MCP 输出层默认省略 `rawLine` 与 `metadata[]`，传 `includeRaw: true` 时返回；共享 CLI/REST `EntryPage` 不变）、`total`，存在关联邻居或轨迹命中时附带 `relatedFiles`、`transcriptHits` | `readOnlyHint: true`、`destructiveHint: false` |
-| `memory_dream_prepare` | 先刷新调用会话自身的摘要，再触发存量多会话补扫，锁定当前基线并按项目优先读取静态诊断（含 `UNCONFIRMED_HYPOTHESIS`、`STALE_HYPOTHESIS`、`STALE_CODE_ANCHOR`、`CONTRADICTION_CANDIDATE`、`TOPIC_BLOAT`、`NEAR_DUPLICATE`）、受管文件（默认折叠非当前项目主题文件为标题/行数摘要，`includeAllFiles: true` 展开全库）、最多 12 个未消费 `SessionDigest[]`（含 `toolOutcomes`）与最多 20 条关联已有条目 `relatedExistingEntries`（未到期 `status: hypothesis` 与漂移锚点条目优先置顶，空会话时仍执行召回），同时生成内容哈希 `bundleId` 并把本次会话列表写成 `propose` 用来解析下标的快照 | `project?`（项目名 `cwdBase` 或完整 `cwdKey`）、`maxBytes?`（累计上限，默认 96 KiB）、`includeAllFiles?`（是否返回全库完整文件正文）、`sid?`（可选会话标识，服务器未固定 `--sid` 且环境无会话 ID 时用于刷新当前会话摘要，校验规则与 `memory_write` 一致） | `DreamPrepareBundle`（`bundleId`、`today`、`baseHead`、`baseRevision`、`projectFilter`、`remainingUnconsumed`、`redactionNotice`、`rules`、`findings`、`files`、`sessions`、`relatedExistingEntries?`） | 不声明（会改写 `cache/dream/prepare-<bundleId>.json` 与 `cache/dream/prepare.json` 快照） |
-| `memory_dream_propose` | 校验当前 Agent 提交的结构化变更操作 `operations[]`（`append_entry`、`replace_entry`、`delete_entry`，支持 `targetEntryIds` 跨文件无会话基线归并、`replace_entry` 可选 `sessionIndices`、`detailLines`、`anchors`、`verified: true` 与可选 `kind`/`status`）、整文件 `files[]` + `newMemories[]`（两通道互斥）或 `reviewedSessionIndices`（含纯审阅提案），统一执行相对时间写时守卫（`CheckRelativeTime`）、差集守卫、父目录、30 天删除窗口、`kind: event` 防删改守卫（`EVENT_PROTECTED`）、断链与孤立文件守卫后持久化本地提案 | `bundleId?`、`baseHead`、`baseRevision`、`operations?`、`newMemories?`、`files?`、`reviewedSessionIndices?`、`warnings?` | `DreamProposal`（`proposalId`、`runner: "local-agent"`、`status: "ready"`、`patchHash`、`sessionsScanned`、`newMemoriesExtracted`、`changes`、`diff`、`warnings`） | 不声明 |
-| `memory_write` | 以版本基线整文件受管写入一个文件（用于改写、删除或多段重构；默认拦截对 `kind: event` 条目的删改并返回 `EVENT_PROTECTED`） | `path`、`base`、`content`、`sid?` | `transaction`、`commit`、`revision`、`sync` | 不声明 |
-| `memory_append` | 在仓库排他锁内向目标 Markdown 文件小节末尾追加单行记忆（无需预先传入 `fileRevision` 基线），校验相对时间写时守卫（`CheckRelativeTime`），由服务端拼装 `[source; added]`（及可选 `until`、`kind`、`status`、`anchors`），并在 `path != "MEMORY.md"` 时同事务幂等维护 `MEMORY.md` 的 `## Index` 链接与 `[project: <name>]` 标签 | `path`、`fact`、`heading?`、`until?`、`kind?`（`state\|event\|procedural`）、`status?`（`verified\|hypothesis`）、`anchors?`（工作区代码锚点字符串数组）、`project?`、`indexSummary?`、`sid?` | `transaction`、`commit`、`revision`、`sync`、`indexUpdated`、`entry` | 不声明 |
+| `memory_entries` | 检索已解析条目、一跳图谱关联文件与近期会话轨迹，定位事实所在文件（锁忙时无锁回退读取 `refs/heads/<branch>` 提交树快照）；默认记录本地脱敏检索遥测 | `q`、`file`、`project`、`scope?`（`all\|active\|archive`，默认 `all`）、`includeTranscripts`、`includeRaw?`、`agent`、`device`、`from`、`to`、`limit`、`offset`、`sid?`（全部可选） | `revision`、`items`（MCP 输出层默认省略 `rawLine` 与 `metadata[]`，传 `includeRaw: true` 时返回；共享 CLI/REST `EntryPage` 不变）、`total`，存在关联邻居或轨迹命中时附带 `relatedFiles`、`transcriptHits` | `readOnlyHint: true`、`destructiveHint: false` |
+| `memory_dream_prepare` | 先刷新调用会话自身的摘要，再触发存量多会话补扫，锁定当前基线并按项目优先读取静态诊断（含 `UNCONFIRMED_HYPOTHESIS`、`STALE_HYPOTHESIS`、`STALE_CODE_ANCHOR`、`RESOLVED_CONDITION_ANCHOR`、跨文件 `CONTRADICTION_CANDIDATE`、`COLD_ARCHIVE_HOT_LEAK`、`BARE_INDEX_LINK`、`ENTRY_LINE_BLOAT`、`TOPIC_BLOAT`、`NEAR_DUPLICATE`）、受管文件（默认折叠非当前项目主题文件为标题/行数摘要，`includeAllFiles: true` 展开全库）、最多 12 个未消费 `SessionDigest[]`（含 `toolOutcomes`）与最多 20 条关联已有条目 `relatedExistingEntries`（置顶假设、失锚/消亡条件锚点、矛盾与近似重复对），同时生成内容哈希 `bundleId` 并把本次会话列表写成 `propose` 用来解析下标的快照 | `project?`（项目名 `cwdBase` 或完整 `cwdKey`）、`maxBytes?`（累计上限，默认 96 KiB）、`includeAllFiles?`（是否返回全库完整文件正文）、`sid?`（可选会话标识，服务器未固定 `--sid` 且环境无会话 ID 时用于刷新当前会话摘要，校验规则与 `memory_write` 一致） | `DreamPrepareBundle`（`bundleId`、`today`、`baseHead`、`baseRevision`、`projectFilter`、`remainingUnconsumed`、`redactionNotice`、`rules`、`findings`、`files`、`sessions`、`relatedExistingEntries?`） | 不声明（会改写 `cache/dream/prepare-<bundleId>.json` 与 `cache/dream/prepare.json` 快照） |
+| `memory_dream_propose` | 校验当前 Agent 提交的结构化变更操作 `operations[]`（`append_entry`、`replace_entry`、`delete_entry`、`archive_entries`，支持 `targetEntryIds` 跨文件无会话基线归并或无损移卷、`reclassifyEventReason` 受控重分类、`userExplicitDirective` 豁免多会话假设晋升门控、`replace_entry` 可选 `sessionIndices`、`detailLines`、`anchors`、`verified: true` 与可选 `kind`/`status`）、整文件 `files[]` + `newMemories[]`（两通道互斥）或 `reviewedSessionIndices`（含纯审阅提案），统一执行相对时间与单行长度守卫、差集守卫、新引入卫生警告拦截、父目录、30 天删除窗口、`kind: event` 防删改守卫（`EVENT_PROTECTED`）、断链与孤立文件守卫后持久化本地提案 | `bundleId?`、`baseHead`、`baseRevision`、`operations?`、`newMemories?`、`files?`、`reviewedSessionIndices?`、`warnings?` | `DreamProposal`（`proposalId`、`runner: "local-agent"`、`status: "ready"`、`patchHash`、`sessionsScanned`、`newMemoriesExtracted`、`changes`、`diff`、`warnings`） | 不声明 |
+| `memory_write` | 以版本基线整文件受管写入一个文件（用于多段重构；默认拦截对 `kind: event` 条目的删改并返回 `EVENT_PROTECTED`） | `path`、`base`、`content`、`sid?` | `transaction`、`commit`、`revision`、`sync` | 不声明 |
+| `memory_append` | 在仓库排他锁内向目标 Markdown 文件小节末尾追加单行记忆与可选缩进 `detailLines`（无需预先传入 `fileRevision` 基线），执行相对时间与单行长度守卫（`600 B` 软警告 / `1,200 B` 硬限，`kind: event` 硬限 `600 B`），由服务端拼装 `[source; added]`（及可选 `until`、`kind`、`status`、`anchors`），活跃非 `MEMORY.md` 文件同事务幂等维护 `MEMORY.md` `## Index` 链接与 `[project: <name>]` 标签（冷归档跳过根索引挂接） | `path`、`fact`、`detailLines?`、`heading?`、`until?`、`kind?`（`state\|event\|procedural`）、`status?`（`verified\|hypothesis`）、`anchors?`、`project?`、`indexSummary?`、`sid?` | `transaction`、`commit`、`revision`、`sync`、`indexUpdated`、`entry`、`warnings?`、`conflictCandidates?` | 不声明 |
+| `memory_replace` | 在仓库排他锁内按 `entryId` 或唯一 `targetRawLine` 原位替换已有条目，保留原 `added` 日期与自定义元数据键并去重追加新 `source`；拒绝基线 `kind: event`（`EVENT_PROTECTED`）与未满 30 天隐藏期的到期条目（`DELETION_DEFERRED`） | `path`、`fact`、`entryId` 或 `targetRawLine`（二选一必填）、`detailLines?`（省略保留、`[]` 清空）、`until?`（省略保留、`""` 清空）、`kind?`、`status?`、`anchors?`（省略保留、`[]` 清空）、`verified?`、`base?`、`sid?` | `transaction`、`commit`、`revision`、`sync`、`entry`、`warnings?`、`conflictCandidates?` | 不声明 |
+| `memory_delete` | 在仓库排他锁内按 `entryId` 或唯一 `targetRawLine` 整块删除已有条目及紧随的 `detailLines`；强制执行 30 天隐藏期（`DELETION_DEFERRED`）与 `kind: event` 防删守卫（`EVENT_PROTECTED`）；严禁暴露 `forceDeleteEvent` | `path`、`entryId` 或 `targetRawLine`（二选一必填）、`reason?`、`base?`、`sid?` | `transaction`、`commit`、`revision`、`sync` | 不声明 |
 
 不提供 `memory_dream_apply`：MCP 场景下无法区分「用户已审阅」与「Agent 自行决定应用」，应用提案只保留 CLI `dream --apply` 与 Web UI「整理」视图两个用户入口（见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md#32-禁止项)）。
 
-`memory_entries` 是只读查询：`q` 非空时使用纯 Go 中英文混合内存分词器对 `FilePath`（`2.0`）、`Heading`（`1.8`）、`FactText`（`1.5`）与 `DetailLines`（`1.0`）执行多字段权重 BM25 加短语与有效近度日期（`EffectiveRecencyDate = max(added, verified)`）新鲜度排序（AND 全词项命中优先，不足补充 `>= 50%` OR 覆盖），`q` 为空时按 `filePath` 与 `lineNumber` 排序；`file` 限定单文件，`project` 按项目名过滤（匹配 `notes/<project>.md`、`notes/<project>-*.md`、`MEMORY.md` `## Index` 的 `[project: <project>]` 关联文件或条目级 `[project: <project>]`），`includeTranscripts: true` 在 `q` 非空时扫描本地 `cache/corpus/` 最近 14 天内的 `SessionDigest` 返回 `transcriptHits`（最多 10 条，`snippet <= 240 B` 且经 `corpus.Redact` 脱敏），`agent`/`device`/`from`/`to` 按来源与 `added` 日期收窄，`limit` 范围 `1`–`200`（默认 `15`）。它不建立外部持久化索引、不做向量语义检索；仅在 MCP `memory_entries` 输出层默认省略 `rawLine` 与 `metadata[]`（传入 `includeRaw: true` 时保留原文与元数据），共享的 CLI `memctl entries --json` 与 REST `GET /api/v1/entries` `EntryPage`/`MemoryEntryDTO` 结构保持不变。返回结果包含一跳图谱关联邻居 `relatedFiles`；Agent 据此定位文件或顺着 `relatedFiles` 导航后再调用 `memory_read`。
+`memory_entries` 是只读查询：`scope` 控制冷热层级过滤（`all|active|archive`，默认 `all`）；`q` 非空时使用纯 Go 中英文混合内存分词器对 `FilePath`（`2.0`）、`Heading`（`1.8`）、`FactText`（`1.5`）与 `DetailLines`（`1.0`）执行多字段权重 BM25 加短语、有效近度日期（`EffectiveRecencyDate = max(added, verified)`）新鲜度与四档层级强度乘数 `gamma(e)`（活跃已确认 `1.00`、活跃未归档 `event` `0.85`、未确认 `hypothesis` `0.75`、冷归档 `0.45`）排序（AND 全词项命中优先，不足补充 `>= 50%` OR 覆盖），`q` 为空时按 `filePath` 与 `lineNumber` 排序；`file` 限定单文件，`project` 按项目名过滤（匹配 `notes/<project>.md`、`notes/<project>-*.md`、`MEMORY.md` `## Index` 的 `[project: <project>]` 关联文件或条目级 `[project: <project>]`，冷归档经一跳入链或 `archive-<project>[-p<N>].md` 词干继承项目归属），`includeTranscripts: true` 在 `q` 非空时扫描本地 `cache/corpus/` 最近 14 天内的 `SessionDigest` 返回 `transcriptHits`（最多 10 条，`snippet <= 240 B` 且经 `corpus.Redact` 脱敏），`agent`/`device`/`from`/`to` 按来源与 `added` 日期收窄，`limit` 范围 `1`–`200`（默认 `15`）。它不建立外部持久化索引、不做向量语义检索；仅在 MCP `memory_entries` 输出层默认省略 `rawLine` 与 `metadata[]`（传入 `includeRaw: true` 时保留原文与元数据），共享的 CLI `memctl entries --json` 与 REST `GET /api/v1/entries` `EntryPage`/`MemoryEntryDTO` 结构保持不变。返回结果包含一跳图谱关联邻居 `relatedFiles`；Agent 据此定位文件或顺着 `relatedFiles` 导航后再调用 `memory_read`。
 
-日常单条新增优先调用 `memory_append`：服务端在持有排他锁期间直接读取当前磁盘基线，校验 `fact` 为非空单行正文（拒绝含换行、手写 `[source:` / `[added:` 元数据、到期占位符或未锚定相对时间表达）且可选 `kind`（`state|event|procedural`）、`status`（`verified|hypothesis`）为合法枚举值、可选 `anchors` 为合法工作区代码锚点列表（非法值均返回 `INVALID_ARGUMENT`），将拼装好尾部元数据的条目插入匹配的 `heading` 小节末尾（小节不存在则在文件末尾新建），并在目标非 `MEMORY.md` 时同事务维护 `MEMORY.md` 的 `## Index`：尚未包含指向该文件的 `[[...]]` 链接时追加 `- [[<linkTarget>]]`（传入 `indexSummary` 时为 `- [[<linkTarget>]] — <indexSummary>`），传入可选 `project`（单行且不含 `[`、`]`、`;`）时对新建索引行及已有但尚未满足 `vault.MatchIndexLine` 的索引行在同一事务内幂等补标 `[project: <name>]`。`memory_write` 保留供改写、删除或多段重排使用，其 `base` 必须是 `memory_read` 返回的 `fileRevision`，新建文件使用 `absent`；基线过期返回 `REVISION_MISMATCH`，不覆盖他人更新；删除或篡改 `kind: event` 条目的归一化事实正文与 `added` 日期时返回 `EVENT_PROTECTED`（MCP 不开放强制删除参数）。
+日常单条新增优先调用 `memory_append`：服务端在持有排他锁期间直接读取当前磁盘基线，校验 `fact` 为非空单行正文（拒绝含换行、手写 `[source:` / `[added:` 元数据、到期占位符或未锚定相对时间表达）且可选 `kind`（`state|event|procedural`）、`status`（`verified|hypothesis`）为合法枚举值、可选 `anchors` 为合法工作区代码锚点列表（非法值均返回 `INVALID_ARGUMENT`），将拼装好尾部元数据的条目插入匹配的 `heading` 小节末尾（小节不存在则在文件末尾新建），并在目标为活跃非 `MEMORY.md` 文件时同事务维护 `MEMORY.md` 的 `## Index`（冷归档路径跳过根索引挂接）：尚未包含指向该文件的 `[[...]]` 链接时追加 `- [[<linkTarget>]]`（传入 `indexSummary` 时为 `- [[<linkTarget>]] — <indexSummary>`），传入可选 `project`（单行且不含 `[`、`]`、`;`）时对新建索引行及已有但尚未满足 `vault.MatchIndexLine` 的索引行在同一事务内幂等补标 `[project: <name>]`。`memory_write` 保留供改写、删除或多段重排使用，其 `base` 必须是 `memory_read` 返回的 `fileRevision`，新建文件使用 `absent`；基线过期返回 `REVISION_MISMATCH`，不覆盖他人更新；删除或篡改 `kind: event` 条目的归一化事实正文与 `added` 日期时返回 `EVENT_PROTECTED`（MCP 不开放强制删除参数）。
 
 不提供的工具及理由：
 
@@ -145,9 +147,9 @@ Agent（模型）
 | --- | --- | --- |
 | 路径越界、Git 内部路径 | `INVALID_PATH` | 修正路径，不重试 |
 | 基线过期 | `REVISION_MISMATCH` | 重新 `memory_read` 后重试一次 |
-| 删除或篡改 `kind: event` 历史事件条目 | `EVENT_PROTECTED` | 保留原 `kind: event` 条目并追加新条目；确需人工删除时提示用户在终端显式执行 `memctl write --force-delete-event` |
+| 删除或篡改 `kind: event` 历史事件条目 | `EVENT_PROTECTED` | 保留原 `kind: event` 条目并追加新条目；确需人工删除时提示用户在终端显式执行 `memctl write --force-delete-event` 或 `memctl rm --force-delete-event` |
 | 仓库不存在或未初始化 | `NO_REPO` | 提示用户运行 `memctl init`，不创建仓库 |
-| 锁被占用（写操作或无法读取已提交快照时） | `BUSY` | 只读工具在锁被后台同步占用且无未决冲突或未完成事务时无锁回退读取 `refs/heads/<branch>` 提交树快照；写工具（`memory_append`、`memory_write`）短暂退避后重试一次，失败则报告，不长时间阻塞 |
+| 锁被占用（写操作或无法读取已提交快照时） | `BUSY` | 只读工具在锁被后台同步占用且无未决冲突或未完成事务时无锁回退读取 `refs/heads/<branch>` 提交树快照；写工具（`memory_append`、`memory_replace`、`memory_delete`、`memory_write`）短暂退避后重试一次，失败则报告，不长时间阻塞 |
 | 内容超过 2 MiB | `LIMIT_EXCEEDED` | 拆分文件 |
 | Git 提交失败 | `GIT_FAILED` | 报告原始原因 |
 
@@ -193,7 +195,7 @@ Agent（模型）
 | WorkBuddy | `~/.workbuddy/mcp.json` | 无 CLI，手工添加 stdio 条目：`command` 为 `<memctl>`、`args` 为 `["mcp","--agent","workbuddy"]` | 用户级文件名是 `mcp.json`；`.mcp.json` 只被插件与专家包读取。改完需重启应用或在自定义连接器入口点「信任」 |
 | Delta | — | 不适用（本地 stdio） | Delta 只接受远端 HTTPS MCP server，本地 stdio 无法注册；Delta 不对 Agent 施加沙箱，写入改用 CLI，见 [13. Delta 宿主接入](./13-delta-integration.md#1-结论) |
 
-把 `<memctl>` 替换为实际二进制路径，默认 `~/.agent-memory/bin/memctl`。需要会话级工具归属时由宿主注入 `--sid`；宿主无法按会话注入时省略该参数，改由 `memory_write` 或 `memory_dream_prepare` 的 `sid` 参数携带，两者都没有时提交只记录 `Agent` 与 `Device`。
+把 `<memctl>` 替换为实际二进制路径，默认 `~/.agent-memory/bin/memctl`。需要会话级工具归属时由宿主注入 `--sid`；宿主无法按会话注入时省略该参数，改由 `memory_append`、`memory_replace`、`memory_delete`、`memory_write` 或 `memory_dream_prepare` 的 `sid` 参数携带，两者都没有时提交只记录 `Agent` 与 `Device`。
 
 有 `mcp add` 子命令的 8 个宿主已在 2026-10-18 执行上表命令，均被接受并在各自状态命令中显示已连接：`claude mcp list` 返回 `Connected`，`pi mcp list` 返回 `connected, 2 tools`（当时只有 `memory_read`、`memory_write`；`memory_entries` 是 `T089` 新增的第三个工具），`opencode mcp list` 返回 `✓ memctl connected`，`agy mcp list` 列出 `memctl`，Codex、Grok 与 Command Code 的 `mcp list` 显示 `enabled`。其中 6 个使用隔离 `HOME`；Antigravity 的凭据在系统钥匙串，改用真实登录态并在真实配置中临时加入指向探针仓库的条目。DSH 没有等价子命令，只能按上表手工编辑。CodeBuddy 于 2026-10-21 在隔离 `HOME` 下补测：`codebuddy mcp add --scope user` 写入 `~/.codebuddy/.mcp.json`，`codebuddy mcp list` 对真实二进制返回 `✓ Connected`。WorkBuddy 没有 CLI。应用自己的代码把用户级 MCP 文件定义为 `<configDir>/mcp.json`（`UserMcpFile` 使用常量 `mcp.json`，`migrateMcpJsonPaths` 读同一路径）；`.mcp.json` 只在插件与专家包场景（`readPluginMcpConfig`、`readExpertMcpServers`）被读取，写到那里不会加载。2026-10-21 在真实应用目录写入 `~/.workbuddy/mcp.json` 后，用管道跑 `initialize` 与 `tools/list` 得到 `serverInfo memctl v0.11.0` 与五个工具；运行中的应用不热加载，需要在自定义连接器入口点「信任」或重启。
 
@@ -224,7 +226,7 @@ OpenCode 与 Antigravity 的主会话本就不逐次确认 MCP 工具：OpenCode
 
 ### 5.3 探测
 
-- `memctl install --status` 在适配器列表之后输出 `mcp:` 块：把当前可执行文件按 `mcp --agent status` 启动一次，完成握手并读取 `tools/list`，成功时输出 `mcp: serving <工具列表> (<version>)`（当前为 `memory_read, memory_entries, memory_dream_prepare, memory_dream_propose, memory_write, memory_append`，即 `tools/list` 的返回顺序），随后按 5.2 输出每个宿主的注册命令。
+- `memctl install --status` 在适配器列表之后输出 `mcp:` 块：把当前可执行文件按 `mcp --agent status` 启动一次，完成握手并读取 `tools/list`，成功时输出 `mcp: serving <工具列表> (<version>)`（当前为 `memory_read, memory_entries, memory_dream_prepare, memory_dream_propose, memory_write, memory_append, memory_replace, memory_delete`，即 `tools/list` 的返回顺序），随后按 5.2 输出每个宿主的注册命令。
 - Web UI 的「客户端接入」视图通过 `GET /api/v1/mcp` 展示同一份结果：可执行文件、版本、工具列表、不可用原因，以及每个宿主的注册命令或手工步骤。探测逻辑与注册表实现在 `internal/mcp`，CLI 与 HTTP 共用，避免两处漂移。界面只提供复制命令，不运行 `mcp add`，也不写宿主配置。
 - 探测只使用协议，不读状态目录，不写任何文件；超时上限 10 秒，子进程无论成功失败都会被回收。预算不能太小：探测与并行编译争用 CPU 时，正常的二进制也可能在 3 秒内没能完成握手，从而被误报为不可用。
 - 二进制无法响应 `mcp`（旧版本、路径不可执行、未返回 `tools/list`）时输出 `mcp: unavailable: <原因>` 并省略全部注册命令：注册一个每次调用都失败的 server 比不注册更难排查。
@@ -252,7 +254,7 @@ MCP 与生命周期插件互补，不互相替代：
 | ID | 场景 | 预期 |
 | --- | --- | --- |
 | M01 | `initialize` 正常握手、未知方法、非法 JSON 行 | 返回正确处理；非法行不终止进程；标准输出只有 JSON 行 |
-| M02 | `tools/list` | 恰好返回 `memory_read`、`memory_entries`、`memory_dream_prepare`、`memory_dream_propose`、`memory_write` 与 `memory_append` 及其参数模式；不注册 `memory_dream_apply` |
+| M02 | `tools/list` | 恰好返回 `memory_read`、`memory_entries`、`memory_dream_prepare`、`memory_dream_propose`、`memory_write`、`memory_append`、`memory_replace` 与 `memory_delete` 8 个工具及其参数模式；不注册 `memory_dream_apply` |
 | M03 | `memory_read` 读取 `MEMORY.md` 与指定路径（含仓库排他锁被后台同步占用及 `rebase` 分离 `HEAD` 时），以及传入 `heading`/`startLine`/`endLine` 切片读取 | 全文读取返回 `filePath`、`fileRevision`、`rawContent`（受管 Markdown 文件存在一跳关联邻居时附带 `relatedFiles`），与 `read --json` 一致；切片读取返回 `partial: true`、`startLine`、`endLine` 与 `totalLines`（整文件 `memory_write` 前仍须先完整读取）；锁忙且无未决冲突或未完成事务时无锁回退读取 `refs/heads/<branch>` 提交树快照；`until` 已到期的条目以占位符出现并计入 `hiddenExpired` |
 | M04 | 路径越界、绝对路径、Git 内部路径、符号链接逃逸 | 返回 `INVALID_PATH`，不读取仓库外内容 |
 | M05 | `memory_write` 使用正确基线新建与覆盖；`memory_append` 在锁内追加单行条目（含可选 `project`）并同事务维护 `MEMORY.md` 索引 | 产生一次本地提交，`memory_write` 返回 `transaction`、`commit`、`revision`、`sync`，`memory_append` 另返回 `indexUpdated` 与 `entry`；传入 `project` 时对新建及尚未满足 `vault.MatchIndexLine` 的存量索引行幂等补标 `[project: <name>]` |
@@ -264,8 +266,9 @@ MCP 与生命周期插件互补，不互相替代：
 | M11 | 标准错误与诊断输出 | 不包含记忆正文、完整参数或凭据 |
 | M12 | 宿主关闭连接 | 进程退出，不遗留子进程与锁 |
 | M13 | `memory_entries` 按 `q`/`file`/`project`/`includeTranscripts`/`includeRaw`/`agent`/`device`/`from`/`to`/`limit`/`offset`/`sid` 检索 | 参数原样下发到条目查询（含分词 BM25 排序、`project` 过滤与最近 14 天 `SessionDigest` 轨迹检索）；默认 `limit` 为 `15`（范围 `1`–`200`）；MCP 输出层默认省略 `rawLine` 与 `metadata[]`（传 `includeRaw: true` 时返回），共享 `GET /api/v1/entries` `EntryPage` 不变；负 `limit` 在调用前被拒绝；契约失败以 `isError` 携带错误码而非协议错误 |
-| M14 | 无 `--sid` 时向 `memory_append`、`memory_write`、`memory_dream_prepare`、`memory_entries` 或 `memory_read` 传 `sid`（含完整 `agent://<device>/<agent>/<sid>` URI）；已配置 `--sid` 时传不同值；传入含控制字符或超长值 | 写入与准备工具分别使用调用值（`<agent>` 匹配时自动解包 URL 解码，写入 `Session:` 与 `Session-Origin: model` trailer，或刷新当前会话摘要）与保留配置值（`Session-Origin: host-flag` 或 `env`）；`memory_entries` 与 `memory_read` 的 `sid` 仅用于匿名化遥测归因；非法值返回 `INVALID_ARGUMENT`，不产生提交或快照 |
-| M15 | `tools/list` 的注解取值 | `memory_read` 与 `memory_entries` 返回 `annotations: {readOnlyHint: true, destructiveHint: false}`；`memory_write`、`memory_append`、`memory_dream_prepare`、`memory_dream_propose` 的响应 JSON 里没有 `annotations` 键（不是 `null`）；两个读工具是唯一的注解持有者 |
+| M14 | 无 `--sid` 时向 `memory_append`、`memory_replace`、`memory_delete`、`memory_write`、`memory_dream_prepare`、`memory_entries` 或 `memory_read` 传 `sid`（含完整 `agent://<device>/<agent>/<sid>` URI）；已配置 `--sid` 时传不同值；传入含控制字符或超长值 | 写入与准备工具分别使用调用值（`<agent>` 匹配时自动解包 URL 解码，写入 `Session:` 与 `Session-Origin: model` trailer，或刷新当前会话摘要）与保留配置值（`Session-Origin: host-flag` 或 `env`）；`memory_entries` 与 `memory_read` 的 `sid` 仅用于匿名化遥测归因；非法值返回 `INVALID_ARGUMENT`，不产生提交或快照 |
+| M15 | `tools/list` 的注解取值 | `memory_read` 与 `memory_entries` 返回 `annotations: {readOnlyHint: true, destructiveHint: false}`；其余 6 个写/整理工具（含 `memory_replace` 与 `memory_delete`）的响应 JSON 里没有 `annotations` 键（不是 `null`）；两个读工具是唯一的注解持有者 |
+| M16 | `memory_append`（含 `detailLines` 与 `conflictCandidates`）、`memory_replace`、`memory_delete`（传未知 `forceDeleteEvent`）、`memory_entries`（含 `scope`）与 `memory_dream_propose`（含 `archive_entries`）端到端调用 | `memory_append`/`memory_replace` 正常写入并返回 `warnings?`/`conflictCandidates?`；`memory_delete` 传入 `forceDeleteEvent` 被 `additionalProperties: false` 拒绝；`scope=active\|archive` 准确过滤冷热层级；`archive_entries` 产出 `status: "ready"` 无损移卷提案 |
 
 ### 6.2 真实验证边界
 
@@ -316,9 +319,9 @@ Claude Code 未实测：它的 `ANTHROPIC_BASE_URL` 指向本机代理 `127.0.0.
 
 ## 7. 实现边界
 
-已实现（`T071`、`T072`、`T102`、`T132`、`T140`、`T142`、`T143`）：
+已实现（`T071`、`T072`、`T102`、`T132`、`T140`、`T142`、`T143`、`T150`）：
 
-- `memctl mcp` 子命令、六个工具（`memory_read`、`memory_entries`、`memory_dream_prepare`、`memory_dream_propose`、`memory_write`、`memory_append`）、只读工具注解、协议处理与错误映射。
+- `memctl mcp` 子命令、八个工具（`memory_read`、`memory_entries`、`memory_dream_prepare`、`memory_dream_propose`、`memory_write`、`memory_append`、`memory_replace`、`memory_delete`）、只读工具注解、协议处理与错误映射。
 - `internal/mcp` 包与对应单元、集成测试；`internal/mcp/probe.go` 提供 `M09` 的能力探测。
 - `install --status` 的 `mcp:` 块：探测当前二进制并按 5.2 输出注册动作。
 - 帮助目录的 `mcp` 条目与 `install` 的 MCP 说明，中英文一致。

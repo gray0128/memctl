@@ -80,6 +80,7 @@ type MemoryFileDTO struct {
 	RelPath       string           `json:"relPath"`
 	FileRevision  string           `json:"fileRevision"`
 	Kind          string           `json:"kind"`
+	Tier          string           `json:"tier"`
 	SizeBytes     int64            `json:"sizeBytes"`
 	UpdatedAt     string           `json:"updatedAt"`
 	Editable      bool             `json:"editable"`
@@ -96,6 +97,7 @@ type MemoryFileDTO struct {
 type GraphNodeDTO struct {
 	Path       string `json:"path"`
 	Kind       string `json:"kind"`
+	Tier       string `json:"tier"`
 	EntryCount int    `json:"entryCount"`
 	Orphan     bool   `json:"orphan"`
 }
@@ -190,6 +192,13 @@ const (
 	EntrySortAddedDesc = "added_desc"
 )
 
+// Supported scope modes for EntryQuery.Scope. Empty behaves like EntryScopeAll.
+const (
+	EntryScopeAll     = "all"
+	EntryScopeActive  = "active"
+	EntryScopeArchive = "archive"
+)
+
 // EntryQuery filters the paged entry list.
 type EntryQuery struct {
 	Q                  string
@@ -197,6 +206,7 @@ type EntryQuery struct {
 	Device             string
 	File               string
 	Project            string
+	Scope              string
 	From               string
 	To                 string
 	Sort               string
@@ -356,6 +366,14 @@ func (a *App) ListEntries(ctx context.Context, query EntryQuery) (EntryPage, err
 	default:
 		return EntryPage{}, memerr.New(memerr.InvalidArgument,
 			"unsupported sort %q; expected %q", query.Sort, EntrySortAddedDesc)
+	}
+	query.Scope = strings.ToLower(strings.TrimSpace(query.Scope))
+	switch query.Scope {
+	case "", EntryScopeAll, EntryScopeActive, EntryScopeArchive:
+	default:
+		return EntryPage{}, memerr.New(memerr.InvalidArgument,
+			"unsupported scope %q; expected %q, %q or %q",
+			query.Scope, EntryScopeAll, EntryScopeActive, EntryScopeArchive)
 	}
 
 	startTime := time.Now()
@@ -641,6 +659,7 @@ func scanVault(session *writeSession, now time.Time) (*vaultScan, error) {
 				RelPath:      meta.RelPath,
 				FileRevision: meta.Revision,
 				Kind:         string(vault.ClassifyKind(meta.RelPath)),
+				Tier:         vault.FileTier(meta.RelPath),
 				SizeBytes:    meta.Size,
 				UpdatedAt:    meta.ModTime.UTC().Format("2006-01-02T15:04:05Z07:00"),
 				Editable:     false,
@@ -680,6 +699,7 @@ func scanVault(session *writeSession, now time.Time) (*vaultScan, error) {
 			RelPath:       file.RelPath,
 			FileRevision:  file.FileRevision,
 			Kind:          string(file.Kind),
+			Tier:          vault.FileTier(file.RelPath),
 			SizeBytes:     file.SizeBytes,
 			UpdatedAt:     file.ModTime.UTC().Format("2006-01-02T15:04:05Z07:00"),
 			Editable:      file.Editable,
@@ -739,6 +759,7 @@ func scanVault(session *writeSession, now time.Time) (*vaultScan, error) {
 		node := GraphNodeDTO{
 			Path:       file.RelPath,
 			Kind:       file.Kind,
+			Tier:       file.Tier,
 			EntryCount: len(file.Entries),
 			Orphan:     orphan,
 		}
@@ -828,7 +849,13 @@ func filterAndRankEntries(scan *vaultScan, query EntryQuery, now time.Time) []Me
 		if query.File != "" && entry.FilePath != query.File {
 			continue
 		}
-		if project != "" && !entryMatchesProject(entry, project, projectFiles) {
+		if query.Scope == EntryScopeActive && vault.IsArchiveNotePath(entry.FilePath) {
+			continue
+		}
+		if query.Scope == EntryScopeArchive && !vault.IsArchiveNotePath(entry.FilePath) {
+			continue
+		}
+		if project != "" && !entryMatchesProject(entry, project, projectFiles, scan.backlinkPaths) {
 			continue
 		}
 		if query.Agent != "" && !hasSource(entry, "agent", query.Agent) {
@@ -903,7 +930,10 @@ func sortEntriesAddedDesc(entries []MemoryEntryDTO) {
 	})
 }
 
-func entryMatchesProject(entry MemoryEntryDTO, project string, projectFiles map[string]bool) bool {
+func entryMatchesProject(entry MemoryEntryDTO, project string, projectFiles map[string]bool, backlinks map[string][]string) bool {
+	if vault.IsArchiveNotePath(entry.FilePath) {
+		return vault.ArchiveMatchesProject(entry.FilePath, project, projectFiles, backlinks)
+	}
 	if vault.IsProjectNotePath(entry.FilePath, project) {
 		return true
 	}

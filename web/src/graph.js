@@ -18,17 +18,23 @@ export function graphLabel(path) {
 // ambiguous one) gets a synthetic missing node, so the edge stays visible
 // instead of being dropped by Cytoscape.
 export function buildGraphElements(graph) {
-  const nodes = (graph && graph.nodes ? graph.nodes : []).map((node) => ({
-    data: {
-      id: node.path,
-      label: graphLabel(node.path),
-      fullPath: node.path,
-      kind: node.kind,
-      entryCount: node.entryCount || 0,
-      orphan: !!node.orphan,
-    },
-    classes: node.orphan ? 'orphan' : 'reachable',
-  }))
+  const nodes = (graph && graph.nodes ? graph.nodes : []).map((node) => {
+    const tier = node.tier || 'active'
+    const classes = [node.orphan ? 'orphan' : 'reachable']
+    if (tier === 'archive') classes.push('archive')
+    return {
+      data: {
+        id: node.path,
+        label: graphLabel(node.path),
+        fullPath: node.path,
+        kind: node.kind,
+        tier,
+        entryCount: node.entryCount || 0,
+        orphan: !!node.orphan,
+      },
+      classes: classes.join(' '),
+    }
+  })
   const known = new Set(nodes.map((node) => node.data.id))
   const synthetic = new Map()
   const edges = []

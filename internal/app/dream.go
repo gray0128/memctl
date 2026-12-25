@@ -8,6 +8,7 @@ import (
 	"github.com/gray0128/memctl/internal/doctor"
 	"github.com/gray0128/memctl/internal/dream"
 	"github.com/gray0128/memctl/internal/git"
+	"github.com/gray0128/memctl/internal/vault"
 )
 
 // suspiciousMatcher adapts the doctor prompt-injection detector to the corpus
@@ -67,6 +68,97 @@ func isProposalHeadDrifted(p dream.Proposal, currentHead string) bool {
 	return p.Status == dream.StatusReady && currentHead != "" && p.BaseHead != "" && p.BaseHead != currentHead
 }
 
+// isProposalTargetDrifted reports whether any target file in a ready proposal
+// drifted from its baseline in a way that cannot be safely reconciled by
+// merging newly appended MEMORY.md ## Index navigation links. It is lock-free
+// and read-only.
+func (a *App) isProposalTargetDrifted(ctx context.Context, p dream.Proposal, currentHead string) bool {
+	if !isProposalHeadDrifted(p, currentHead) {
+		return false
+	}
+	if len(p.Changes) == 0 {
+		return true
+	}
+	repoPath := config.Canonical(a.cfg.RepoPath)
+	for _, change := range p.Changes {
+		entry, exists, err := git.LookupTreeEntry(ctx, repoPath, currentHead, change.Path)
+		if err != nil {
+			return true
+		}
+		if change.Action == dream.ChangeCreate {
+			if exists {
+				return true
+			}
+			continue
+		}
+		if !exists {
+			return true
+		}
+		currentBlob, err := git.ReadBlob(ctx, repoPath, entry.Object)
+		if err != nil {
+			return true
+		}
+		currentRev := vault.FileRevision(entry.Mode, currentBlob)
+		if currentRev == change.BaseRevision {
+			continue
+		}
+		if change.Path == vault.EntryPointName && change.Action == dream.ChangeUpdate && p.BaseHead != "" {
+			baseEntry, baseExists, berr := git.LookupTreeEntry(ctx, repoPath, p.BaseHead, vault.EntryPointName)
+			if berr != nil || !baseExists {
+				return true
+			}
+			baseBlob, berr := git.ReadBlob(ctx, repoPath, baseEntry.Object)
+			if berr != nil || vault.FileRevision(baseEntry.Mode, baseBlob) != change.BaseRevision {
+				return true
+			}
+			proposedMem := string(baseBlob)
+			var plannedChanges []dream.ApplyChange
+			if p.PatchHash != "" {
+				if plan, perr := a.dreamService().PrepareApply(ctx, p.ProposalID, p.PatchHash); perr == nil {
+					plannedChanges = plan.Changes
+					for _, pc := range plan.Changes {
+						if pc.Path == vault.EntryPointName && pc.Action == dream.ChangeUpdate {
+							proposedMem = pc.Content
+							break
+						}
+					}
+				}
+			}
+			var deletedPaths, afterPaths map[string]bool
+			if entries, lerr := git.ListTreeEntries(ctx, repoPath, currentHead); lerr == nil {
+				var currentPaths []string
+				for _, te := range entries {
+					if te.Type == "blob" && vault.ClassifyKind(te.Path) == vault.KindMarkdown {
+						currentPaths = append(currentPaths, te.Path)
+					}
+				}
+				if len(plannedChanges) > 0 {
+					deletedPaths, afterPaths = buildProposalPathSets(currentPaths, plannedChanges)
+				} else {
+					deletedPaths = map[string]bool{}
+					afterPaths = make(map[string]bool, len(currentPaths)+len(p.Changes))
+					for _, rel := range currentPaths {
+						afterPaths[rel] = true
+					}
+					for _, pc := range p.Changes {
+						if pc.Action == dream.ChangeDelete {
+							deletedPaths[pc.Path] = true
+							delete(afterPaths, pc.Path)
+						} else {
+							afterPaths[pc.Path] = true
+						}
+					}
+				}
+			}
+			if _, ok := mergeAppendedMemoryIndexChecked(string(baseBlob), string(currentBlob), proposedMem, deletedPaths, afterPaths); ok {
+				continue
+			}
+		}
+		return true
+	}
+	return false
+}
+
 // DreamProposal returns one stored proposal.
 func (a *App) DreamProposal(ctx context.Context, proposalID string) (dream.Proposal, error) {
 	proposal, err := a.dreamService().Load(ctx, proposalID)
@@ -74,8 +166,12 @@ func (a *App) DreamProposal(ctx context.Context, proposalID string) (dream.Propo
 		return dream.Proposal{}, err
 	}
 	if proposal.Status == dream.StatusReady && proposal.BaseHead != "" {
-		if isProposalHeadDrifted(proposal, a.snapshotHead(ctx)) {
+		currentHead := a.snapshotHead(ctx)
+		if isProposalHeadDrifted(proposal, currentHead) {
 			proposal.HeadDrifted = true
+			if a.isProposalTargetDrifted(ctx, proposal, currentHead) {
+				proposal.TargetDrifted = true
+			}
 		}
 	}
 	return proposal, nil
@@ -133,6 +229,9 @@ func (a *App) DreamList(ctx context.Context, limit int) ([]dream.Proposal, error
 		for i := range proposals {
 			if isProposalHeadDrifted(proposals[i], currentHead) {
 				proposals[i].HeadDrifted = true
+				if a.isProposalTargetDrifted(ctx, proposals[i], currentHead) {
+					proposals[i].TargetDrifted = true
+				}
 			}
 		}
 	}

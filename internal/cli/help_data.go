@@ -170,7 +170,7 @@ var helpRootData = helpRoot{
 	Groups: []helpGroup{
 		{
 			Title: loc("Repository", "仓库"),
-			Names: []string{"init", "read", "entries", "add", "write", "sync", "resolve", "recover", "doctor"},
+			Names: []string{"init", "read", "entries", "add", "replace", "rm", "write", "sync", "resolve", "recover", "doctor"},
 		},
 		{
 			Title: loc("Host hooks and sessions", "宿主 Hook 与会话"),
@@ -487,17 +487,18 @@ var helpCommandData = []helpCommand{
 		Name: "entries",
 		Usage: []string{
 			"memctl entries",
-			"memctl entries --q TEXT [--file PATH] [--project NAME] [--include-transcripts] [--limit N] [--json]",
+			"memctl entries --q TEXT [--file PATH] [--project NAME] [--scope all|active|archive] [--include-transcripts] [--limit N] [--json]",
 		},
 		Summary: loc("List or search memory entries with BM25 ranking and graph hints.", "列出或按多字段 BM25 与图谱提示检索记忆条目。"),
 		Description: loc(
-			"Reads and searches parsed memory entries across the repository without loading whole files. When `--q` is set, memctl tokenizes English/ASCII compound words and CJK characters/bigrams in memory and ranks entries by multi-field weighted BM25 (`FilePath` 2.0, `Heading` 1.8, `FactText` 1.5, `DetailLines` 1.0) plus phrase and recency boosts (prioritizing 100% AND coverage before >= 50% OR fallback). `--file`, `--project`, `--agent`, `--device`, `--from` and `--to` narrow the result, `--include-transcripts` also searches recent (<= 14d) local SessionDigests, and JSON output includes 1-hop `relatedFiles` graph hints. It is the same query behind GET /api/v1/entries and the `memory_entries` MCP tool. Read-only: it never writes the repository.",
-			"在不整份读取文件的情况下检索仓库中已解析的记忆条目。指定 `--q` 时，memctl 在内存中对中英文与复合标识符分词，按多字段加权 BM25（`FilePath` 2.0、`Heading` 1.8、`FactText` 1.5、`DetailLines` 1.0）叠加短语与新鲜度加分排序（优先返回 100% 词项全命中，不足时补充 `>= 50%` 覆盖率结果）。`--file`、`--project`、`--agent`、`--device`、`--from` 与 `--to` 收窄范围，`--include-transcripts` 同步检索最近 14 天内的本地会话摘要（SessionDigest），JSON 模式额外返回一跳图谱导航提示 `relatedFiles`。它与 `GET /api/v1/entries` 和 `memory_entries` MCP 工具共用同一实现。只读，不写仓库。",
+			"Reads and searches parsed memory entries across the repository without loading whole files. When `--q` is set, memctl tokenizes English/ASCII compound words and CJK characters/bigrams in memory and ranks entries by multi-field weighted BM25 (`FilePath` 2.0, `Heading` 1.8, `FactText` 1.5, `DetailLines` 1.0) plus phrase and recency boosts scaled by retrieval-strength tier multipliers (`active` 1.00, `event` 0.85, `hypothesis` 0.75, `archive` 0.45), prioritizing 100% AND coverage before >= 50% OR fallback. `--file`, `--project`, `--scope`, `--agent`, `--device`, `--from` and `--to` narrow the result, `--include-transcripts` also searches recent (<= 14d) local SessionDigests, and JSON output includes 1-hop `relatedFiles` graph hints. It is the same query behind GET /api/v1/entries and the `memory_entries` MCP tool. Read-only: it never writes the repository.",
+			"在不整份读取文件的情况下检索仓库中已解析的记忆条目。指定 `--q` 时，memctl 在内存中对中英文与复合标识符分词，按多字段加权 BM25（`FilePath` 2.0、`Heading` 1.8、`FactText` 1.5、`DetailLines` 1.0）叠加短语与新鲜度加分并乘以分层检索强度系数（活跃已确认 `1.00`、活跃事件 `0.85`、未确认假设 `0.75`、冷归档 `0.45`）排序（优先返回 100% 词项全命中，不足时补充 `>= 50%` 覆盖率结果）。`--file`、`--project`、`--scope`、`--agent`、`--device`、`--from` 与 `--to` 收窄范围，`--include-transcripts` 同步检索最近 14 天内的本地会话摘要（SessionDigest），JSON 模式额外返回一跳图谱导航提示 `relatedFiles`。它与 `GET /api/v1/entries` 和 `memory_entries` MCP 工具共用同一实现。只读，不写仓库。",
 		),
 		Flags: []helpItem{
 			{Name: "--q", Value: "TEXT", Description: loc("Search query ranked by multi-field tokenized BM25 and recency.", "按多字段分词 BM25 与新鲜度排序的检索词。")},
 			{Name: "--file", Value: "PATH", Description: loc("Only entries of this repository-relative file.", "只返回该仓库相对路径文件的条目。")},
-			{Name: "--project", Value: "NAME", Description: loc("Only entries belonging to this project (`notes/<name>.md`, `notes/<name>-*.md`, or `[project: <name>]` in `MEMORY.md` `## Index`).", "只返回归属该项目的条目（匹配 `notes/<name>.md`、`notes/<name>-*.md` 或 `MEMORY.md` `## Index` 中带 `[project: <name>]` 的主题文件）。")},
+			{Name: "--project", Value: "NAME", Description: loc("Only entries belonging to this project (`notes/<name>.md`, `notes/<name>-*.md`, `[project: <name>]` in `MEMORY.md` `## Index`, or cold archives linked from project notes / named `archive-<name>[-p<N>].md`).", "只返回归属该项目的条目（匹配 `notes/<name>.md`、`notes/<name>-*.md`、`MEMORY.md` `## Index` 中带 `[project: <name>]` 的主题文件，以及由项目活跃文件一跳链接或命名为 `archive-<name>[-p<N>].md` 的冷归档）。")},
+			{Name: "--scope", Value: "MODE", Description: loc("Retrieval tier filter: `all` (default), `active` (exclude cold archives), or `archive` (cold archives only).", "检索层级过滤：`all`（默认）、`active`（仅活跃层，排除冷归档）或 `archive`（仅冷归档层）。")},
 			{Name: "--include-transcripts", Description: loc("When `--q` is non-empty, also search recent (<= 14d) local session transcripts (`SessionDigest`) and return bounded `transcriptHits`.", "当 `--q` 非空时，一并检索最近 14 天内的本地会话轨迹摘要（`SessionDigest`），返回有界的 `transcriptHits`。")},
 			{Name: "--agent", Value: "NAME", Description: loc("Only entries whose source records this agent.", "只返回来源记录为该 Agent 的条目。")},
 			{Name: "--device", Value: "NAME", Description: loc("Only entries whose source records this device label.", "只返回来源记录为该设备标签的条目。")},
@@ -529,12 +530,12 @@ var helpCommandData = []helpCommand{
 	{
 		Name: "add",
 		Usage: []string{
-			"memctl add <path> --fact TEXT [--heading TEXT] [--until YYYY-MM-DD] [--kind state|event|procedural] [--status verified|hypothesis] [--anchors LIST] [--index-summary TEXT] [--project NAME] [--agent NAME] [--sid ID] [--json]",
+			"memctl add <path> --fact TEXT [--detail LINE ...] [--heading TEXT] [--until YYYY-MM-DD] [--kind state|event|procedural] [--status verified|hypothesis] [--anchors LIST] [--index-summary TEXT] [--project NAME] [--agent NAME] [--sid ID] [--json]",
 		},
 		Summary: loc("Append one memory entry inside the repository lock.", "在仓库排他锁内追加单条记忆。"),
 		Description: loc(
-			"Appends one single-line memory entry to a Markdown file under the repository exclusive lock without requiring a prior `read --json` or `--base` revision, eliminating `REVISION_MISMATCH` false conflicts across concurrent sessions. memctl assembles the trailing `[source: ...; added: ...]` metadata on the server from `--agent`, `--sid`, the device label and today's date (plus `until`, `kind` and `status` when supplied). When `--heading` is given on an existing file, the entry is inserted at the end of the matching section (or a new section is created at the end of the file). When `<path>` is not `MEMORY.md`, memctl idempotently adds `- [[<linkTarget>]]` (with ` — <indexSummary>` when `--index-summary` is set) under `## Index` in `MEMORY.md` within the same transaction.",
-			"在仓库排他锁内向 Markdown 文件追加单条单行记忆，无需预先执行 `read --json` 或传入 `--base` 修订号，从根源消除多会话并发写入时的 `REVISION_MISMATCH` 假冲突。memctl 在服务端根据 `--agent`、`--sid`、设备名与当日日期自动拼装末尾的 `[source: ...; added: ...]` 元数据（提供 `--until`、`--kind`、`--status` 时一并写入）。对已存在文件传入 `--heading` 时，精确插入到匹配小节末尾（不存在该小节则在文件末尾新建小节）。当 `<path>` 不是 `MEMORY.md` 时，在同一事务中自动幂等维护 `MEMORY.md` 的 `## Index` 链接（提供 `--index-summary` 时追加 ` — <摘要>`），避免产生孤立文件。",
+			"Appends one single-line memory entry (and optional indented detail lines) to a Markdown file under the repository exclusive lock without requiring a prior `read --json` or `--base` revision, eliminating `REVISION_MISMATCH` false conflicts across concurrent sessions. memctl assembles the trailing `[source: ...; added: ...]` metadata on the server from `--agent`, `--sid`, the device label and today's date (plus `until`, `kind` and `status` when supplied). When `--heading` is given on an existing file, the entry is inserted at the end of the matching section (or a new section is created at the end of the file). When `<path>` is an active non-`MEMORY.md` file (cold archive paths such as `notes/archive-*.md` or `notes/daily-work-log-YYYY-wNN.md` skip root index linking), memctl idempotently adds `- [[<linkTarget>]]` (with ` — <indexSummary>` when `--index-summary` is set) under `## Index` in `MEMORY.md` within the same transaction. Returns same-file `conflictCandidates` and fact-length `warnings` when triggered.",
+			"在仓库排他锁内向 Markdown 文件追加单条记忆（及可选的缩进详情子行），无需预先执行 `read --json` 或传入 `--base` 修订号，从根源消除多会话并发写入时的 `REVISION_MISMATCH` 假冲突。memctl 在服务端根据 `--agent`、`--sid`、设备名与当日日期自动拼装末尾的 `[source: ...; added: ...]` 元数据（提供 `--until`、`--kind`、`--status` 时一并写入）。对已存在文件传入 `--heading` 时，精确插入到匹配小节末尾（不存在该小节则在文件末尾新建小节）。当 `<path>` 是活跃的非 `MEMORY.md` 文件时（`notes/archive-*.md` 与 `notes/daily-work-log-YYYY-wNN.md` 等冷归档路径自动跳过根索引挂接），在同一事务中自动幂等维护 `MEMORY.md` 的 `## Index` 链接（提供 `--index-summary` 时追加 ` — <摘要>`），避免产生孤立文件。命中时返回同文件 `conflictCandidates` 与行长 `warnings`。",
 		),
 		Arguments: []helpItem{
 			{Name: "<path>", Required: true, Description: loc(
@@ -544,8 +545,12 @@ var helpCommandData = []helpCommand{
 		},
 		Flags: []helpItem{
 			{Name: "--fact", Value: "TEXT", Required: true, Description: loc(
-				"Non-empty single-line fact text, without a leading bullet or hand-written [source: ...] / [added: ...] metadata.",
-				"非空单行事实正文，不含前导 `- ` 或手写的 `[source: ...]` / `[added: ...]` 元数据。",
+				"Non-empty single-line fact text, without a leading bullet or hand-written [source: ...] / [added: ...] metadata. Soft warning above 600 B; hard limit 1200 B (600 B for `kind: event`).",
+				"非空单行事实正文，不含前导 `- ` 或手写的 `[source: ...]` / `[added: ...]` 元数据。超过 600 B 产生软警告；硬上限 1200 B（`kind: event` 为 600 B）。",
+			)},
+			{Name: "--detail", Value: "LINE", Description: loc(
+				"Repeatable indented detail line appended directly under the entry (max 20 lines, 2048 B total). Lines without leading two-space or tab indent are prefixed with two spaces.",
+				"可重复的缩进详情子行，紧跟在条目下方写入（上限 20 行、总计 2048 B）。未以两空格或 Tab 开头的子行自动补齐两空格前缀。",
 			)},
 			{Name: "--heading", Value: "TEXT", Description: loc(
 				"Optional Markdown section heading (for example Decisions or ## Decisions). Inserts at the end of the matching section or creates a new section at the end of the file.",
@@ -556,8 +561,8 @@ var helpCommandData = []helpCommand{
 				"可选的到期日期（YYYY-MM-DD），用于时效性记忆条目。",
 			)},
 			{Name: "--kind", Value: "state|event|procedural", Description: loc(
-				"Optional lifecycle kind written as `kind: <kind>`: `state` for evolving drafts, current architecture, preferences or active constraints (rewritten when changed), `event` strictly for sealed releases, merges or incident milestones (recommended <= 600 B; deleting it or changing its fact text or added date later returns EVENT_PROTECTED), `procedural` for a verified recipe. Other values are INVALID_ARGUMENT.",
-				"可选的生命周期类别，写为 `kind: <kind>`：`state` 表示随变化改写的演进草稿、现行架构、偏好或当前约束，`event` 严格限于已定稿的发布、合并或事故里程碑（建议 `<= 600 B`；之后删除或修改其事实正文、`added` 日期返回 `EVENT_PROTECTED`），`procedural` 表示经过验证的操作配方。其他取值返回 `INVALID_ARGUMENT`。",
+				"Optional lifecycle kind written as `kind: <kind>`: `state` for evolving drafts, current architecture, preferences or active constraints (rewritten when changed), `event` strictly for sealed releases, merges or incident milestones (<= 600 B; deleting it or changing its fact text or added date later returns EVENT_PROTECTED), `procedural` for a verified recipe. Other values are INVALID_ARGUMENT.",
+				"可选的生命周期类别，写为 `kind: <kind>`：`state` 表示随变化改写的演进草稿、现行架构、偏好或当前约束，`event` 严格限于已定稿的发布、合并或事故里程碑（`<= 600 B`；之后删除或修改其事实正文、`added` 日期返回 `EVENT_PROTECTED`），`procedural` 表示经过验证的操作配方。其他取值返回 `INVALID_ARGUMENT`。",
 			)},
 			{Name: "--status", Value: "verified|hypothesis", Description: loc(
 				"Optional verification status written as `status: <status>`. Use `hypothesis` for a conclusion that is not proven yet; `doctor` reports it as UNCONFIRMED_HYPOTHESIS and `dream --prepare` asks a later session to verify or remove it. Other values are INVALID_ARGUMENT.",
@@ -584,13 +589,13 @@ var helpCommandData = []helpCommand{
 				"用于溯源的会话 ID。回退到 `AGENT_MEMORY_SID` 及宿主会话环境变量。",
 			)},
 			{Name: "--json", Description: loc(
-				"Return {transaction, commit, revision, sync, indexUpdated, entry} as JSON.",
-				"以 JSON 返回 {transaction, commit, revision, sync, indexUpdated, entry}。",
+				"Return {transaction, commit, revision, sync, indexUpdated, entry, warnings?, conflictCandidates?} as JSON.",
+				"以 JSON 返回 {transaction, commit, revision, sync, indexUpdated, entry, warnings?, conflictCandidates?}。",
 			)},
 		},
 		Output: []localizedText{
-			loc("Text: `transaction:`, `commit:`, `revision:`, `sync:`, `file:`, `line:` and `indexUpdated:` lines.", "文本：输出 `transaction:`、`commit:`、`revision:`、`sync:`、`file:`、`line:` 与 `indexUpdated:` 行。"),
-			loc("JSON: {transaction, commit, revision, sync, indexUpdated, entry}.", "JSON：{transaction, commit, revision, sync, indexUpdated, entry}。"),
+			loc("Text: `transaction:`, `commit:`, `revision:`, `sync:`, `file:`, `line:`, `indexUpdated:` and optional `warning:` lines.", "文本：输出 `transaction:`、`commit:`、`revision:`、`sync:`、`file:`、`line:`、`indexUpdated:` 及可选 `warning:` 行。"),
+			loc("JSON: {transaction, commit, revision, sync, indexUpdated, entry, warnings?, conflictCandidates?}.", "JSON：{transaction, commit, revision, sync, indexUpdated, entry, warnings?, conflictCandidates?}。"),
 		},
 		ExitCodes: []helpExit{
 			{Code: 0, Meaning: loc("Entry appended and committed locally; background sync was started or skipped by configuration.", "条目已追加并在本地提交；后台同步已启动或因配置跳过。")},
@@ -599,8 +604,8 @@ var helpCommandData = []helpCommand{
 		},
 		Examples: []helpExample{
 			{
-				Command: `memctl add notes/arch.md --heading "Decisions" --fact "Use SQLite in WAL mode" --index-summary "Architecture decisions" --agent claude-code --sid "$SESSION_ID"`,
-				Note:    loc("Append a fact to a topic file and idempotently ensure notes/arch is linked under ## Index in MEMORY.md.", "向主题文件追加一条事实，并在同一事务中幂等确保 `MEMORY.md` 的 `## Index` 包含 `[[notes/arch]]` 链接。"),
+				Command: `memctl add notes/arch.md --heading "Decisions" --fact "Use SQLite in WAL mode" --detail "PRAGMA journal_mode=WAL;" --index-summary "Architecture decisions" --agent claude-code --sid "$SESSION_ID"`,
+				Note:    loc("Append a fact with a detail line to a topic file and idempotently ensure notes/arch is linked under ## Index in MEMORY.md.", "向主题文件追加带详情子行的事实，并在同一事务中幂等确保 `MEMORY.md` 的 `## Index` 包含 `[[notes/arch]]` 链接。"),
 			},
 			{
 				Command: `memctl add MEMORY.md --heading "Preferences" --fact "Always run focused unit tests first" --json`,
@@ -608,11 +613,99 @@ var helpCommandData = []helpCommand{
 			},
 		},
 		Notes: []localizedText{
-			loc("Prefer `memctl add` for daily single-entry additions; use `memctl write` when rewriting, reordering or deleting existing lines.", "日常新增单条记忆优先使用 `memctl add`；仅在需要重写、重排或删除既有内容时使用 `memctl write`。"),
+			loc("Prefer `memctl add` for daily single-entry additions; use `memctl replace` or `memctl rm` to update or delete a single entry by id, and `memctl write` for full-file rewrites.", "日常新增单条记忆优先使用 `memctl add`；按 ID 修改或删除单条使用 `memctl replace` / `memctl rm`；整文件重写使用 `memctl write`。"),
 			loc("Do not include `[source: ...]` or `[added: ...]` in `--fact`: memctl constructs them deterministically.", "不要在 `--fact` 中手写 `[source: ...]` 或 `[added: ...]`，它们由 memctl 确定性拼装。"),
-			loc("A useful engineering or troubleshooting entry states the rule or conclusion, the evidence that proves it (command, probe output or code line) and the common pitfall. Multi-step recipes go into lines indented by two spaces under the bullet, written with `memctl write`; they belong to the entry and are searched by `entries`.", "工程规则与排障记忆建议写成「结论或规则 + 证明它成立的实测依据（命令、探针输出或代码行）+ 常见陷阱」。多步配方用 `memctl write` 写在条目下方缩进两个空格的子行中；子行归属该条目，并可被 `entries` 检索。"),
+			loc("A useful engineering or troubleshooting entry states the rule or conclusion, the evidence that proves it (command, probe output or code line) and the common pitfall. Multi-step recipes go into `--detail` lines indented by two spaces under the bullet; they belong to the entry and are searched by `entries`.", "工程规则与排障记忆建议写成「结论或规则 + 证明它成立的实测依据（命令、探针输出或代码行）+ 常见陷阱」。多步配方通过 `--detail` 写在条目下方缩进两个空格的子行中；子行归属该条目，并可被 `entries` 检索。"),
 		},
-		Related: []string{"entries", "read", "write", "mcp"},
+		Related: []string{"entries", "read", "replace", "rm", "write", "mcp"},
+	},
+	{
+		Name: "replace",
+		Usage: []string{
+			"memctl replace <path> (--id ENTRY_ID | --target-line RAW_LINE) --fact TEXT [--detail LINE ... | --clear-details] [--until YYYY-MM-DD | --clear-until] [--kind state|procedural|event] [--status verified|hypothesis] [--anchors LIST | --clear-anchors] [--verified] [--base FILE_REV] [--agent NAME] [--sid ID] [--json]",
+		},
+		Summary: loc("Replace one memory entry in place inside the repository lock.", "在仓库排他锁内原位替换单条记忆。"),
+		Description: loc(
+			"Rewrites one existing bullet entry in place without requiring a whole-file rewrite. Locates the entry by content-hashed `--id` or unique `--target-line`, preserves its original `added` date and custom metadata keys, deduplicate-appends the current session source URI, and keeps `detailLines`, `until`, `kind`, `status`, and `anchors` when omitted. Refuses baseline `kind: event` entries (`EVENT_PROTECTED`) and expired entries inside their 30-day hidden period (`DELETION_DEFERRED`).",
+			"无需整文件重写即可在仓库排他锁内原位替换单条既有记忆。通过内容哈希 `--id` 或唯一匹配的 `--target-line` 定位目标条目，保留原 `added` 日期与自定义元数据键，去重追加当前会话来源 URI；省略 `detailLines`、`until`、`kind`、`status`、`anchors` 时保留原值。拒绝修改基线 `kind: event` 条目（`EVENT_PROTECTED`）以及未满 30 天隐藏期的到期条目（`DELETION_DEFERRED`）。",
+		),
+		Arguments: []helpItem{
+			{Name: "<path>", Required: true, Description: loc(
+				"Repository-relative Markdown file path.",
+				"相对仓库根目录的 Markdown 文件路径。",
+			)},
+		},
+		Flags: []helpItem{
+			{Name: "--id", Value: "ENTRY_ID", Description: loc("Entry id to replace (mutually exclusive with --target-line).", "要替换的条目 ID（与 `--target-line` 二选一必填）。")},
+			{Name: "--target-line", Value: "RAW_LINE", Description: loc("Exact baseline raw bullet line to replace (mutually exclusive with --id).", "要替换的基线原始行文本（与 `--id` 二选一必填）。")},
+			{Name: "--fact", Value: "TEXT", Required: true, Description: loc("Replacement single-line fact text without hand-written metadata.", "替换后的单行事实正文，不含手写元数据。")},
+			{Name: "--detail", Value: "LINE", Description: loc("Repeatable replacement detail line (mutually exclusive with --clear-details). Omit both to keep existing detail lines.", "可重复的替换详情子行（与 `--clear-details` 互斥）。均省略时保留原详情子行。")},
+			{Name: "--clear-details", Description: loc("Remove all detail lines from the entry.", "清空该条目的全部详情子行。")},
+			{Name: "--until", Value: "YYYY-MM-DD", Description: loc("Set or update expiration date (mutually exclusive with --clear-until).", "设置或更新到期日期（与 `--clear-until` 互斥）。")},
+			{Name: "--clear-until", Description: loc("Clear the `until` metadata.", "清除 `until` 到期元数据。")},
+			{Name: "--kind", Value: "state|procedural|event", Description: loc("Override lifecycle kind. Baseline `kind: event` targets remain EVENT_PROTECTED.", "覆盖生命周期类别；基线已为 `kind: event` 的条目仍受 `EVENT_PROTECTED` 保护。")},
+			{Name: "--status", Value: "verified|hypothesis", Description: loc("Override verification status.", "覆盖验证状态。")},
+			{Name: "--anchors", Value: "LIST", Description: loc("Comma-separated code anchors (mutually exclusive with --clear-anchors).", "逗号分隔的代码锚点列表（与 `--clear-anchors` 互斥）。")},
+			{Name: "--clear-anchors", Description: loc("Clear the `anchors` metadata.", "清除 `anchors` 元数据。")},
+			{Name: "--verified", Description: loc("Stamp `verified: <today>` while preserving the original `added` date.", "保留原 `added` 日期并写入 `verified: <today>`。")},
+			{Name: "--base", Value: "FILE_REV", Description: loc("Optional fileRevision precondition (returns REVISION_MISMATCH if stale).", "可选的单文件 `fileRevision` 基线校验（过期返回 `REVISION_MISMATCH`）。")},
+			{Name: "--agent", Value: "NAME", Description: loc("Agent name for provenance.", "用于溯源的 Agent 名称。")},
+			{Name: "--sid", Value: "ID", Description: loc("Session id for provenance.", "用于溯源的会话 ID。")},
+			{Name: "--json", Description: loc("Return {transaction, commit, revision, sync, entry, warnings?, conflictCandidates?} as JSON.", "以 JSON 返回 {transaction, commit, revision, sync, entry, warnings?, conflictCandidates?}。")},
+		},
+		Output: []localizedText{
+			loc("Text: `transaction:`, `commit:`, `revision:`, `sync:`, `file:`, `line:`, `id:` and optional `warning:` lines.", "文本：输出 `transaction:`、`commit:`、`revision:`、`sync:`、`file:`、`line:`、`id:` 及可选 `warning:` 行。"),
+			loc("JSON: {transaction, commit, revision, sync, entry, warnings?, conflictCandidates?}.", "JSON：{transaction, commit, revision, sync, entry, warnings?, conflictCandidates?}。"),
+		},
+		ExitCodes: []helpExit{
+			{Code: 0, Meaning: loc("Entry replaced and committed locally.", "条目已原位替换并提交。")},
+			{Code: 1, Meaning: loc("NOT_FOUND, EVENT_PROTECTED, DELETION_DEFERRED, REVISION_MISMATCH, INVALID_ARGUMENT, LIMIT_EXCEEDED or BUSY.", "NOT_FOUND、EVENT_PROTECTED、DELETION_DEFERRED、REVISION_MISMATCH、INVALID_ARGUMENT、LIMIT_EXCEEDED 或 BUSY。")},
+			{Code: 2, Meaning: loc("Missing path/locator/--fact or conflicting flags.", "缺少路径、定位参数或 `--fact`，或选项冲突。")},
+		},
+		Examples: []helpExample{
+			{Command: `memctl replace notes/arch.md --id sha256:... --fact "Use WAL mode with synchronous=NORMAL" --verified --json`, Note: loc("Update a state entry in place and stamp verified.", "原位更新状态条目并盖章 verified。")},
+		},
+		Related: []string{"add", "rm", "entries", "write", "mcp"},
+	},
+	{
+		Name: "rm",
+		Usage: []string{
+			"memctl rm <path> (--id ENTRY_ID | --target-line RAW_LINE) [--reason TEXT] [--base FILE_REV] [--force-delete-event] [--agent NAME] [--sid ID] [--json]",
+		},
+		Summary: loc("Delete one memory entry and its detail lines inside the repository lock.", "在仓库排他锁内删除单条记忆及其详情子行。"),
+		Description: loc(
+			"Removes one bullet entry together with all of its indented `detailLines` inside the repository exclusive lock. Enforces the 30-day hidden period (`DELETION_DEFERRED`) and protects `kind: event` entries (`EVENT_PROTECTED`) unless `--force-delete-event` is passed.",
+			"在仓库排他锁内连同所有缩进 `detailLines` 整块删除单条记忆条目。执行 30 天到期隐藏期检查（`DELETION_DEFERRED`），并在未传 `--force-delete-event` 时保护 `kind: event` 条目（`EVENT_PROTECTED`）。",
+		),
+		Arguments: []helpItem{
+			{Name: "<path>", Required: true, Description: loc(
+				"Repository-relative Markdown file path.",
+				"相对仓库根目录的 Markdown 文件路径。",
+			)},
+		},
+		Flags: []helpItem{
+			{Name: "--id", Value: "ENTRY_ID", Description: loc("Entry id to delete (mutually exclusive with --target-line).", "要删除的条目 ID（与 `--target-line` 二选一必填）。")},
+			{Name: "--target-line", Value: "RAW_LINE", Description: loc("Exact baseline raw bullet line to delete (mutually exclusive with --id).", "要删除的基线原始行文本（与 `--id` 二选一必填）。")},
+			{Name: "--reason", Value: "TEXT", Description: loc("Optional single-line deletion reason recorded in the commit `Reason:` trailer.", "可选的单行删除原因，记录在提交说明的 `Reason:` trailer 中。")},
+			{Name: "--base", Value: "FILE_REV", Description: loc("Optional fileRevision precondition.", "可选的单文件 `fileRevision` 基线校验。")},
+			{Name: "--force-delete-event", Description: loc("Allow deleting a `kind: event` entry deliberately (CLI only; never exposed on MCP).", "允许显式删除 `kind: event` 条目（仅 CLI 可用，MCP 不开放）。")},
+			{Name: "--agent", Value: "NAME", Description: loc("Agent name for provenance.", "用于溯源的 Agent 名称。")},
+			{Name: "--sid", Value: "ID", Description: loc("Session id for provenance.", "用于溯源的会话 ID。")},
+			{Name: "--json", Description: loc("Return {transaction, commit, revision, sync, changedFiles} as JSON.", "以 JSON 返回 {transaction, commit, revision, sync, changedFiles}。")},
+		},
+		Output: []localizedText{
+			loc("Text: `transaction:`, `commit:`, `revision:` and `sync:` lines.", "文本：输出 `transaction:`、`commit:`、`revision:` 与 `sync:` 行。"),
+			loc("JSON: {transaction, commit, revision, sync, changedFiles}.", "JSON：{transaction, commit, revision, sync, changedFiles}。"),
+		},
+		ExitCodes: []helpExit{
+			{Code: 0, Meaning: loc("Entry deleted and committed locally.", "条目已删除并提交。")},
+			{Code: 1, Meaning: loc("NOT_FOUND, EVENT_PROTECTED, DELETION_DEFERRED, REVISION_MISMATCH, INVALID_ARGUMENT or BUSY.", "NOT_FOUND、EVENT_PROTECTED、DELETION_DEFERRED、REVISION_MISMATCH、INVALID_ARGUMENT 或 BUSY。")},
+			{Code: 2, Meaning: loc("Missing path/locator or conflicting flags.", "缺少路径或定位参数，或选项冲突。")},
+		},
+		Examples: []helpExample{
+			{Command: `memctl rm notes/arch.md --id sha256:... --reason "superseded by v2"`, Note: loc("Remove a stale entry with a commit reason.", "删除过时条目并记录提交原因。")},
+		},
+		Related: []string{"add", "replace", "entries", "write", "mcp"},
 	},
 	{
 		Name:    "write",
@@ -1030,8 +1123,8 @@ var helpCommandData = []helpCommand{
 			{Name: "--days", Value: "N", Description: loc("Only with --telemetry. Lookback window in days; defaults to 7.", "仅用于 `--telemetry`。回溯统计天数，默认 7。")},
 		},
 		Output: []localizedText{
-			loc("Text: revision, checkedAt, counts and one line per issue with a suggestion (or telemetry window, rates, channels and topZeroHitTokens with --telemetry).", "文本：revision、checkedAt、计数，以及每个问题一行并附建议（使用 `--telemetry` 时输出统计窗口、命中率/改写率/检后点击率、渠道计数与零命中高频词）。"),
-			loc("JSON: {revision, checkedAt, counts, issues}; with --fix also {report, result}; with --telemetry {days, since, until, totalSearches, totalReads, zeroHitSearches, zeroHitRate, queryReformulationRate, searchToReadRate, topZeroHitTokens, channelCounts}.", "JSON：{revision, checkedAt, counts, issues}；带 `--fix` 时还有 {report, result}；带 `--telemetry` 时输出 {days, since, until, totalSearches, totalReads, zeroHitSearches, zeroHitRate, queryReformulationRate, searchToReadRate, topZeroHitTokens, channelCounts}。"),
+			loc("Text: revision, checkedAt, counts and one line per issue with a suggestion (or telemetry window, rates, channels, topZeroHitTokens and hot-residency hints with --telemetry).", "文本：revision、checkedAt、计数，以及每个问题一行并附建议（使用 `--telemetry` 时输出统计窗口、命中率/改写率/检后点击率、渠道计数、零命中高频词与热驻留诊断）。"),
+			loc("JSON: {revision, checkedAt, counts, issues}; with --fix also {report, result}; with --telemetry {days, since, until, totalSearches, totalReads, zeroHitSearches, zeroHitRate, queryReformulationRate, searchToReadRate, topZeroHitTokens, channelCounts, hotFilesZeroSearchHits?, highReadUnindexedOrUntaggedFiles?}.", "JSON：{revision, checkedAt, counts, issues}；带 `--fix` 时还有 {report, result}；带 `--telemetry` 时输出 {days, since, until, totalSearches, totalReads, zeroHitSearches, zeroHitRate, queryReformulationRate, searchToReadRate, topZeroHitTokens, channelCounts, hotFilesZeroSearchHits?, highReadUnindexedOrUntaggedFiles?}。"),
 		},
 		ExitCodes: []helpExit{
 			{Code: 0, Meaning: loc("No error-level issue remains (or telemetry summary printed).", "没有剩余的 error 级问题（或已输出遥测汇总）。")},
@@ -1046,7 +1139,7 @@ var helpCommandData = []helpCommand{
 		},
 		Notes: []localizedText{
 			loc("--fix binds the revision from the diagnosis it just ran. If the repository changed in between, the fix is rejected; rerun doctor.", "`--fix` 绑定刚刚执行的诊断修订。若期间仓库发生变化，修复会被拒绝；重新运行 doctor。"),
-			loc("Warning-level review hints: UNCONFIRMED_HYPOTHESIS (unexpired `status: hypothesis` entries), STALE_HYPOTHESIS (unexpired `status: hypothesis` older than 21 days from effective recency date), STALE_CODE_ANCHOR (missing path, missing `#symbol`, or modified anchor when `--workspace` is passed), CONTRADICTION_CANDIDATE (entries in the same topic file sharing technical identifiers with divergent values or opposite polarity), TOPIC_BLOAT (a topic file over 150 lines or 16 KiB) and NEAR_DUPLICATE (entries with token Jaccard >= 0.75, at most 50 pairs listed); none changes the exit code.", "警告级复核提示：UNCONFIRMED_HYPOTHESIS（未过期的 `status: hypothesis` 条目）、STALE_HYPOTHESIS（距有效近度日期超过 21 天的未验证假设）、STALE_CODE_ANCHOR（传入 `--workspace` 时路径缺失、符号缺失或锚点代码已变更）、CONTRADICTION_CANDIDATE（同一主题内共享技术标识符但数值或极性冲突的候选对）、TOPIC_BLOAT（单个主题文件超过 150 行或 16 KiB）、NEAR_DUPLICATE（条目词集 Jaccard >= 0.75，最多列 50 对），均不改变退出码。"),
+			loc("Warning-level review hints: UNCONFIRMED_HYPOTHESIS (unexpired `status: hypothesis` entries), STALE_HYPOTHESIS (unexpired `status: hypothesis` older than 21 days from effective recency date), STALE_CODE_ANCHOR (missing path, missing `#symbol`, or modified anchor when `--workspace` is passed), RESOLVED_CONDITION_ANCHOR (`!` condition anchor whose target path or symbol disappeared when `--workspace` is passed), CONTRADICTION_CANDIDATE (entries in active files or across MEMORY.md and same-project topic files sharing technical identifiers with divergent values or opposite polarity; archives excluded), COLD_ARCHIVE_HOT_LEAK (root index linking archive notes or hot-prefix archive/history filenames), BARE_INDEX_LINK (MEMORY.md `## Index` bullet missing a summary after `[[target]]`), ENTRY_LINE_BLOAT (unexpired non-index fact over 600 bytes), TOPIC_BLOAT (active topic file over 150 lines or 16 KiB; archive over 400 lines or 48 KiB) and NEAR_DUPLICATE (entries with token Jaccard >= 0.75, at most 50 pairs listed); none changes the exit code.", "警告级复核提示：UNCONFIRMED_HYPOTHESIS（未过期的 `status: hypothesis` 条目）、STALE_HYPOTHESIS（距有效近度日期超过 21 天的未验证假设）、STALE_CODE_ANCHOR（传入 `--workspace` 时路径缺失、符号缺失或锚点代码已变更）、RESOLVED_CONDITION_ANCHOR（传入 `--workspace` 时 `!` 条件锚点目标路径或符号已消失）、CONTRADICTION_CANDIDATE（活跃文件内及 `MEMORY.md` 与同项目活跃主题间共享技术标识符但数值或极性冲突的候选对，排除冷归档）、COLD_ARCHIVE_HOT_LEAK（根索引指向冷归档或活跃文件名命中热前缀 archive/history 陷阱）、BARE_INDEX_LINK（`MEMORY.md` `## Index` 链接缺少摘要）、ENTRY_LINE_BLOAT（未过期非索引事实超过 600 字节）、TOPIC_BLOAT（活跃主题超过 150 行或 16 KiB；归档超过 400 行或 48 KiB）、NEAR_DUPLICATE（条目词集 Jaccard >= 0.75，最多列 50 对），均不改变退出码。"),
 		},
 		Related: []string{"recover", "ui"},
 	},
@@ -1061,8 +1154,8 @@ var helpCommandData = []helpCommand{
 		},
 		Summary: loc("Prepare, propose, list, show or apply a Dreaming proposal.", "准备、提交、列举、查看或应用 Dreaming 提案。"),
 		Description: loc(
-			"`--prepare` is the local path of the current agent session: it refreshes the calling session digest, sweeps the local host session stores, locks the baseline without needing a remote, runs the same static scan as doctor, returns `MEMORY.md` and project-associated files in full while summarizing other topic files (`--include-all-files` returns all files in full), and returns up to 12 unconsumed session digests of the current project first (each turn may carry bounded `toolOutcomes` evidence) together with up to 20 `relatedExistingEntries` to check against them, writing the batch as a snapshot. The agent then returns `--propose --stdin`, preferably with structured `operations[]` (`append_entry`, `replace_entry`, `delete_entry`, supporting `targetEntryIds` multi-target consolidation, optional `sessionIndices` on `replace_entry`, and `detailLines`) that memctl applies to the baseline itself, or with the new facts and the whole target files; `reviewedSessionIndices` can also mark reviewed sessions that yielded no new facts as consumed (either alongside `operations[]`/`files[]` or alone as a review-only proposal). memctl validates the session indices (or baseline target provenance when `sessionIndices` is omitted on `replace_entry`), assembles the authoritative `[source: ...; added: ...]` line itself, compares it byte for byte against those files, and persists a ready `local-agent` proposal. `--list` prints persisted proposals. `--show` prints one. `--apply` applies exactly the reviewed proposal whose patch hash matches; it does not call the model again, and a stale baseline is rejected. Five modes are mutually exclusive; only `--apply` writes the main repository, and only after the user confirms.",
-			"`--prepare` 是本地当前 Agent 会话路径：刷新调用会话自身的摘要、补扫本机宿主会话目录、在不依赖远端的前提下固定基线、执行与 `doctor` 相同的静态扫描，默认完整返回 `MEMORY.md` 与当前项目关联主题文件（其余主题文件只返回标题与行数摘要，传入 `--include-all-files` 可返回全库正文），并按当前项目优先返回最多 12 个未消费的会话摘要（回合可附带有界的 `toolOutcomes` 工具结果证据）和最多 20 条待核验的 `relatedExistingEntries`，同时把本批会话写成快照。当前 Agent 接着用 `--propose --stdin` 提交，优先使用由 memctl 自行作用到基线的结构化 `operations[]`（`append_entry`、`replace_entry`、`delete_entry`，支持 `targetEntryIds` 多条目归并、`replace_entry` 省略 `sessionIndices` 继承基线来源以及 `detailLines` 详情子行），也可提交新事实与整份目标文件；还可传入 `reviewedSessionIndices` 将已审阅但无新产出的会话一并标为已消费（可与 `operations[]`/`files[]` 联用，或单独提交纯审阅提案）。memctl 校验会话下标（或校验基线目标来源）、自行拼装权威的 `[source: ...; added: ...]` 行并与这些文件逐字比对，然后保存 `local-agent` 的 `ready` 提案。`--list` 列出已保存提案，`--show` 查看单个提案。`--apply` 只应用 patch hash 匹配的已审阅提案，不重新调用模型，旧基线会被拒绝。五种模式互斥，只有 `--apply` 写主仓库，而且必须由用户确认。",
+			"`--prepare` is the local path of the current agent session: it refreshes the calling session digest, sweeps the local host session stores, locks the baseline without needing a remote, runs the same static scan as doctor, returns `MEMORY.md` and project-associated files in full while summarizing other topic files (`--include-all-files` returns all files in full), and returns up to 12 unconsumed session digests of the current project first (each turn may carry bounded `toolOutcomes` evidence) together with up to 20 `relatedExistingEntries` to check against them, writing the batch as a snapshot. The agent then returns `--propose --stdin`, preferably with structured `operations[]` (`append_entry`, `replace_entry`, `delete_entry`, `archive_entries`, supporting `targetEntryIds` multi-target consolidation and lossless archiving, optional `sessionIndices` on `replace_entry`, and `detailLines`) that memctl applies to the baseline itself, or with the new facts and the whole target files; `reviewedSessionIndices` can also mark reviewed sessions that yielded no new facts as consumed (either alongside `operations[]`/`files[]` or alone as a review-only proposal). memctl validates the session indices (or baseline target provenance when `sessionIndices` is omitted on `replace_entry`), assembles the authoritative `[source: ...; added: ...]` line itself, compares it byte for byte against those files, and persists a ready `local-agent` proposal. `--list` prints persisted proposals. `--show` prints one. `--apply` applies exactly the reviewed proposal whose patch hash matches; it does not call the model again, and a stale baseline is rejected. Five modes are mutually exclusive; only `--apply` writes the main repository, and only after the user confirms.",
+			"`--prepare` 是本地当前 Agent 会话路径：刷新调用会话自身的摘要、补扫本机宿主会话目录、在不依赖远端的前提下固定基线、执行与 `doctor` 相同的静态扫描，默认完整返回 `MEMORY.md` 与当前项目关联主题文件（其余主题文件只返回标题与行数摘要，传入 `--include-all-files` 可返回全库正文），并按当前项目优先返回最多 12 个未消费的会话摘要（回合可附带有界的 `toolOutcomes` 工具结果证据）和最多 20 条待核验的 `relatedExistingEntries`，同时把本批会话写成快照。当前 Agent 接着用 `--propose --stdin` 提交，优先使用由 memctl 自行作用到基线的结构化 `operations[]`（`append_entry`、`replace_entry`、`delete_entry`、`archive_entries`，支持 `targetEntryIds` 多条目归并与无损冷归档、`replace_entry` 省略 `sessionIndices` 继承基线来源以及 `detailLines` 详情子行），也可提交新事实与整份目标文件；还可传入 `reviewedSessionIndices` 将已审阅但无新产出的会话一并标为已消费（可与 `operations[]`/`files[]` 联用，或单独提交纯审阅提案）。memctl 校验会话下标（或校验基线目标来源）、自行拼装权威的 `[source: ...; added: ...]` 行并与这些文件逐字比对，然后保存 `local-agent` 的 `ready` 提案。`--list` 列出已保存提案，`--show` 查看单个提案。`--apply` 只应用 patch hash 匹配的已审阅提案，不重新调用模型，旧基线会被拒绝。五种模式互斥，只有 `--apply` 写主仓库，而且必须由用户确认。",
 		),
 		Flags: []helpItem{
 			{Name: "--prepare", Description: loc("Print the local prepare bundle: baseline, static findings, memory files and up to 12 unconsumed session digests. Does not need a remote.", "输出本地准备包：基线、静态诊断、记忆文件与最多 12 个未消费会话摘要。不要求远端。")},
@@ -1073,7 +1166,7 @@ var helpCommandData = []helpCommand{
 			{Name: "--include-all-files", Description: loc("Only with --prepare. Return full content for every managed memory file instead of summarizing non-project topic files.", "只用于 `--prepare`。返回全部受管记忆文件的完整正文，而不对非当前项目主题文件做目录摘要折叠。")},
 			{Name: "--agent", Value: "NAME", Description: loc("Only with --prepare. Session identity used to refresh the calling session digest. Resolved from the hook environment when omitted.", "只用于 `--prepare`。用于刷新调用会话摘要的会话身份，省略时按 Hook 环境解析。")},
 			{Name: "--sid", Value: "ID", Description: loc("Only with --prepare. Session id used to refresh the calling session digest. Resolved from the hook environment when omitted.", "只用于 `--prepare`。用于刷新调用会话摘要的会话 ID，省略时按 Hook 环境解析。")},
-			{Name: "--list", Description: loc("List persisted proposals by createdAt descending. Each ready proposal includes derived `headDrifted: true` when its baseHead no longer matches repository HEAD.", "按创建时间倒序列出已保存提案。当 `ready` 提案的 `baseHead` 与当前仓库 `HEAD` 不一致时，只读派生 `headDrifted: true`。")},
+			{Name: "--list", Description: loc("List persisted proposals by createdAt descending. Ready proposals include derived `headDrifted: true` when baseHead no longer matches repository HEAD, and `targetDrifted: true` when any target file drifted incompatibly.", "按创建时间倒序列出已保存提案。当 `ready` 提案的 `baseHead` 与当前仓库 `HEAD` 不一致时只读派生 `headDrifted: true`，目标文件存在不可合并漂移时派生 `targetDrifted: true`。")},
 			{Name: "--limit", Value: "N", Description: loc("Only with --list. Page size; default 50, maximum 200.", "只用于 `--list`。分页大小，默认 50，最多 200。")},
 			{Name: "--show", Value: "ID", Description: loc("Print a persisted proposal as JSON.", "以 JSON 输出已保存的提案。")},
 			{Name: "--apply", Value: "ID", Description: loc("Apply a reviewed proposal through the managed transaction.", "通过受管事务应用已审阅的提案。")},
@@ -1081,7 +1174,7 @@ var helpCommandData = []helpCommand{
 			{Name: "--json", Description: loc("Print JSON. Every mode already prints JSON; the flag documents the intent.", "输出 JSON。各模式本来就输出 JSON，该选项只用于表明意图。")},
 		},
 		Input: []localizedText{
-			loc("`--propose` reads `DreamProposeInput` as JSON from stdin, bounded to 8 MiB: `baseHead`, `baseRevision`, optional `reviewedSessionIndices` (session indices reviewed with no new facts to mark consumed on apply), and either `operations` (at most 30 structured changes: `append_entry` with `path`, `fact`, `sessionIndices` and optional `heading`, `detailLines`, `until`, `kind`, `status`, `anchors`, `indexSummary`; `replace_entry` with `path`, `fact`, optional `sessionIndices`, `heading`, `detailLines`, `until`, `kind`, `status`, `anchors`, `verified`, `indexSummary`, and either `targetEntryId`/`targetRawLine` or `targetEntryIds`; `delete_entry` with `path`, `targetEntryId` or `targetRawLine` and optional `reason`), `newMemories` (at most 30 candidates with `kind`, `targetPath`, `fact`, `sessionIndices`, optional `until` and `rationale`) plus `files` (the whole target content of every create or update), or `reviewedSessionIndices` alone for a review-only proposal. `operations` combined with `files` or `newMemories` is INVALID_ARGUMENT. Unknown fields are rejected.", "`--propose` 从 stdin 读取 JSON 形式的 `DreamProposeInput`，上限 8 MiB：`baseHead`、`baseRevision`、可选的 `reviewedSessionIndices`（已审阅但无新产出的会话下标，在应用时一并标为已消费），以及 `operations`（最多 30 条结构化变更：`append_entry` 含 `path`、`fact`、`sessionIndices` 与可选的 `heading`、`detailLines`、`until`、`kind`、`status`、`anchors`、`indexSummary`；`replace_entry` 含 `path`、`fact`、可选的 `sessionIndices`、`heading`、`detailLines`、`until`、`kind`、`status`、`anchors`、`verified`、`indexSummary`，以及 `targetEntryId`/`targetRawLine` 或 `targetEntryIds`；`delete_entry` 含 `path`、`targetEntryId` 或 `targetRawLine` 与可选的 `reason`）、`newMemories`（最多 30 条候选，含 `kind`、`targetPath`、`fact`、`sessionIndices`、可选的 `until` 与 `rationale`）加 `files`（每个新增或更新目标的完整内容），或单独提交 `reviewedSessionIndices` 作为纯审阅提案。`operations` 与 `files` 或 `newMemories` 同时提交时返回 `INVALID_ARGUMENT`。未知字段会被拒绝。"),
+			loc("`--propose` reads `DreamProposeInput` as JSON from stdin, bounded to 8 MiB: `baseHead`, `baseRevision`, optional `reviewedSessionIndices` (session indices reviewed with no new facts to mark consumed on apply), and either `operations` (at most 30 structured changes: `append_entry` with `path`, `fact`, `sessionIndices` and optional `heading`, `detailLines`, `until`, `kind`, `status`, `anchors`, `indexSummary`; `replace_entry` with `path`, `fact`, optional `sessionIndices`, `heading`, `detailLines`, `until`, `kind`, `status`, `anchors`, `verified`, `reclassifyEventReason`, `userExplicitDirective`, `indexSummary`, and either `targetEntryId`/`targetRawLine` or `targetEntryIds`; `delete_entry` with `path`, `targetEntryId` or `targetRawLine` and optional `reason`; `archive_entries` with archive `path`, `targetEntryIds`, and optional `heading`, moving up to 200 entries per proposal verbatim), `newMemories` (at most 30 candidates with `kind`, `targetPath`, `fact`, `sessionIndices`, optional `until` and `rationale`) plus `files` (the whole target content of every create or update), or `reviewedSessionIndices` alone for a review-only proposal. `operations` combined with `files` or `newMemories` is INVALID_ARGUMENT. Unknown fields are rejected.", "`--propose` 从 stdin 读取 JSON 形式的 `DreamProposeInput`，上限 8 MiB：`baseHead`、`baseRevision`、可选的 `reviewedSessionIndices`（已审阅但无新产出的会话下标，在应用时一并标为已消费），以及 `operations`（最多 30 条结构化变更：`append_entry` 含 `path`、`fact`、`sessionIndices` 与可选的 `heading`、`detailLines`、`until`、`kind`、`status`、`anchors`、`indexSummary`；`replace_entry` 含 `path`、`fact`、可选的 `sessionIndices`、`heading`、`detailLines`、`until`、`kind`、`status`、`anchors`、`verified`、`reclassifyEventReason`、`userExplicitDirective`、`indexSummary`，以及 `targetEntryId`/`targetRawLine` 或 `targetEntryIds`；`delete_entry` 含 `path`、`targetEntryId` 或 `targetRawLine` 与可选的 `reason`；`archive_entries` 含冷归档路径 `path`、`targetEntryIds` 与可选 `heading`，单提案最多无损迁移 200 条），`newMemories`（最多 30 条候选，含 `kind`、`targetPath`、`fact`、`sessionIndices`、可选的 `until` 与 `rationale`）加 `files`（每个新增或更新目标的完整内容），或单独提交 `reviewedSessionIndices` 作为纯审阅提案。`operations` 与 `files` 或 `newMemories` 同时提交时返回 `INVALID_ARGUMENT`。未知字段会被拒绝。"),
 		},
 		Output: []localizedText{
 			loc("the prepare bundle for --prepare; JSON proposal for --propose or --show; `{proposals}` for --list; or the apply result for --apply.", "`--prepare` 输出准备包，`--propose` 与 `--show` 输出 JSON 提案，`--list` 输出 `{proposals}`，`--apply` 输出应用结果。"),
@@ -1102,7 +1195,7 @@ var helpCommandData = []helpCommand{
 			loc("`newMemories[].fact` must not contain a `[source:` or `[added:` annotation: the source line is always assembled by memctl from `sessionIndices` and compared byte for byte with `files[]`.", "`newMemories[].fact` 不得包含 `[source:` 或 `[added:` 尾注：`source` 行总是由 memctl 按 `sessionIndices` 拼装，并与 `files[]` 逐字比对。"),
 			loc("A target file whose parent directory is not in the repository baseline is refused with NOT_FOUND while it is still a proposal: memctl never creates directory structure while holding the lock.", "目标文件的父目录不在仓库基线中时直接返回 `NOT_FOUND`，不推迟到 `apply`：memctl 不在持锁期间创建目录结构。"),
 			loc("A newly created topic file must be linked from MEMORY.md in the same files[]. A new dangling link or an unreachable file is refused with UNSUPPORTED; a MEMORY.md above 100 lines only adds a warning.", "新建主题文件必须在同一份 `files[]` 中补上 `MEMORY.md` 索引链接；新出现的断链或不可达文件返回 `UNSUPPORTED`，`MEMORY.md` 超过 100 行只追加警告。"),
-			loc("With `operations[]`, memctl assembles every `[source: ...; added: ...]` suffix from `sessionIndices` (or inherits baseline sources and newest `added` date when `replace_entry` omits `sessionIndices`), appends a missing `- [[target]]` index line for a new topic file under MEMORY.md `## Index` itself, and resolves `replace_entry` / `delete_entry` against baseline entries (NOT_FOUND when missing, INVALID_ARGUMENT when ambiguous). `replace_entry` also supports `targetEntryIds` to consolidate entries across baseline Markdown files and `detailLines` (up to 20 lines, 2048 bytes total; omitting preserves the primary target's details in place, `[]` clears them, non-empty replaces them). Passing `verified: true` on `replace_entry` preserves the baseline `added` date and stamps `verified: YYYY-MM-DD` (while `anchors` inherits baseline anchors when omitted or replaces them when provided). Replacing or deleting an expired entry inside its 30-day hidden period is DELETION_DEFERRED. `kind` and `status` are optional (`state`, `event`, `procedural`; `verified`, `hypothesis`), and `replace_entry` keeps the primary target's values when they are omitted. A proposal that deletes or rewrites a `kind: event` entry, through either channel, is EVENT_PROTECTED; moving it unchanged to another file in `files[]` is allowed. `delete_entry` removes the entry's indented detail lines with it.", "使用 `operations[]` 时，memctl 按 `sessionIndices` 拼装全部 `[source: ...; added: ...]` 尾注（`replace_entry` 省略 `sessionIndices` 时继承基线目标的来源与最新 `added` 日期），为新主题文件在 `MEMORY.md` 的 `## Index` 末尾自动补齐缺失的 `- [[target]]` 索引行，并要求 `replace_entry` / `delete_entry` 在基线中准确解析目标条目（找不到返回 `NOT_FOUND`，有歧义返回 `INVALID_ARGUMENT`）。`replace_entry` 支持用 `targetEntryIds` 跨基线 Markdown 文件归并条目，也支持通过 `detailLines` 管理最多 20 行、2048 字节的缩进详情子行（省略保留主目标原详情，`[]` 清空，非空替换）；传入 `verified: true` 时保留基线 `added` 日期并盖章 `verified: YYYY-MM-DD`（`anchors` 省略则继承基线锚点，传入则替换）。替换或删除仍处于 30 天隐藏期的到期条目返回 `DELETION_DEFERRED`。`kind` 与 `status` 可选（`state`、`event`、`procedural`；`verified`、`hypothesis`），`replace_entry` 省略时沿用主目标条目的取值。任一通道删除或改写 `kind: event` 条目均返回 `EVENT_PROTECTED`；在 `files[]` 中将其原样迁移到其他文件不受限制。`delete_entry` 连同条目的缩进详情子行一并删除。"),
+			loc("With `operations[]`, memctl assembles every `[source: ...; added: ...]` suffix from `sessionIndices` (or inherits baseline sources and newest `added` date when `replace_entry` omits `sessionIndices`), appends a missing `- [[target]]` index line for a new active topic file under MEMORY.md `## Index` itself (skipping archive paths), and resolves `replace_entry` / `delete_entry` / `archive_entries` against baseline entries (NOT_FOUND when missing, INVALID_ARGUMENT when ambiguous). `replace_entry` also supports `targetEntryIds` to consolidate entries across baseline Markdown files and `detailLines` (up to 20 lines, 2048 bytes total; omitting preserves the primary target's details in place, `[]` clears them, non-empty replaces them). Passing `verified: true` on `replace_entry` preserves the baseline `added` date and stamps `verified: YYYY-MM-DD` (while `anchors` inherits baseline anchors when omitted or replaces them when provided). `archive_entries` moves `event`, `state` or `procedural` entries verbatim to `notes/archive-*.md` or `notes/daily-work-log-YYYY-wNN.md` (up to 200 entries per proposal) and inserts `历史归档：[[<target>]]` on each active non-MEMORY.md source file that lacks a link to the archive. Replacing, deleting or archiving an expired entry inside its 30-day hidden period is DELETION_DEFERRED. `kind` and `status` are optional (`state`, `event`, `procedural`; `verified`, `hypothesis`), and `replace_entry` keeps the primary target's values when they are omitted. A proposal that deletes or rewrites a `kind: event` entry, through either channel, is EVENT_PROTECTED; moving it unchanged to another file (via `archive_entries` or `files[]`) is allowed. `delete_entry` removes the entry's indented detail lines with it.", "使用 `operations[]` 时，memctl 按 `sessionIndices` 拼装全部 `[source: ...; added: ...]` 尾注（`replace_entry` 省略 `sessionIndices` 时继承基线目标的来源与最新 `added` 日期），为新活跃主题文件在 `MEMORY.md` 的 `## Index` 末尾自动补齐缺失的 `- [[target]]` 索引行（冷归档路径自动跳过），并要求 `replace_entry` / `delete_entry` / `archive_entries` 在基线中准确解析目标条目（找不到返回 `NOT_FOUND`，有歧义返回 `INVALID_ARGUMENT`）。`replace_entry` 支持用 `targetEntryIds` 跨基线 Markdown 文件归并条目，也支持通过 `detailLines` 管理最多 20 行、2048 字节的缩进详情子行（省略保留主目标原详情，`[]` 清空，非空替换）；传入 `verified: true` 时保留基线 `added` 日期并盖章 `verified: YYYY-MM-DD`（`anchors` 省略则继承基线锚点，传入则替换）。`archive_entries` 将 `event`、`state` 或 `procedural` 条目逐字节原样移至 `notes/archive-*.md` 或 `notes/daily-work-log-YYYY-wNN.md`（单提案最多 200 条），并在尚无对应链接的活跃非 `MEMORY.md` 源文件顶部自动插入 `历史归档：[[<target>]]`。替换、删除或归档仍处于 30 天隐藏期的到期条目返回 `DELETION_DEFERRED`。`kind` 与 `status` 可选（`state`、`event`、`procedural`；`verified`、`hypothesis`），`replace_entry` 省略时沿用主目标条目的取值。任一通道删除或改写 `kind: event` 条目均返回 `EVENT_PROTECTED`；通过 `archive_entries` 或 `files[]` 将其原样迁移到其他文件不受限制。`delete_entry` 连同条目的缩进详情子行一并删除。"),
 			loc("None of the local modes writes the main repository. Only `--apply`, from the CLI or the Web UI, commits a reviewed proposal.", "本地各模式都不写主仓库。只有 CLI 或 Web UI 触发的 `--apply` 才会提交已审阅提案。"),
 			loc("There is no combined generate-and-apply switch. Apply always names a persisted proposal and hash.", "没有「重新生成并自动应用」的组合开关；应用时必须指定已保存的提案 ID 和哈希。"),
 		},
@@ -1285,8 +1378,8 @@ var helpCommandData = []helpCommand{
 		Usage:   []string{"memctl mcp [--agent NAME] [--sid ID]"},
 		Summary: loc("Serve the memory tools over the Model Context Protocol.", "以 Model Context Protocol 提供记忆工具。"),
 		Description: loc(
-			"Serves six tools over newline-delimited JSON-RPC 2.0 on stdin and stdout: memory_entries searches stored entries by keyword, memory_read returns one file with its fileRevision baseline, memory_append appends one single-line entry inside the repository lock and idempotently maintains MEMORY.md ## Index without requiring a fileRevision baseline, memory_write applies one whole-file managed write, and memory_dream_prepare and memory_dream_propose drive local interactive Dreaming. The two read-only tools declare annotations, so a host that trusts them stops confirming every read. A host starts this process as an MCP server child, so the tools run with the host's file permissions instead of the agent's bash sandbox. Storage, locking, Git commits and background synchronization still go through the same application transaction as `read`, `add` and `write`.",
-			"在标准输入输出上以单行 JSON-RPC 2.0 提供六个工具：memory_entries 按关键词检索已存条目，memory_read 返回一个文件及其 fileRevision 基线，memory_append 在仓库锁内无基线追加单条记忆并同事务幂等维护 MEMORY.md 的 ## Index，memory_write 执行整文件受管写入，memory_dream_prepare 与 memory_dream_propose 驱动本地交互式整理。两个只读工具声明注解，信任注解的宿主不再逐次确认读取。宿主以 MCP server 子进程方式启动该命令，因此工具使用宿主的文件权限，而不是 Agent 的 bash 沙箱。存储、锁、Git 提交与后台同步仍走与 `read`、`add`、`write` 相同的应用事务。",
+			"Serves eight tools over newline-delimited JSON-RPC 2.0 on stdin and stdout: memory_entries searches stored entries by keyword (with tier `scope`), memory_read returns one file with its fileRevision baseline, memory_append appends one single-line entry inside the repository lock and idempotently maintains MEMORY.md ## Index for active non-MEMORY.md files without requiring a fileRevision baseline, memory_replace edits one entry in place by entryId or targetRawLine, memory_delete removes one entry and its detailLines (without exposing forceDeleteEvent), memory_write applies one whole-file managed write, and memory_dream_prepare and memory_dream_propose drive local interactive Dreaming. The two read-only tools declare annotations, so a host that trusts them stops confirming every read. A host starts this process as an MCP server child, so the tools run with the host's file permissions instead of the agent's bash sandbox. Storage, locking, Git commits and background synchronization still go through the same application transaction as `read`, `add`, `replace`, `rm` and `write`.",
+			"在标准输入输出上以单行 JSON-RPC 2.0 提供八个工具：memory_entries 按关键词检索已存条目（支持 `scope` 层级过滤），memory_read 返回一个文件及其 fileRevision 基线，memory_append 在仓库锁内无基线追加单条记忆并为活跃的非 MEMORY.md 文件同事务幂等维护 ## Index，memory_replace 按 entryId 或 targetRawLine 原位替换单条记忆，memory_delete 删除单条记忆及其 detailLines（不开放 forceDeleteEvent），memory_write 执行整文件受管写入，memory_dream_prepare 与 memory_dream_propose 驱动本地交互式整理。两个只读工具声明注解，信任注解的宿主不再逐次确认读取。宿主以 MCP server 子进程方式启动该命令，因此工具使用宿主的文件权限，而不是 Agent 的 bash 沙箱。存储、锁、Git 提交与后台同步仍走与 `read`、`add`、`replace`、`rm`、`write` 相同的应用事务。",
 		),
 		Flags: []helpItem{
 			{Name: "--agent", Value: "NAME", Description: loc("Agent name recorded on every write. Falls back to AGENT_MEMORY_AGENT, then unknown.", "每次写入记录的 Agent 名称。依次回退到 AGENT_MEMORY_AGENT 和 unknown。")},
@@ -1302,13 +1395,13 @@ var helpCommandData = []helpCommand{
 		},
 		Examples: []helpExample{
 			{Command: "memctl mcp --agent dsh", Note: loc("Start the MCP server; the host speaks the protocol on stdin and stdout.", "启动 MCP server，由宿主在标准输入输出上使用协议。")},
-			{Command: `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, Note: loc("One request line; tools are memory_entries, memory_read, memory_append, memory_write, memory_dream_prepare and memory_dream_propose.", "一行请求；工具为 memory_entries、memory_read、memory_append、memory_write、memory_dream_prepare 与 memory_dream_propose。")},
+			{Command: `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, Note: loc("One request line; tools are memory_entries, memory_read, memory_append, memory_replace, memory_delete, memory_write, memory_dream_prepare and memory_dream_propose.", "一行请求；工具为 memory_entries、memory_read、memory_append、memory_replace、memory_delete、memory_write、memory_dream_prepare 与 memory_dream_propose。")},
 		},
 		Notes: []localizedText{
 			loc("Tool failures return isError with the same `CODE: message` text as the CLI, so a model can act on REVISION_MISMATCH or BUSY.", "工具失败返回 isError，文本与 CLI 的 `CODE: message` 一致，使模型可以处理 REVISION_MISMATCH 或 BUSY。"),
 			loc("Register this command in the host's MCP configuration. `install` only probes and plans; it does not run a host's own mcp add command.", "在宿主的 MCP 配置中注册该命令。`install` 只探测并生成计划，不运行宿主自己的 mcp add 命令。"),
 		},
-		Related: []string{"entries", "read", "add", "write", "install"},
+		Related: []string{"entries", "read", "add", "replace", "rm", "write", "install"},
 	},
 }
 

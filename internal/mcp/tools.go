@@ -26,6 +26,8 @@ type Service interface {
 	ReadFile(ctx context.Context, relPath string) (vault.FileRead, error)
 	Apply(ctx context.Context, req app.MutationRequest) (app.MutationResult, error)
 	AppendEntry(ctx context.Context, req app.AppendEntryRequest) (app.AppendEntryResult, error)
+	ReplaceEntry(ctx context.Context, req app.ReplaceEntryRequest) (app.ReplaceEntryResult, error)
+	RemoveEntry(ctx context.Context, req app.RemoveEntryRequest) (app.MutationResult, error)
 	// ListEntries backs memory_entries. It is the same read-only query the Web
 	// UI uses, so the tool cannot widen the repository boundary.
 	ListEntries(ctx context.Context, query app.EntryQuery) (app.EntryPage, error)
@@ -123,7 +125,12 @@ func (s *Server) Tools() []Tool {
 					},
 					"project": map[string]any{
 						"type":        "string",
-						"description": "Only entries belonging to this project (matches notes/<name>.md, notes/<name>-*.md, or [project: <name>] in MEMORY.md ## Index).",
+						"description": "Only entries belonging to this project (matches notes/<name>.md, notes/<name>-*.md, [project: <name>] in MEMORY.md ## Index, or cold archives linked from project notes / named archive-<name>[-p<N>].md).",
+					},
+					"scope": map[string]any{
+						"type":        "string",
+						"enum":        []string{"all", "active", "archive"},
+						"description": "Retrieval tier filter: all (default, applies tier multipliers), active (excludes cold archives), or archive (cold archives only).",
 					},
 					"includeTranscripts": map[string]any{
 						"type":        "boolean",
@@ -193,7 +200,7 @@ func (s *Server) Tools() []Tool {
 		},
 		{
 			Name:        "memory_dream_propose",
-			Description: "Validate the current agent's structured organization and persist a ready local-agent DreamProposal. Prefer operations[]: append_entry, replace_entry and delete_entry name what changes and which sessionIndices prove it, and memctl assembles the authoritative [source: ...; added: ...] suffix, edits the target files without touching other bytes and links a new topic file under MEMORY.md ## Index itself. operations[] cannot be combined with files[] or newMemories[] (INVALID_ARGUMENT). The whole-file channel stays available: every newMemories[] candidate cites integer sessionIndices and its assembled line must appear verbatim in files[], and there memctl never adds index links. Both channels refuse a target whose parent directory does not exist (NOT_FOUND), an expired entry removed or replaced inside its 30-day hidden period (DELETION_DEFERRED) and any newly introduced dangling link or unreachable file (UNSUPPORTED). It never writes the memory repository: review the diff and apply through memctl dream --apply or the Web UI.",
+			Description: "Validate the current agent's structured organization and persist a ready local-agent DreamProposal. Prefer operations[]: append_entry, replace_entry, delete_entry and archive_entries name what changes and which sessionIndices prove it, and memctl assembles the authoritative [source: ...; added: ...] suffix, edits the target files without touching other bytes, links a new active topic file under MEMORY.md ## Index itself, and maintains 1-way archive links from active source files on archive_entries (without adding archives to MEMORY.md ## Index). operations[] cannot be combined with files[] or newMemories[] (INVALID_ARGUMENT). The whole-file channel stays available: every newMemories[] candidate cites integer sessionIndices and its assembled line must appear verbatim in files[], and there memctl never adds index links. Both channels refuse a target whose parent directory does not exist (NOT_FOUND), an expired entry removed or replaced inside its 30-day hidden period (DELETION_DEFERRED) and any newly introduced dangling link or unreachable file (UNSUPPORTED). It never writes the memory repository: review the diff and apply through memctl dream --apply or the Web UI.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -277,16 +284,16 @@ func (s *Server) Tools() []Tool {
 							"properties": map[string]any{
 								"op": map[string]any{
 									"type":        "string",
-									"enum":        []string{"append_entry", "replace_entry", "delete_entry"},
-									"description": "append_entry adds one entry; replace_entry rewrites or consolidates one or more entries; delete_entry removes one entry.",
+									"enum":        []string{"append_entry", "replace_entry", "delete_entry", "archive_entries"},
+									"description": "append_entry adds one entry; replace_entry rewrites or consolidates one or more entries; delete_entry removes one entry; archive_entries moves baseline entries verbatim to an archive note without adding it to MEMORY.md ## Index.",
 								},
 								"path": map[string]any{
 									"type":        "string",
-									"description": "Repository-relative Markdown file. append_entry (and cross-file replace_entry via targetEntryIds when no target is in path) may name a new file whose parent directory exists.",
+									"description": "Repository-relative Markdown file. append_entry (and cross-file replace_entry via targetEntryIds when no target is in path) may name a new file whose parent directory exists. archive_entries requires a valid archive path (notes/archive-<slug>.md or notes/daily-work-log-YYYY-wNN.md).",
 								},
 								"heading": map[string]any{
 									"type":        "string",
-									"description": "append_entry (and cross-file replace_entry appending to path): section heading to append under; a missing section is created at the end of the file.",
+									"description": "append_entry, archive_entries (and cross-file replace_entry appending to path): section heading to append under; a missing section is created at the end of the file.",
 								},
 								"fact": map[string]any{
 									"type":        "string",
@@ -321,7 +328,7 @@ func (s *Server) Tools() []Tool {
 								},
 								"targetEntryIds": map[string]any{
 									"type":        "array",
-									"description": "replace_entry only: one or more baseline entry ids (resolved across baseline Markdown files, preferring path) to consolidate or rewrite. Cannot be combined with targetEntryId or targetRawLine.",
+									"description": "replace_entry and archive_entries only: one or more baseline entry ids (resolved across baseline Markdown files, preferring path) to consolidate, rewrite, or archive verbatim (max 200 archived entries per proposal). Cannot be combined with targetEntryId or targetRawLine.",
 									"items":       map[string]any{"type": "string"},
 								},
 								"targetRawLine": map[string]any{
@@ -345,6 +352,14 @@ func (s *Server) Tools() []Tool {
 								"verified": map[string]any{
 									"type":        "boolean",
 									"description": "replace_entry only: when true, preserves the baseline added date and stamps `verified: YYYY-MM-DD` from the cited session date or today.",
+								},
+								"reclassifyEventReason": map[string]any{
+									"type":        "string",
+									"description": "replace_entry only: non-empty single-line reason exempting EVENT_PROTECTED when reclassifying a misclassified kind: event entry to state/procedural (or consolidating >= 2 kind: event entries into one event <= 600 B). Recorded as an [EVENT_RECLASSIFY] warning and bound into patchHash for manual apply review.",
+								},
+								"userExplicitDirective": map[string]any{
+									"type":        "boolean",
+									"description": "replace_entry only: when true, confirms the user explicitly directed promoting a status: hypothesis entry to status: verified without requiring 2 distinct sessions/dates.",
 								},
 							},
 							"required":             []string{"op", "path"},
@@ -395,7 +410,7 @@ func (s *Server) Tools() []Tool {
 		},
 		{
 			Name:        "memory_append",
-			Description: "Append one single-line memory entry to a Markdown file in the shared memory repository under the exclusive write lock, without requiring a prior memory_read or fileRevision baseline. memctl assembles the trailing [source: ...; added: ...] metadata on the server and, when path is not MEMORY.md, idempotently adds a [[link]] under ## Index in MEMORY.md in the same transaction.",
+			Description: "Append one single-line memory entry (plus optional indented detailLines) to a Markdown file in the shared memory repository under the exclusive write lock, without requiring a prior memory_read or fileRevision baseline. memctl assembles the trailing [source: ...; added: ...] metadata on the server and, when path is an active non-MEMORY.md file (cold archive paths such as notes/archive-*.md or notes/daily-work-log-YYYY-wNN.md skip root index linking), idempotently adds a [[link]] under ## Index in MEMORY.md in the same transaction. Returns optional warnings and same-file conflictCandidates.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -405,7 +420,12 @@ func (s *Server) Tools() []Tool {
 					},
 					"fact": map[string]any{
 						"type":        "string",
-						"description": "Single-line fact text, without a leading bullet or trailing [source: ...; added: ...] metadata.",
+						"description": "Single-line fact text, without a leading bullet or trailing [source: ...; added: ...] metadata. Soft warning above 600 B; hard limit 1200 B (600 B for kind: event).",
+					},
+					"detailLines": map[string]any{
+						"type":        "array",
+						"description": "Optional indented detail lines appended directly under the entry (up to 20 lines, 2048 B total).",
+						"items":       map[string]any{"type": "string"},
 					},
 					"heading": map[string]any{
 						"type":        "string",
@@ -418,7 +438,7 @@ func (s *Server) Tools() []Tool {
 					"kind": map[string]any{
 						"type":        "string",
 						"enum":        []string{"state", "event", "procedural"},
-						"description": "Optional lifecycle kind written as `kind: <kind>`: state for evolving drafts, current architecture, preferences or active constraints (rewritten in place when changed); event strictly for sealed releases, merges or incident milestones (recommended <= 600 B; later deletes and rewrites are refused with EVENT_PROTECTED); procedural for a verified recipe.",
+						"description": "Optional lifecycle kind written as `kind: <kind>`: state for evolving drafts, current architecture, preferences or active constraints (rewritten in place when changed); event strictly for sealed releases, merges or incident milestones (<= 600 B; later deletes and rewrites are refused with EVENT_PROTECTED); procedural for a verified recipe.",
 					},
 					"status": map[string]any{
 						"type":        "string",
@@ -447,6 +467,104 @@ func (s *Server) Tools() []Tool {
 				"additionalProperties": false,
 			},
 		},
+		{
+			Name:        "memory_replace",
+			Description: "Replace one existing memory entry in place under the exclusive write lock, locating it by entryId or unique targetRawLine. Preserves the original added date and custom metadata keys, deduplicate-appends the current session source URI, and returns optional warnings and same-file conflictCandidates. Refuses baseline kind: event entries (EVENT_PROTECTED) and expired entries inside their 30-day hidden period (DELETION_DEFERRED).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"path": map[string]any{
+						"type":        "string",
+						"description": "Repository-relative Markdown path.",
+					},
+					"entryId": map[string]any{
+						"type":        "string",
+						"description": "Content-stable entry id to replace (exactly one of entryId or targetRawLine is required).",
+					},
+					"targetRawLine": map[string]any{
+						"type":        "string",
+						"description": "Exact baseline bullet line to replace (exactly one of entryId or targetRawLine is required).",
+					},
+					"fact": map[string]any{
+						"type":        "string",
+						"description": "Replacement single-line fact text, without a leading bullet or hand-written [source: ...; added: ...] metadata.",
+					},
+					"detailLines": map[string]any{
+						"type":        "array",
+						"description": "Optional indented detail lines (omit to keep existing, pass [] to clear, or pass a non-empty array to replace).",
+						"items":       map[string]any{"type": "string"},
+					},
+					"until": map[string]any{
+						"type":        "string",
+						"description": "Optional expiration date (YYYY-MM-DD; omit to keep existing, pass empty string to clear).",
+					},
+					"kind": map[string]any{
+						"type":        "string",
+						"enum":        []string{"state", "procedural", "event"},
+						"description": "Optional lifecycle kind override. Baseline kind: event entries remain EVENT_PROTECTED.",
+					},
+					"status": map[string]any{
+						"type":        "string",
+						"enum":        []string{"verified", "hypothesis"},
+						"description": "Optional verification status override.",
+					},
+					"anchors": map[string]any{
+						"type":        "array",
+						"description": "Optional code anchors (omit to keep existing, pass [] to clear, or pass a non-empty array to replace).",
+						"items":       map[string]any{"type": "string"},
+					},
+					"verified": map[string]any{
+						"type":        "boolean",
+						"description": "When true, stamps verified: <today> while preserving the original added date.",
+					},
+					"base": map[string]any{
+						"type":        "string",
+						"description": "Optional fileRevision precondition (returns REVISION_MISMATCH if stale).",
+					},
+					"sid": map[string]any{
+						"type":        "string",
+						"description": "Session id of the calling agent session, copied from the source tag the host injected.",
+					},
+				},
+				"required":             []string{"path", "fact"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        "memory_delete",
+			Description: "Delete one existing memory entry and all of its detailLines under the exclusive write lock, locating it by entryId or unique targetRawLine. Enforces the 30-day hidden period (DELETION_DEFERRED) and protects kind: event entries (EVENT_PROTECTED). forceDeleteEvent is never exposed over MCP.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"path": map[string]any{
+						"type":        "string",
+						"description": "Repository-relative Markdown path.",
+					},
+					"entryId": map[string]any{
+						"type":        "string",
+						"description": "Content-stable entry id to delete (exactly one of entryId or targetRawLine is required).",
+					},
+					"targetRawLine": map[string]any{
+						"type":        "string",
+						"description": "Exact baseline bullet line to delete (exactly one of entryId or targetRawLine is required).",
+					},
+					"reason": map[string]any{
+						"type":        "string",
+						"description": "Optional single-line deletion reason recorded in the commit Reason trailer.",
+					},
+					"base": map[string]any{
+						"type":        "string",
+						"description": "Optional fileRevision precondition (returns REVISION_MISMATCH if stale).",
+					},
+					"sid": map[string]any{
+						"type":        "string",
+						"description": "Session id of the calling agent session, copied from the source tag the host injected.",
+					},
+				},
+				"required":             []string{"path"},
+				"additionalProperties": false,
+			},
+		},
 	}
 }
 
@@ -464,6 +582,7 @@ type entriesArgs struct {
 	Q                  string `json:"q"`
 	File               string `json:"file"`
 	Project            string `json:"project"`
+	Scope              string `json:"scope"`
 	IncludeTranscripts bool   `json:"includeTranscripts"`
 	Agent              string `json:"agent"`
 	Device             string `json:"device"`
@@ -545,6 +664,7 @@ type writeArgs struct {
 type appendArgs struct {
 	Path         string   `json:"path"`
 	Fact         string   `json:"fact"`
+	DetailLines  []string `json:"detailLines"`
 	Heading      string   `json:"heading"`
 	Until        string   `json:"until"`
 	Kind         string   `json:"kind"`
@@ -553,6 +673,32 @@ type appendArgs struct {
 	IndexSummary string   `json:"indexSummary"`
 	Project      string   `json:"project"`
 	SID          string   `json:"sid"`
+}
+
+// replaceArgs is the memory_replace argument object.
+type replaceArgs struct {
+	Path          string    `json:"path"`
+	EntryID       string    `json:"entryId"`
+	TargetRawLine string    `json:"targetRawLine"`
+	Fact          string    `json:"fact"`
+	DetailLines   *[]string `json:"detailLines"`
+	Until         *string   `json:"until"`
+	Kind          string    `json:"kind"`
+	Status        string    `json:"status"`
+	Anchors       *[]string `json:"anchors"`
+	Verified      bool      `json:"verified"`
+	Base          string    `json:"base"`
+	SID           string    `json:"sid"`
+}
+
+// deleteArgs is the memory_delete argument object.
+type deleteArgs struct {
+	Path          string `json:"path"`
+	EntryID       string `json:"entryId"`
+	TargetRawLine string `json:"targetRawLine"`
+	Reason        string `json:"reason"`
+	Base          string `json:"base"`
+	SID           string `json:"sid"`
 }
 
 // maxSessionArgumentBytes bounds a per-call session id. Every documented host
@@ -609,6 +755,10 @@ func (s *Server) CallTool(ctx context.Context, name string, params json.RawMessa
 		return s.memoryWrite(ctx, params)
 	case "memory_append":
 		return s.memoryAppend(ctx, params)
+	case "memory_replace":
+		return s.memoryReplace(ctx, params)
+	case "memory_delete":
+		return s.memoryDelete(ctx, params)
 	case "memory_dream_prepare":
 		return s.dreamPrepare(ctx, params)
 	case "memory_dream_propose":
@@ -867,6 +1017,7 @@ func (s *Server) memoryEntries(ctx context.Context, params json.RawMessage) (Cal
 		Device:             args.Device,
 		File:               args.File,
 		Project:            args.Project,
+		Scope:              args.Scope,
 		IncludeTranscripts: args.IncludeTranscripts,
 		From:               args.From,
 		To:                 args.To,
@@ -970,6 +1121,7 @@ func (s *Server) memoryAppend(ctx context.Context, params json.RawMessage) (Call
 			FilePath:      args.Path,
 			Heading:       args.Heading,
 			FactText:      args.Fact,
+			DetailLines:   args.DetailLines,
 			Until:         args.Until,
 			Kind:          args.Kind,
 			Status:        args.Status,
@@ -990,19 +1142,161 @@ func (s *Server) memoryAppend(ctx context.Context, params json.RawMessage) (Call
 	}
 
 	payload := struct {
-		Transaction  string             `json:"transaction"`
-		Commit       string             `json:"commit"`
-		Revision     string             `json:"revision"`
-		Sync         string             `json:"sync"`
-		IndexUpdated bool               `json:"indexUpdated"`
-		Entry        app.MemoryEntryDTO `json:"entry"`
+		Transaction        string                     `json:"transaction"`
+		Commit             string                     `json:"commit"`
+		Revision           string                     `json:"revision"`
+		Sync               string                     `json:"sync"`
+		IndexUpdated       bool                       `json:"indexUpdated"`
+		Entry              app.MemoryEntryDTO         `json:"entry"`
+		Warnings           []string                   `json:"warnings,omitempty"`
+		ConflictCandidates []app.ConflictCandidateDTO `json:"conflictCandidates,omitempty"`
 	}{
-		Transaction:  result.Result.TransactionID,
-		Commit:       result.Result.Commit,
-		Revision:     result.Result.Revision,
-		Sync:         result.Result.SyncState,
-		IndexUpdated: result.IndexUpdated,
-		Entry:        result.Entry,
+		Transaction:        result.Result.TransactionID,
+		Commit:             result.Result.Commit,
+		Revision:           result.Result.Revision,
+		Sync:               result.Result.SyncState,
+		IndexUpdated:       result.IndexUpdated,
+		Entry:              result.Entry,
+		Warnings:           result.Warnings,
+		ConflictCandidates: result.ConflictCandidates,
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return textResult(errorText(err), true), nil
+	}
+	return textResult(string(encoded), false), nil
+}
+
+// memoryReplace replaces one existing entry in place inside the repository
+// write lock.
+func (s *Server) memoryReplace(ctx context.Context, params json.RawMessage) (CallToolResult, *JSONRPCError) {
+	var args replaceArgs
+	dec := json.NewDecoder(strings.NewReader(string(params)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&args); err != nil {
+		return CallToolResult{}, &JSONRPCError{Code: codeInvalidParams, Message: "invalid arguments: " + err.Error()}
+	}
+	if strings.TrimSpace(args.Path) == "" {
+		return textResult("INVALID_ARGUMENT: path is required", true), nil
+	}
+	if strings.TrimSpace(args.Fact) == "" {
+		return textResult("INVALID_ARGUMENT: fact is required", true), nil
+	}
+	hasID := strings.TrimSpace(args.EntryID) != ""
+	hasRaw := strings.TrimSpace(args.TargetRawLine) != ""
+	if hasID == hasRaw {
+		return textResult("INVALID_ARGUMENT: exactly one of entryId or targetRawLine is required", true), nil
+	}
+	sessionID, sessionOrigin, err := s.sessionForWithOrigin(args.SID)
+	if err != nil {
+		return textResult(errorText(err), true), nil
+	}
+
+	var result app.ReplaceEntryResult
+	for attempt := 1; attempt <= writeAttempts; attempt++ {
+		result, err = s.service.ReplaceEntry(ctx, app.ReplaceEntryRequest{
+			FilePath:         args.Path,
+			EntryID:          args.EntryID,
+			TargetRawLine:    args.TargetRawLine,
+			ExpectedRevision: args.Base,
+			FactText:         args.Fact,
+			DetailLines:      args.DetailLines,
+			Until:            args.Until,
+			Kind:             args.Kind,
+			Status:           args.Status,
+			Anchors:          args.Anchors,
+			Verified:         args.Verified,
+			Agent:            s.session.Agent,
+			SessionID:        sessionID,
+			SessionOrigin:    sessionOrigin,
+			Device:           s.session.Device,
+		})
+		if err == nil || !isBusy(err) || attempt == writeAttempts {
+			break
+		}
+	}
+	if err != nil {
+		return textResult(errorText(err), true), nil
+	}
+
+	payload := struct {
+		Transaction        string                     `json:"transaction"`
+		Commit             string                     `json:"commit"`
+		Revision           string                     `json:"revision"`
+		Sync               string                     `json:"sync"`
+		Entry              app.MemoryEntryDTO         `json:"entry"`
+		Warnings           []string                   `json:"warnings,omitempty"`
+		ConflictCandidates []app.ConflictCandidateDTO `json:"conflictCandidates,omitempty"`
+	}{
+		Transaction:        result.Result.TransactionID,
+		Commit:             result.Result.Commit,
+		Revision:           result.Result.Revision,
+		Sync:               result.Result.SyncState,
+		Entry:              result.Entry,
+		Warnings:           result.Warnings,
+		ConflictCandidates: result.ConflictCandidates,
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return textResult(errorText(err), true), nil
+	}
+	return textResult(string(encoded), false), nil
+}
+
+// memoryDelete deletes one existing entry and its detailLines inside the
+// repository write lock. Unknown fields (including forceDeleteEvent) are
+// rejected strictly.
+func (s *Server) memoryDelete(ctx context.Context, params json.RawMessage) (CallToolResult, *JSONRPCError) {
+	var args deleteArgs
+	dec := json.NewDecoder(strings.NewReader(string(params)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&args); err != nil {
+		return CallToolResult{}, &JSONRPCError{Code: codeInvalidParams, Message: "invalid arguments: " + err.Error()}
+	}
+	if strings.TrimSpace(args.Path) == "" {
+		return textResult("INVALID_ARGUMENT: path is required", true), nil
+	}
+	hasID := strings.TrimSpace(args.EntryID) != ""
+	hasRaw := strings.TrimSpace(args.TargetRawLine) != ""
+	if hasID == hasRaw {
+		return textResult("INVALID_ARGUMENT: exactly one of entryId or targetRawLine is required", true), nil
+	}
+	sessionID, sessionOrigin, err := s.sessionForWithOrigin(args.SID)
+	if err != nil {
+		return textResult(errorText(err), true), nil
+	}
+
+	var result app.MutationResult
+	for attempt := 1; attempt <= writeAttempts; attempt++ {
+		result, err = s.service.RemoveEntry(ctx, app.RemoveEntryRequest{
+			FilePath:         args.Path,
+			EntryID:          args.EntryID,
+			TargetRawLine:    args.TargetRawLine,
+			ExpectedRevision: args.Base,
+			Reason:           args.Reason,
+			Agent:            s.session.Agent,
+			SessionID:        sessionID,
+			SessionOrigin:    sessionOrigin,
+			Device:           s.session.Device,
+		})
+		if err == nil || !isBusy(err) || attempt == writeAttempts {
+			break
+		}
+	}
+	if err != nil {
+		return textResult(errorText(err), true), nil
+	}
+
+	payload := struct {
+		Transaction string `json:"transaction"`
+		Commit      string `json:"commit"`
+		Revision    string `json:"revision"`
+		Sync        string `json:"sync"`
+	}{
+		Transaction: result.TransactionID,
+		Commit:      result.Commit,
+		Revision:    result.Revision,
+		Sync:        result.SyncState,
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -1109,8 +1403,8 @@ func isBusy(err error) bool {
 // for tests and for the install-time capability check.
 func ToolNames() []string {
 	names := []string{
-		"memory_append", "memory_dream_prepare", "memory_dream_propose",
-		"memory_entries", "memory_read", "memory_write",
+		"memory_append", "memory_delete", "memory_dream_prepare", "memory_dream_propose",
+		"memory_entries", "memory_read", "memory_replace", "memory_write",
 	}
 	sort.Strings(names)
 	return names

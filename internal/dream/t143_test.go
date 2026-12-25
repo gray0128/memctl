@@ -89,8 +89,18 @@ func TestPrepareRecallsRelatedExistingEntriesCoversT143(t *testing.T) {
 	if !ok {
 		t.Fatalf("the contradicted entry was not recalled: %+v", bundle.RelatedExistingEntries)
 	}
-	if bundle.RelatedExistingEntries[0].FactText != wrong.FactText {
-		t.Fatalf("the contradicted entry is not ranked first: %+v", bundle.RelatedExistingEntries)
+	// Under Wave 2, near-duplicate entries in the same project file are pinned
+	// ahead of regular BM25 recall; verify pool_timeout ranks first among
+	// non-duplicate entries.
+	firstNonDup := ""
+	for _, entry := range bundle.RelatedExistingEntries {
+		if entry.FactText != "重复条目" {
+			firstNonDup = entry.FactText
+			break
+		}
+	}
+	if firstNonDup != wrong.FactText {
+		t.Fatalf("the contradicted entry is not ranked first among non-duplicate matches: %+v", bundle.RelatedExistingEntries)
 	}
 	if _, ok := relatedByFact(bundle, "临时冻结迁移"); ok {
 		t.Fatal("an expired entry was recalled")
@@ -292,7 +302,7 @@ func TestProposeFilesChannelStillWorksCoversT143(t *testing.T) {
 	service, bundle := prepareFixture(t)
 	fact := "发布只推标签"
 	line := assembledLine(bundle, []int{0}, fact)
-	input := proposeInput(bundle, []int{0}, fact, "# Memory\n\n## Index\n- [[topic]]\n- [[notes/release]]\n", "# Release\n"+line+"\n")
+	input := proposeInput(bundle, []int{0}, fact, "# Memory\n\n## Index\n- [[topic]]\n- [[notes/release]] — release notes\n", "# Release\n"+line+"\n")
 	if _, err := service.ProposeLocal(context.Background(), input); err != nil {
 		t.Fatalf("files[] proposal: %v", err)
 	}

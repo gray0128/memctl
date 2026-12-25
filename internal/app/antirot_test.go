@@ -106,8 +106,9 @@ func TestSessionSortsByEffectiveRecencyAndTriggersStaleAnchorDreamHint(t *testin
 	writeFile(t, service, ctx, "notes/alpha.md", strings.Join([]string{
 		"# Alpha",
 		"",
-		"- Older added but recently verified [source: agent://d/c/s1; added: 2026-01-01; verified: 2026-12-15; anchors: cmd/missing.go]",
+		"- Older added but recently verified [source: agent://d/c/s1; added: 2026-01-01; verified: 2026-12-15]",
 		"- Newer added unverified [source: agent://d/c/s2; added: 2026-11-01]",
+		"- Entry with stale anchor [source: agent://d/c/s3; added: 2026-12-16; anchors: cmd/missing.go]",
 		"",
 	}, "\n"))
 
@@ -131,8 +132,12 @@ func TestSessionSortsByEffectiveRecencyAndTriggersStaleAnchorDreamHint(t *testin
 	}
 	olderIdx := strings.Index(out.Body, "Older added but recently verified")
 	newerIdx := strings.Index(out.Body, "Newer added unverified")
+	staleIdx := strings.Index(out.Body, "[STALE_ANCHOR: cmd/missing.go] [notes/alpha.md] Entry with stale anchor")
 	if olderIdx < 0 || newerIdx < 0 || olderIdx > newerIdx {
 		t.Fatalf("expected verified:2026-12-15 entry sorted ahead of added:2026-11-01:\n%s", out.Body)
+	}
+	if staleIdx < 0 || staleIdx < newerIdx {
+		t.Fatalf("expected stale-anchor entry sorted after valid entries with [STALE_ANCHOR] prefix:\n%s", out.Body)
 	}
 	if !strings.Contains(out.Body, "[agent-memory] dream:") || !strings.Contains(out.Body, doctor.CodeStaleCodeAnchor) {
 		t.Fatalf("expected STALE_CODE_ANCHOR dream hint in volatile tail:\n%s", out.Body)

@@ -35,11 +35,25 @@ export function isTerminalProposal(status) {
   return status === 'ready' || status === 'applied' || status === 'stale' || status === 'failed'
 }
 
-// canApply reports whether a proposal is ready to confirm. A stale, failed or
-// already applied proposal is never applyable again.
+// canApply reports whether a proposal is ready to confirm. A stale, failed,
+// target-drifted or already applied proposal is never applyable again.
+// A proposal with headDrifted=true and targetDrifted=false remains applyable.
 export function canApply(proposal, readOnly) {
   if (readOnly) return false
+  if (proposal && proposal.targetDrifted === true) return false
   return Boolean(proposal && proposal.status === 'ready' && proposal.patchHash && proposal.proposalId)
+}
+
+// proposalDriftBadge describes the derived drift state of a ready proposal.
+export function proposalDriftBadge(proposal) {
+  if (!proposal || proposal.status !== 'ready') return null
+  if (proposal.targetDrifted === true) {
+    return { tone: 'stale', label: '目标文件已变更' }
+  }
+  if (proposal.headDrifted === true) {
+    return { tone: 'info', label: 'HEAD 已推进（可安全应用）' }
+  }
+  return null
 }
 
 // applyPayload quotes exactly the reviewed proposal and its patch hash.

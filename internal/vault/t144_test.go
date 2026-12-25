@@ -110,6 +110,60 @@ func TestT144DetailFenceIsAttachedWholeOrNotAtAll(t *testing.T) {
 	}
 }
 
+func TestT144NormalizeDetailLinePreventsFenceAndHeadingCorruption(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"plain subline  ", "  plain subline"},
+		{"  already indented", "  already indented"},
+		{"\ttab indented", "\ttab indented"},
+		{"\t```", "\t```"},
+		{"```", "    ```"},
+		{"  ```go", "    ```go"},
+		{"   ~~~", "    ~~~"},
+		{"# Heading", "    # Heading"},
+		{"  ## Subheading", "    ## Subheading"},
+	}
+	for _, tc := range cases {
+		if got := vault.NormalizeDetailLine(tc.in); got != tc.want {
+			t.Fatalf("NormalizeDetailLine(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	raw := strings.Join([]string{
+		"# Topic",
+		"",
+		"- Owner entry [source: agent://d/c/s1; added: 2026-12-24; kind: state]",
+		vault.NormalizeDetailLine("```bash"),
+		vault.NormalizeDetailLine("# verify health"),
+		vault.NormalizeDetailLine("curl -fsS http://127.0.0.1:8080/health"),
+		"- Protected event [source: agent://d/c/s2; added: 2026-12-24; kind: event]",
+		"",
+	}, "\n")
+	parsed := vault.ParseFile("notes/a.md", "", []byte(raw))
+	if len(parsed.Entries) != 2 {
+		t.Fatalf("entries = %d, want 2: %+v", len(parsed.Entries), parsed.Entries)
+	}
+	if len(parsed.Entries[0].DetailLines) != 3 {
+		t.Fatalf("owner DetailLines = %#v, want 3 lines", parsed.Entries[0].DetailLines)
+	}
+	if parsed.Entries[1].Heading != "Topic" || !parsed.Entries[1].IsEvent() {
+		t.Fatalf("subsequent entry corrupted: %+v", parsed.Entries[1])
+	}
+	without, ok := parsed.WithoutEntry(parsed.Entries[0])
+	if !ok {
+		t.Fatal("WithoutEntry failed")
+	}
+	if strings.Contains(without, "```") || strings.Contains(without, "# verify health") {
+		t.Fatalf("dangling detail line left after WithoutEntry:\n%s", without)
+	}
+	reparsed := vault.ParseFile("notes/a.md", "", []byte(without))
+	if len(reparsed.Entries) != 1 || reparsed.Entries[0].FactText != "Protected event" {
+		t.Fatalf("entries after WithoutEntry = %+v\n%s", reparsed.Entries, without)
+	}
+}
+
 func TestT144BlockEditsRemoveWholeBlock(t *testing.T) {
 	content := "# T\r\n\r\n- One\r\n  step a\r\n  step b\r\n- Two\r\n"
 	parsed := vault.ParseFile("notes/a.md", "", []byte(content))
