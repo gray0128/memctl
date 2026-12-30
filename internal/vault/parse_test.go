@@ -440,3 +440,32 @@ func TestExtractCodeAnchors(t *testing.T) {
 		t.Fatalf("ExtractCodeAnchors() =\n got: %v\nwant: %v", got, want)
 	}
 }
+
+func TestExtractCodeAnchorsRejectsNonSHABacktickRefsAndScopedPackages(t *testing.T) {
+	entry := vault.MemoryEntry{
+		Anchors: []string{
+			"pkg/svc.go#KeepSym@v1.2.0",
+			"src/explicit.go#Fn@d91e8f0",
+			"!internal/old.go",
+		},
+		FactText: "CI uses `Swatinem/rust-cache@v2`, `actions/checkout@v4`, `pgsty/oink@v1.9.0`, " +
+			"`@scope/pkg`, `@opencode-ai/plugin`, `@scope/pkg@1.0.0`, `src/foo.go@main`, " +
+			"`src/foo.go@deadbe`, and real `src/foo.go#Fn@d91e8f0` plus `README.md@0123456789abcdef`.",
+		DetailLines: []string{
+			"  also ignore `actions/setup-go@v5` and `@types/node`, keep `internal/app/session.go@deadbeef0123`",
+		},
+	}
+
+	got := vault.ExtractCodeAnchors(entry)
+	want := []string{
+		"pkg/svc.go#KeepSym@v1.2.0",
+		"src/explicit.go#Fn@d91e8f0",
+		"!internal/old.go",
+		"src/foo.go#Fn@d91e8f0",
+		"README.md@0123456789abcdef",
+		"internal/app/session.go@deadbeef0123",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ExtractCodeAnchors() =\n got: %v\nwant: %v", got, want)
+	}
+}

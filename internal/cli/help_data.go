@@ -265,6 +265,14 @@ var helpRootData = helpRoot{
 			),
 		},
 		{
+			Name:    "AGENT_MEMORY_INSTRUCTIONS",
+			Default: "full",
+			Description: loc(
+				"Embedded instruction profile injected by `start` and `context`: `full`, `minimal`, or `none`. Precedence: `--instructions` > `AGENT_MEMORY_INSTRUCTIONS` > `$STATE/config.json` (`{\"instructions\": \"...\"}`) > `full`.",
+				"`start` 与 `context` 注入的内嵌指引档位：`full`、`minimal` 或 `none`。优先级：`--instructions` > `AGENT_MEMORY_INSTRUCTIONS` > `$STATE/config.json`（`{\"instructions\": \"...\"}`）> `full`。",
+			),
+		},
+		{
 			Name: "DSH_HOOK_SESSION_ID",
 			Description: loc(
 				"DSH hook session id fallback when no explicit --sid or AGENT_MEMORY_SID is set.",
@@ -867,11 +875,11 @@ var helpCommandData = []helpCommand{
 	},
 	{
 		Name:    "start",
-		Usage:   []string{"memctl start [--agent NAME] [--sid ID] [--stdin] [--json] [--agy]"},
+		Usage:   []string{"memctl start [--agent NAME] [--sid ID] [--stdin] [--json] [--agy] [--instructions full|minimal|none]"},
 		Summary: loc("SessionStart hook: sync and inject context.", "SessionStart Hook：同步并注入上下文。"),
 		Description: loc(
-			"SessionStart Hook. Runs a bounded sync, builds the memory context and writes it to stdout. Plain text is the default; `--json` emits the hookSpecificOutput envelope for SessionStart; `--agy` emits the Antigravity injectSteps envelope. Diagnostics go to stderr, so stdout contains only context or one JSON object.",
-			"SessionStart Hook。执行有界同步，构建记忆上下文并写入 stdout。默认输出纯文本；`--json` 输出 SessionStart 的 hookSpecificOutput envelope；`--agy` 输出 Antigravity 的 injectSteps envelope。诊断写入 stderr，stdout 只包含上下文或单个 JSON 对象。",
+			"SessionStart Hook. Checks a 30s local sync freshness fast-path (returning `sync=cached` when already synced and HEAD is unchanged), uses bounded 2.5s single-flight lock coalescing when a remote sync is in flight, builds the metadata-projected memory context (16 KiB total / 12 unrelated index lines; single-root 6 KiB & 15 items project dashboard or multi-root pointer-only summary), and writes it to stdout. Plain text is the default; `--json` emits the hookSpecificOutput envelope for SessionStart; `--agy` emits the Antigravity injectSteps envelope. Diagnostics go to stderr, so stdout contains only context or one JSON object.",
+			"SessionStart Hook。先检查 30 秒本机同步新鲜度快速路径（已同步且 HEAD 未变时直接输出 `sync=cached`），远端同步并发冲突时采用 2.5 秒有界单飞等待合并，随后按只读元数据投影构建记忆上下文（总上限 16 KiB / 12 条无关索引；单工作区 6 KiB 与 15 条项目仪表盘，多工作区输出仅指针摘要）并写入 stdout。默认输出纯文本；`--json` 输出 SessionStart 的 hookSpecificOutput envelope；`--agy` 输出 Antigravity 的 injectSteps envelope。诊断写入 stderr，stdout 只包含上下文或单个 JSON 对象。",
 		),
 		Flags: []helpItem{
 			{Name: "--agent", Value: "NAME", Description: loc("Agent name for session identity.", "用于会话身份的 Agent 名称。")},
@@ -879,6 +887,7 @@ var helpCommandData = []helpCommand{
 			{Name: "--stdin", Description: loc("Read at most 1 MiB of Hook JSON. Invalid JSON exits 2.", "读取最多 1 MiB 的 Hook JSON。JSON 无效时返回 2。")},
 			{Name: "--json", Description: loc("Emit the SessionStart hookSpecificOutput envelope.", "输出 SessionStart 的 hookSpecificOutput envelope。")},
 			{Name: "--agy", Description: loc("Emit the Antigravity injectSteps envelope (outputs `{\"injectSteps\":[]}` when skipping a subagent/workflow invocation unless AGENT_MEMORY_INCLUDE_SUBAGENTS=1).", "输出 Antigravity 的 injectSteps envelope（未设 `AGENT_MEMORY_INCLUDE_SUBAGENTS=1` 且为子智能体或工作流调用时跳过并输出 `{\"injectSteps\":[]}`）。")},
+			{Name: "--instructions", Value: "MODE", Description: loc("Embedded instructions profile: `full` (default), `minimal` (compact safety boundary + `--sid`/skill pointer), or `none` (omit embedded block; `$STATE/INSTRUCTIONS.md` still applies). Overrides `AGENT_MEMORY_INSTRUCTIONS` and `$STATE/config.json`.", "内嵌指引档位：`full`（默认）、`minimal`（精简安全边界与 `--sid`/Skill 提示）或 `none`（省略内嵌块，`$STATE/INSTRUCTIONS.md` 仍生效）。优先于 `AGENT_MEMORY_INSTRUCTIONS` 与 `$STATE/config.json`。")},
 		},
 		Output: []localizedText{
 			loc("Plain text context, or one JSON object with --json/--agy. No Git output on stdout.", "纯文本上下文，或带 `--json`/`--agy` 的单个 JSON 对象。stdout 不混入 Git 输出。"),
@@ -900,7 +909,7 @@ var helpCommandData = []helpCommand{
 	},
 	{
 		Name:    "context",
-		Usage:   []string{"memctl context [--once] [--agent NAME] [--sid ID] [--stdin] [--json]"},
+		Usage:   []string{"memctl context [--once] [--agent NAME] [--sid ID] [--stdin] [--json] [--instructions full|minimal|none]"},
 		Summary: loc("UserPromptSubmit hook: sync and inject context.", "UserPromptSubmit Hook：同步并注入上下文。"),
 		Description: loc(
 			"UserPromptSubmit Hook. Runs the same synchronization flow as start and injects context for the current turn. `--once` suppresses repeated body output after a successful injection in this session, but the sync still runs. The JSON envelope uses the UserPromptSubmit event name.",
@@ -912,6 +921,7 @@ var helpCommandData = []helpCommand{
 			{Name: "--sid", Value: "ID", Description: loc("Session id; same fallback order as start.", "会话 ID；回退顺序与 start 相同。")},
 			{Name: "--stdin", Description: loc("Read at most 1 MiB of Hook JSON. Invalid JSON exits 2.", "读取最多 1 MiB 的 Hook JSON。JSON 无效时返回 2。")},
 			{Name: "--json", Description: loc("Emit the UserPromptSubmit hookSpecificOutput envelope.", "输出 UserPromptSubmit 的 hookSpecificOutput envelope。")},
+			{Name: "--instructions", Value: "MODE", Description: loc("Embedded instructions profile: `full` (default), `minimal`, or `none`. Same precedence as start (`--instructions` > `AGENT_MEMORY_INSTRUCTIONS` > `$STATE/config.json` > `full`).", "内嵌指引档位：`full`（默认）、`minimal` 或 `none`。优先级与 start 一致（`--instructions` > `AGENT_MEMORY_INSTRUCTIONS` > `$STATE/config.json` > `full`）。")},
 		},
 		Output: []localizedText{
 			loc("Context text, one JSON object with --json, or empty stdout with --once after a successful injection.", "上下文文本；带 `--json` 时为单个 JSON 对象；成功注入后带 `--once` 时 stdout 可为空。"),
@@ -1151,11 +1161,12 @@ var helpCommandData = []helpCommand{
 			"memctl dream --list [--limit N]",
 			"memctl dream --show ID",
 			"memctl dream --apply ID --patch-hash HASH",
+			"memctl dream --prune [--older-than DUR] [--wrote-memory] [--empty-project] [--low-signal] [--all] [--dry-run] [--json]",
 		},
-		Summary: loc("Prepare, propose, list, show or apply a Dreaming proposal.", "准备、提交、列举、查看或应用 Dreaming 提案。"),
+		Summary: loc("Prepare, propose, list, show, apply a Dreaming proposal, or prune unconsumed corpus cache.", "准备、提交、列举、查看、应用 Dreaming 提案，或清理未消费语料缓存。"),
 		Description: loc(
-			"`--prepare` is the local path of the current agent session: it refreshes the calling session digest, sweeps the local host session stores, locks the baseline without needing a remote, runs the same static scan as doctor, returns `MEMORY.md` and project-associated files in full while summarizing other topic files (`--include-all-files` returns all files in full), and returns up to 12 unconsumed session digests of the current project first (each turn may carry bounded `toolOutcomes` evidence) together with up to 20 `relatedExistingEntries` to check against them, writing the batch as a snapshot. The agent then returns `--propose --stdin`, preferably with structured `operations[]` (`append_entry`, `replace_entry`, `delete_entry`, `archive_entries`, supporting `targetEntryIds` multi-target consolidation and lossless archiving, optional `sessionIndices` on `replace_entry`, and `detailLines`) that memctl applies to the baseline itself, or with the new facts and the whole target files; `reviewedSessionIndices` can also mark reviewed sessions that yielded no new facts as consumed (either alongside `operations[]`/`files[]` or alone as a review-only proposal). memctl validates the session indices (or baseline target provenance when `sessionIndices` is omitted on `replace_entry`), assembles the authoritative `[source: ...; added: ...]` line itself, compares it byte for byte against those files, and persists a ready `local-agent` proposal. `--list` prints persisted proposals. `--show` prints one. `--apply` applies exactly the reviewed proposal whose patch hash matches; it does not call the model again, and a stale baseline is rejected. Five modes are mutually exclusive; only `--apply` writes the main repository, and only after the user confirms.",
-			"`--prepare` 是本地当前 Agent 会话路径：刷新调用会话自身的摘要、补扫本机宿主会话目录、在不依赖远端的前提下固定基线、执行与 `doctor` 相同的静态扫描，默认完整返回 `MEMORY.md` 与当前项目关联主题文件（其余主题文件只返回标题与行数摘要，传入 `--include-all-files` 可返回全库正文），并按当前项目优先返回最多 12 个未消费的会话摘要（回合可附带有界的 `toolOutcomes` 工具结果证据）和最多 20 条待核验的 `relatedExistingEntries`，同时把本批会话写成快照。当前 Agent 接着用 `--propose --stdin` 提交，优先使用由 memctl 自行作用到基线的结构化 `operations[]`（`append_entry`、`replace_entry`、`delete_entry`、`archive_entries`，支持 `targetEntryIds` 多条目归并与无损冷归档、`replace_entry` 省略 `sessionIndices` 继承基线来源以及 `detailLines` 详情子行），也可提交新事实与整份目标文件；还可传入 `reviewedSessionIndices` 将已审阅但无新产出的会话一并标为已消费（可与 `operations[]`/`files[]` 联用，或单独提交纯审阅提案）。memctl 校验会话下标（或校验基线目标来源）、自行拼装权威的 `[source: ...; added: ...]` 行并与这些文件逐字比对，然后保存 `local-agent` 的 `ready` 提案。`--list` 列出已保存提案，`--show` 查看单个提案。`--apply` 只应用 patch hash 匹配的已审阅提案，不重新调用模型，旧基线会被拒绝。五种模式互斥，只有 `--apply` 写主仓库，而且必须由用户确认。",
+			"`--prepare` is the local path of the current agent session: it refreshes the calling session digest, sweeps the local host session stores, locks the baseline without needing a remote, runs the same static scan as doctor, returns `MEMORY.md` and project-associated files in full while summarizing other topic files (`--include-all-files` returns all files in full), and returns up to 12 unconsumed session digests of the current project first (preferring sessions with `wroteMemoryInSession == false`; each turn may carry bounded `toolOutcomes` evidence) together with up to 20 `relatedExistingEntries` to check against them, writing the batch as a snapshot. The agent then returns `--propose --stdin`, preferably with structured `operations[]` (`append_entry`, `replace_entry`, `delete_entry`, `archive_entries`, supporting `targetEntryIds` multi-target consolidation and lossless archiving, optional `sessionIndices` on `replace_entry`, and `detailLines`) that memctl applies to the baseline itself, or with the new facts and the whole target files; `reviewedSessionIndices` can also mark reviewed sessions that yielded no new facts as consumed (either alongside `operations[]`/`files[]` or alone as a review-only proposal). memctl validates the session indices (or baseline target provenance when `sessionIndices` is omitted on `replace_entry`), assembles the authoritative `[source: ...; added: ...]` line itself, compares it byte for byte against those files, and persists a ready `local-agent` proposal. `--list` prints persisted proposals. `--show` prints one. `--apply` applies exactly the reviewed proposal whose patch hash matches; it does not call the model again, and a stale baseline is rejected. `--prune` deterministically deletes unconsumed digests in `$STATE/repos/<repoId>/cache/corpus/` matching the supplied filters (requiring at least one filter, preserving consumed audit records, and never touching the main repository). Six modes are mutually exclusive; only `--apply` writes the main repository, and only after the user confirms.",
+			"`--prepare` 是本地当前 Agent 会话路径：刷新调用会话自身的摘要、补扫本机宿主会话目录、在不依赖远端的前提下固定基线、执行与 `doctor` 相同的静态扫描，默认完整返回 `MEMORY.md` 与当前项目关联主题文件（其余主题文件只返回标题与行数摘要，传入 `--include-all-files` 可返回全库正文），并按当前项目优先返回最多 12 个未消费的会话摘要（同项目桶内优先选取 `wroteMemoryInSession == false` 的会话；回合可附带有界的 `toolOutcomes` 工具结果证据）和最多 20 条待核验的 `relatedExistingEntries`，同时把本批会话写成快照。当前 Agent 接着用 `--propose --stdin` 提交，优先使用由 memctl 自行作用到基线的结构化 `operations[]`（`append_entry`、`replace_entry`、`delete_entry`、`archive_entries`，支持 `targetEntryIds` 多条目归并与无损冷归档、`replace_entry` 省略 `sessionIndices` 继承基线来源以及 `detailLines` 详情子行），也可提交新事实与整份目标文件；还可传入 `reviewedSessionIndices` 将已审阅但无新产出的会话一并标为已消费（可与 `operations[]`/`files[]` 联用，或单独提交纯审阅提案）。memctl 校验会话下标（或校验基线目标来源）、自行拼装权威的 `[source: ...; added: ...]` 行并与这些文件逐字比对，然后保存 `local-agent` 的 `ready` 提案。`--list` 列出已保存提案，`--show` 查看单个提案。`--apply` 只应用 patch hash 匹配的已审阅提案，不重新调用模型，旧基线会被拒绝。`--prune` 按指定筛选条件确定性清理 `$STATE/repos/<repoId>/cache/corpus/` 中尚未消费的会话摘要（至少需指定一个筛选条件，保留已消费审计记录，不修改主仓库）。六种模式互斥，只有 `--apply` 写主仓库，而且必须由用户确认。",
 		),
 		Flags: []helpItem{
 			{Name: "--prepare", Description: loc("Print the local prepare bundle: baseline, static findings, memory files and up to 12 unconsumed session digests. Does not need a remote.", "输出本地准备包：基线、静态诊断、记忆文件与最多 12 个未消费会话摘要。不要求远端。")},
@@ -1171,24 +1182,32 @@ var helpCommandData = []helpCommand{
 			{Name: "--show", Value: "ID", Description: loc("Print a persisted proposal as JSON.", "以 JSON 输出已保存的提案。")},
 			{Name: "--apply", Value: "ID", Description: loc("Apply a reviewed proposal through the managed transaction.", "通过受管事务应用已审阅的提案。")},
 			{Name: "--patch-hash", Value: "HASH", Description: loc("Fixed diff hash from --show. Required with --apply.", "来自 `--show` 的固定 Diff 哈希。与 `--apply` 一起使用时必填。")},
+			{Name: "--prune", Description: loc("Deterministically prune unconsumed digests from the local corpus cache. Requires at least one filter (--older-than, --wrote-memory, --empty-project, --low-signal, or --all); bare --prune returns INVALID_ARGUMENT.", "确定性清理本地语料缓存中未消费的会话摘要。至少需指定一个筛选条件（`--older-than`、`--wrote-memory`、`--empty-project`、`--low-signal` 或 `--all`）；无筛选条件时返回 `INVALID_ARGUMENT`。")},
+			{Name: "--older-than", Value: "DUR", Description: loc("Only with --prune. Match unconsumed digests at least DUR old (e.g. `7d`, `24h`); intersected with any category filter.", "仅用于 `--prune`。匹配距今不少于 DUR（如 `7d`、`24h`）的未消费摘要；与类别筛选条件取交集。")},
+			{Name: "--wrote-memory", Description: loc("Only with --prune. Match unconsumed digests whose session already wrote memory (`wroteMemoryInSession == true`).", "仅用于 `--prune`。匹配会话内已写过记忆（`wroteMemoryInSession == true`）的未消费摘要。")},
+			{Name: "--empty-project", Description: loc("Only with --prune. Match unconsumed digests without a resolved project root (`cwdBase` or `cwdKey` empty).", "仅用于 `--prune`。匹配缺少项目归属（`cwdBase` 或 `cwdKey` 为空）的未消费摘要。")},
+			{Name: "--low-signal", Description: loc("Only with --prune. Match unconsumed <= 1 turn, zero-tool, zero-outcome digests that did not write memory.", "仅用于 `--prune`。匹配不超过 1 回合、无工具调用、无 `toolOutcomes` 且未写记忆的未消费摘要。")},
+			{Name: "--all", Description: loc("Only with --prune. Match all unconsumed digests (consumed audit tombstones remain preserved).", "仅用于 `--prune`。匹配全部未消费摘要（已消费审计记录仍保留）。")},
+			{Name: "--dry-run", Description: loc("Only with --prune. Report matched counts and IDs without deleting any files.", "仅用于 `--prune`。仅返回命中计数与摘要 ID，不删除文件。")},
 			{Name: "--json", Description: loc("Print JSON. Every mode already prints JSON; the flag documents the intent.", "输出 JSON。各模式本来就输出 JSON，该选项只用于表明意图。")},
 		},
 		Input: []localizedText{
 			loc("`--propose` reads `DreamProposeInput` as JSON from stdin, bounded to 8 MiB: `baseHead`, `baseRevision`, optional `reviewedSessionIndices` (session indices reviewed with no new facts to mark consumed on apply), and either `operations` (at most 30 structured changes: `append_entry` with `path`, `fact`, `sessionIndices` and optional `heading`, `detailLines`, `until`, `kind`, `status`, `anchors`, `indexSummary`; `replace_entry` with `path`, `fact`, optional `sessionIndices`, `heading`, `detailLines`, `until`, `kind`, `status`, `anchors`, `verified`, `reclassifyEventReason`, `userExplicitDirective`, `indexSummary`, and either `targetEntryId`/`targetRawLine` or `targetEntryIds`; `delete_entry` with `path`, `targetEntryId` or `targetRawLine` and optional `reason`; `archive_entries` with archive `path`, `targetEntryIds`, and optional `heading`, moving up to 200 entries per proposal verbatim), `newMemories` (at most 30 candidates with `kind`, `targetPath`, `fact`, `sessionIndices`, optional `until` and `rationale`) plus `files` (the whole target content of every create or update), or `reviewedSessionIndices` alone for a review-only proposal. `operations` combined with `files` or `newMemories` is INVALID_ARGUMENT. Unknown fields are rejected.", "`--propose` 从 stdin 读取 JSON 形式的 `DreamProposeInput`，上限 8 MiB：`baseHead`、`baseRevision`、可选的 `reviewedSessionIndices`（已审阅但无新产出的会话下标，在应用时一并标为已消费），以及 `operations`（最多 30 条结构化变更：`append_entry` 含 `path`、`fact`、`sessionIndices` 与可选的 `heading`、`detailLines`、`until`、`kind`、`status`、`anchors`、`indexSummary`；`replace_entry` 含 `path`、`fact`、可选的 `sessionIndices`、`heading`、`detailLines`、`until`、`kind`、`status`、`anchors`、`verified`、`reclassifyEventReason`、`userExplicitDirective`、`indexSummary`，以及 `targetEntryId`/`targetRawLine` 或 `targetEntryIds`；`delete_entry` 含 `path`、`targetEntryId` 或 `targetRawLine` 与可选的 `reason`；`archive_entries` 含冷归档路径 `path`、`targetEntryIds` 与可选 `heading`，单提案最多无损迁移 200 条），`newMemories`（最多 30 条候选，含 `kind`、`targetPath`、`fact`、`sessionIndices`、可选的 `until` 与 `rationale`）加 `files`（每个新增或更新目标的完整内容），或单独提交 `reviewedSessionIndices` 作为纯审阅提案。`operations` 与 `files` 或 `newMemories` 同时提交时返回 `INVALID_ARGUMENT`。未知字段会被拒绝。"),
 		},
 		Output: []localizedText{
-			loc("the prepare bundle for --prepare; JSON proposal for --propose or --show; `{proposals}` for --list; or the apply result for --apply.", "`--prepare` 输出准备包，`--propose` 与 `--show` 输出 JSON 提案，`--list` 输出 `{proposals}`，`--apply` 输出应用结果。"),
+			loc("the prepare bundle for --prepare; JSON proposal for --propose or --show; `{proposals}` for --list; the apply result for --apply; or `{scanned, matched, removed, dryRun, removedIds?}` for --prune.", "`--prepare` 输出准备包，`--propose` 与 `--show` 输出 JSON 提案，`--list` 输出 `{proposals}`，`--apply` 输出应用结果，`--prune` 输出 `{scanned, matched, removed, dryRun, removedIds?}`。"),
 		},
 		ExitCodes: []helpExit{
-			{Code: 0, Meaning: loc("Proposal prepared, proposed, listed, shown or applied.", "提案已准备、提交、列举、查看或应用。")},
+			{Code: 0, Meaning: loc("Proposal prepared, proposed, listed, shown, applied, or corpus cache pruned.", "提案已准备、提交、列举、查看、应用，或语料缓存已清理。")},
 			{Code: 1, Meaning: loc("UNSUPPORTED, NO_REPO, dirty repository, PROPOSAL_STALE, INVALID_ARGUMENT, DELETION_DEFERRED, EVENT_PROTECTED or invalid apply.", "UNSUPPORTED、NO_REPO、仓库脏、PROPOSAL_STALE、INVALID_ARGUMENT、DELETION_DEFERRED、EVENT_PROTECTED 或应用无效。")},
-			{Code: 2, Meaning: loc("No mode, multiple modes, a mode-specific flag used outside its mode, missing --patch-hash, non-positive --limit or --max-bytes, or unknown argument.", "没有提供模式、同时提供多个模式、模式专用选项用在了其他模式、缺少 `--patch-hash`、`--limit` 或 `--max-bytes` 非正数或存在未知选项。")},
+			{Code: 2, Meaning: loc("No mode, multiple modes, a mode-specific flag used outside its mode, missing --patch-hash, invalid --older-than, non-positive --limit or --max-bytes, or unknown argument.", "没有提供模式、同时提供多个模式、模式专用选项用在了其他模式、缺少 `--patch-hash`、`--older-than` 无效、`--limit` 或 `--max-bytes` 非正数或存在未知选项。")},
 		},
 		Examples: []helpExample{
 			{Command: "memctl dream --prepare --json", Note: loc("Collect the current project's sessions for a local proposal; no remote needed.", "为本地提案收集当前项目的会话，不需要远端。")},
 			{Command: "memctl dream --propose --stdin < proposal.json", Note: loc("Submit structured operations[] (or the distilled facts and target files); memctl assembles the source line.", "提交结构化 `operations[]`（或提炼事实与目标文件）；`source` 行由 memctl 拼装。")},
 			{Command: "memctl dream --list --limit 20", Note: loc("List the persisted proposals before choosing one to apply.", "列出已保存提案，再决定应用哪一个。")},
 			{Command: "memctl dream --apply PROPOSAL_ID --patch-hash HASH", Note: loc("Apply exactly the reviewed proposal.", "仅应用已审阅的提案。")},
+			{Command: "memctl dream --prune --wrote-memory --low-signal --older-than 7d --dry-run --json", Note: loc("Preview pruning low-value unconsumed digests older than 7 days without modifying the memory repository.", "预览清理超过 7 天的已写记忆或低信号未消费摘要，不修改主记忆仓库。")},
 		},
 		Notes: []localizedText{
 			loc("The local path needs no model API key: the current agent session is the model. Its prepare bundle carries session digests into that session's context, so only start it when that transfer is acceptable.", "本地路径不需要模型 API Key，当前 Agent 会话就是模型。准备包会把会话摘要送入该会话的上下文，仅在你接受这一传输时使用。"),

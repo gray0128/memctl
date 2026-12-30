@@ -194,7 +194,7 @@ func TestSessionProjectDashboardExcludesKindEvent(t *testing.T) {
 }
 
 func TestSessionDreamHint(t *testing.T) {
-	seedDigest := func(t *testing.T, cache *corpus.Cache, sid string, updatedAt time.Time, consumedBy string, consumedTurns int, turnCount int) {
+	seedDigestFor := func(t *testing.T, cache *corpus.Cache, sid string, updatedAt time.Time, consumedBy string, consumedTurns int, turnCount int, cwdBase, cwdKey string) {
 		t.Helper()
 		turns := make([]corpus.Turn, turnCount)
 		for i := range turns {
@@ -207,8 +207,8 @@ func TestSessionDreamHint(t *testing.T) {
 			SourceTag:     "agent://dev/claude-code/" + sid,
 			Date:          updatedAt.UTC().Format("2006-01-02"),
 			UpdatedAt:     updatedAt.UTC().Format(time.RFC3339),
-			CwdBase:       "memctl",
-			CwdKey:        "sha256:proj",
+			CwdBase:       cwdBase,
+			CwdKey:        cwdKey,
 			ConsumedBy:    consumedBy,
 			ConsumedTurns: consumedTurns,
 			Turns:         turns,
@@ -223,16 +223,24 @@ func TestSessionDreamHint(t *testing.T) {
 		t0 := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 		service.SetClock(fixedClock(t, t0))
 
+		projDir := filepath.Join(t.TempDir(), "memctl")
+		if err := os.MkdirAll(projDir, 0o700); err != nil {
+			t.Fatalf("mkdir projDir: %v", err)
+		}
+		projRoot := corpus.ResolveProjectRoot(ctx, git.Run, projDir)
+		projBase := corpus.CwdBase(projRoot)
+		projKey := corpus.CwdKey(projRoot)
+
 		cache := corpus.OpenCache(service.StateDir(), config.RepoID(service.RepoPath()))
 		for i := 1; i <= 4; i++ {
-			seedDigest(t, cache, fmt.Sprintf("fresh-%d", i), t0.Add(-time.Hour), "", 0, 1)
+			seedDigestFor(t, cache, fmt.Sprintf("fresh-%d", i), t0.Add(-time.Hour), "", 0, 1, projBase, projKey)
 		}
 		// Non-qualifying digests: expired, empty turns, and fully consumed.
-		seedDigest(t, cache, "expired", t0.Add(-corpus.CorpusStateTTL-time.Minute), "", 0, 1)
-		seedDigest(t, cache, "empty", t0.Add(-time.Hour), "", 0, 0)
-		seedDigest(t, cache, "consumed-full", t0.Add(-time.Hour), "dp-1", 2, 2)
+		seedDigestFor(t, cache, "expired", t0.Add(-corpus.CorpusStateTTL-time.Minute), "", 0, 1, projBase, projKey)
+		seedDigestFor(t, cache, "empty", t0.Add(-time.Hour), "", 0, 0, projBase, projKey)
+		seedDigestFor(t, cache, "consumed-full", t0.Add(-time.Hour), "dp-1", 2, 2, projBase, projKey)
 
-		out, err := service.PrepareSession(ctx, SessionOptions{Agent: "claude", SessionID: "s-4"})
+		out, err := service.PrepareSession(ctx, SessionOptions{Agent: "claude", SessionID: "s-4", Cwd: projDir})
 		if err != nil {
 			t.Fatalf("PrepareSession (<5): %v", err)
 		}
@@ -241,20 +249,30 @@ func TestSessionDreamHint(t *testing.T) {
 		}
 
 		// Incremental digest (ConsumedTurns > 0 && len(Turns) > ConsumedTurns) counts as the 5th.
-		seedDigest(t, cache, "consumed-incremental", t0.Add(-30*time.Minute), "dp-1", 1, 2)
+		seedDigestFor(t, cache, "consumed-incremental", t0.Add(-30*time.Minute), "dp-1", 1, 2, projBase, projKey)
 
-		out, err = service.PrepareSession(ctx, SessionOptions{Agent: "claude", SessionID: "s-5"})
+		out, err = service.PrepareSession(ctx, SessionOptions{Agent: "claude", SessionID: "s-5", Cwd: projDir})
 		if err != nil {
 			t.Fatalf("PrepareSession (==5): %v", err)
 		}
-		want := "[agent-memory] dream: 5 unconsumed session(s) ready (>= 5 sessions, >= 24h since last apply); run 'memctl dream --prepare'\n"
+		want := "[agent-memory] dream: 5 unconsumed session(s) for memctl ready (>= 5 sessions, >= 24h since last apply); run 'memctl dream --prepare'\n"
 		if !strings.HasSuffix(out.Body, want) {
 			t.Fatalf("expected dream hint suffix %q, got:\n%s", want, out.Body)
 		}
 
+		// When no single project resolves (e.g. host config dir), hint falls back to global count.
+		globalOut, err := service.PrepareSession(ctx, SessionOptions{Agent: "claude", SessionID: "s-global", Cwd: "/Users/dev/.gemini/config"})
+		if err != nil {
+			t.Fatalf("PrepareSession (global): %v", err)
+		}
+		wantGlobal := "[agent-memory] dream: 5 unconsumed session(s) ready (>= 5 sessions, >= 24h since last apply); run 'memctl dream --prepare'\n"
+		if !strings.HasSuffix(globalOut.Body, wantGlobal) {
+			t.Fatalf("expected global dream hint suffix %q, got:\n%s", wantGlobal, globalOut.Body)
+		}
+
 		// Disabling corpus suppresses the unconsumed-session hint.
 		t.Setenv("AGENT_MEMORY_CORPUS", "0")
-		disabledOut, err := service.PrepareSession(ctx, SessionOptions{Agent: "claude", SessionID: "s-disabled"})
+		disabledOut, err := service.PrepareSession(ctx, SessionOptions{Agent: "claude", SessionID: "s-disabled", Cwd: projDir})
 		if err != nil {
 			t.Fatalf("PrepareSession (corpus disabled): %v", err)
 		}
@@ -269,9 +287,17 @@ func TestSessionDreamHint(t *testing.T) {
 		t0 := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 		service.SetClock(fixedClock(t, t0))
 
+		projDir := filepath.Join(t.TempDir(), "memctl")
+		if err := os.MkdirAll(projDir, 0o700); err != nil {
+			t.Fatalf("mkdir projDir: %v", err)
+		}
+		projRoot := corpus.ResolveProjectRoot(ctx, git.Run, projDir)
+		projBase := corpus.CwdBase(projRoot)
+		projKey := corpus.CwdKey(projRoot)
+
 		cache := corpus.OpenCache(service.StateDir(), config.RepoID(service.RepoPath()))
 		for i := 1; i <= 5; i++ {
-			seedDigest(t, cache, fmt.Sprintf("sess-%d", i), t0.Add(-time.Hour), "", 0, 1)
+			seedDigestFor(t, cache, fmt.Sprintf("sess-%d", i), t0.Add(-time.Hour), "", 0, 1, projBase, projKey)
 		}
 
 		proposal := proposeLocalWithOps(t, service, t0, dream.DreamOperation{
@@ -286,7 +312,7 @@ func TestSessionDreamHint(t *testing.T) {
 
 		// Even with AGENT_MEMORY_CORPUS=0 and 5 unconsumed sessions, ready proposal hint wins.
 		t.Setenv("AGENT_MEMORY_CORPUS", "0")
-		readyOut, err := service.PrepareSession(ctx, SessionOptions{Agent: "claude", SessionID: "s-ready"})
+		readyOut, err := service.PrepareSession(ctx, SessionOptions{Agent: "claude", SessionID: "s-ready", Cwd: projDir})
 		if err != nil {
 			t.Fatalf("PrepareSession (ready): %v", err)
 		}
@@ -301,11 +327,11 @@ func TestSessionDreamHint(t *testing.T) {
 		}
 		t.Setenv("AGENT_MEMORY_CORPUS", "1")
 		for i := 1; i <= 5; i++ {
-			seedDigest(t, cache, fmt.Sprintf("after-%d", i), t0.Add(22*time.Hour), "", 0, 1)
+			seedDigestFor(t, cache, fmt.Sprintf("after-%d", i), t0.Add(22*time.Hour), "", 0, 1, projBase, projKey)
 		}
 
 		service.SetClock(fixedClock(t, t0.Add(23*time.Hour)))
-		cooldownOut, err := service.PrepareSession(ctx, SessionOptions{Agent: "claude", SessionID: "s-23h"})
+		cooldownOut, err := service.PrepareSession(ctx, SessionOptions{Agent: "claude", SessionID: "s-23h", Cwd: projDir})
 		if err != nil {
 			t.Fatalf("PrepareSession (23h): %v", err)
 		}
@@ -314,11 +340,11 @@ func TestSessionDreamHint(t *testing.T) {
 		}
 
 		service.SetClock(fixedClock(t, t0.Add(24*time.Hour)))
-		elapsedOut, err := service.PrepareSession(ctx, SessionOptions{Agent: "claude", SessionID: "s-24h"})
+		elapsedOut, err := service.PrepareSession(ctx, SessionOptions{Agent: "claude", SessionID: "s-24h", Cwd: projDir})
 		if err != nil {
 			t.Fatalf("PrepareSession (24h): %v", err)
 		}
-		if !strings.Contains(elapsedOut.Body, "[agent-memory] dream: 10 unconsumed session(s) ready") {
+		if !strings.Contains(elapsedOut.Body, "[agent-memory] dream: 10 unconsumed session(s) for memctl ready") {
 			t.Fatalf("expected dream hint after 24h:\n%s", elapsedOut.Body)
 		}
 	})
@@ -328,6 +354,14 @@ func TestSessionDreamHint(t *testing.T) {
 		ctx := context.Background()
 		t0 := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 		repoID := config.RepoID(service.RepoPath())
+
+		projDir := filepath.Join(t.TempDir(), "memctl")
+		if err := os.MkdirAll(projDir, 0o700); err != nil {
+			t.Fatalf("mkdir projDir: %v", err)
+		}
+		projRoot := corpus.ResolveProjectRoot(ctx, git.Run, projDir)
+		projBase := corpus.CwdBase(projRoot)
+		projKey := corpus.CwdKey(projRoot)
 
 		storeDir := dream.OpenStore(service.StateDir(), repoID).Dir()
 		if err := os.MkdirAll(storeDir, 0o700); err != nil {
@@ -350,11 +384,11 @@ func TestSessionDreamHint(t *testing.T) {
 
 		cache := corpus.OpenCache(service.StateDir(), repoID)
 		for i := 1; i <= 5; i++ {
-			seedDigest(t, cache, fmt.Sprintf("fallback-%d", i), t0.Add(12*time.Hour), "", 0, 1)
+			seedDigestFor(t, cache, fmt.Sprintf("fallback-%d", i), t0.Add(12*time.Hour), "", 0, 1, projBase, projKey)
 		}
 
 		service.SetClock(fixedClock(t, t0.Add(20*time.Hour)))
-		suppressed, err := service.PrepareSession(ctx, SessionOptions{Agent: "claude", SessionID: "s-fallback-20h"})
+		suppressed, err := service.PrepareSession(ctx, SessionOptions{Agent: "claude", SessionID: "s-fallback-20h", Cwd: projDir})
 		if err != nil {
 			t.Fatalf("PrepareSession (20h): %v", err)
 		}
@@ -363,11 +397,11 @@ func TestSessionDreamHint(t *testing.T) {
 		}
 
 		service.SetClock(fixedClock(t, t0.Add(24*time.Hour)))
-		allowed, err := service.PrepareSession(ctx, SessionOptions{Agent: "claude", SessionID: "s-fallback-24h"})
+		allowed, err := service.PrepareSession(ctx, SessionOptions{Agent: "claude", SessionID: "s-fallback-24h", Cwd: projDir})
 		if err != nil {
 			t.Fatalf("PrepareSession (24h): %v", err)
 		}
-		if !strings.Contains(allowed.Body, "[agent-memory] dream: 5 unconsumed session(s) ready") {
+		if !strings.Contains(allowed.Body, "[agent-memory] dream: 5 unconsumed session(s) for memctl ready") {
 			t.Fatalf("expected hint after 24h from CreatedAt fallback:\n%s", allowed.Body)
 		}
 
@@ -376,7 +410,7 @@ func TestSessionDreamHint(t *testing.T) {
 		if err := os.Remove(filepath.Join(repo, vault.EntryPointName)); err != nil {
 			t.Fatalf("remove MEMORY.md: %v", err)
 		}
-		noRepoOut, err := service.PrepareSession(ctx, SessionOptions{Agent: "claude", SessionID: "s-norepo"})
+		noRepoOut, err := service.PrepareSession(ctx, SessionOptions{Agent: "claude", SessionID: "s-norepo", Cwd: projDir})
 		if err != nil {
 			t.Fatalf("PrepareSession (norepo): %v", err)
 		}
@@ -396,6 +430,14 @@ func TestDriftedReadyProposalSkippedLockFreeAndMarkedReadOnly(t *testing.T) {
 	service.SetClock(fixedClock(t, t0))
 
 	repoID := config.RepoID(service.RepoPath())
+	projDir := filepath.Join(t.TempDir(), "memctl")
+	if err := os.MkdirAll(projDir, 0o700); err != nil {
+		t.Fatalf("mkdir projDir: %v", err)
+	}
+	projRoot := corpus.ResolveProjectRoot(ctx, git.Run, projDir)
+	projBase := corpus.CwdBase(projRoot)
+	projKey := corpus.CwdKey(projRoot)
+
 	cache := corpus.OpenCache(service.StateDir(), repoID)
 	for i := 1; i <= 5; i++ {
 		if err := cache.Save(corpus.Digest{
@@ -405,8 +447,8 @@ func TestDriftedReadyProposalSkippedLockFreeAndMarkedReadOnly(t *testing.T) {
 			SourceTag:     fmt.Sprintf("agent://dev/antigravity/drift-sess-%d", i),
 			Date:          t0.Format("2006-01-02"),
 			UpdatedAt:     t0.Add(-time.Hour).Format(time.RFC3339),
-			CwdBase:       "memctl",
-			CwdKey:        "sha256:proj",
+			CwdBase:       projBase,
+			CwdKey:        projKey,
 			Turns:         []corpus.Turn{{User: "u", Assistant: "a"}},
 		}); err != nil {
 			t.Fatalf("save digest %d: %v", i, err)
@@ -437,7 +479,7 @@ func TestDriftedReadyProposalSkippedLockFreeAndMarkedReadOnly(t *testing.T) {
 	}
 
 	// BaseHead == HEAD: hint surfaces ready proposal and HeadDrifted is false.
-	outMatched, err := service.PrepareSession(ctx, SessionOptions{Agent: "antigravity", SessionID: "s-matched"})
+	outMatched, err := service.PrepareSession(ctx, SessionOptions{Agent: "antigravity", SessionID: "s-matched", Cwd: projDir})
 	if err != nil {
 		t.Fatalf("PrepareSession (matched): %v", err)
 	}
@@ -478,6 +520,7 @@ func TestDriftedReadyProposalSkippedLockFreeAndMarkedReadOnly(t *testing.T) {
 	outDrifted, err := service.PrepareSession(ctx, SessionOptions{
 		Agent:           "antigravity",
 		SessionID:       "s-drifted",
+		Cwd:             projDir,
 		NonBlockingLock: true,
 	})
 	if err != nil {
@@ -489,7 +532,7 @@ func TestDriftedReadyProposalSkippedLockFreeAndMarkedReadOnly(t *testing.T) {
 	if strings.Contains(outDrifted.Body, "ready proposal(s) pending review") {
 		t.Fatalf("drifted ready proposal should be skipped in hint:\n%s", outDrifted.Body)
 	}
-	if !strings.Contains(outDrifted.Body, "unconsumed session(s) ready") {
+	if !strings.Contains(outDrifted.Body, "unconsumed session(s) for memctl ready") {
 		t.Fatalf("expected unconsumed session hint after skipping drifted proposal:\n%s", outDrifted.Body)
 	}
 

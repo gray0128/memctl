@@ -123,7 +123,7 @@ jobs:
 
       - name: Run lightweight repo gates
         run: |
-          go test ./internal/app -count=1 -run '^Test(GoSourcesAreGofmtFormatted|StatusMarkdownCharBudget|CheckStatusCharBudgetBoundary|NextRoundScriptEnforcesStatusBudget|IntegrationShardManifestMatchesTests)$'
+          go test ./internal/app -count=1 -run '^Test(GoSourcesAreGofmtFormatted|StatusMarkdownCharBudget|CheckStatusCharBudgetBoundary|NextRoundScriptEnforcesStatusBudget|IntegrationShardManifestMatchesTests|SkillMarkdownByteBudget|CheckSkillByteBudgetBoundary)$'
           python3 -c 'import ast, sys; [ast.parse(open(p, "rb").read(), filename=p) for p in sys.argv[1:]]' skills/memctl-curation/scripts/*.py
 
   web:

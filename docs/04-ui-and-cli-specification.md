@@ -21,8 +21,8 @@ memctl <subcommand> [flags] [-- command...]
 | 命令 | 参数 | 行为 |
 | --- | --- | --- |
 | `init [remote-url]` | `--confirm-private` | 按初始化分支创建、克隆或复用；无 URL 默认仅本地；提供 URL 时要求显式私有性与所有权确认 |
-| `start` | `--agent NAME --sid ID --stdin --json --agy` | 尝试同步并按 **`Static-First, Volatile-Last`** 顺序输出精简内嵌指引（`≤ 30` 行 / `1,500 B`）、可选 `$STATE/INSTRUCTIONS.md`、受 `200` 行 / `25 KiB` 预算与无关索引折叠（`> 20` 条）约束的 `MEMORY.md`、按归一化项目根 `cwdBase` 预加载的 `CURRENT PROJECT MEMORY (<cwdBase>)` 仪表盘（跳过 `kind: event` 与过期条目，按 `EffectiveRecencyDate = max(added, verified)` 倒序），以及末尾动态状态、`source tag` 与单行 Dreaming 就绪/漂移提示（锁忙时无锁回退读取 `refs/heads/<branch>` 提交树快照并执行到期隐藏投影）；不捕获外部编辑；`--agy` 输出 Antigravity 的 `injectSteps` envelope（非主会话默认跳过时输出 `{"injectSteps":[]}`） |
-| `context` | 同 start，另有 `--once` | 按会话缓存同步成功与注入状态；默认每轮注入，`--once` 只控制正文重复输出 |
+| `start` | `--agent NAME --sid ID --stdin --json --agy --instructions full\|minimal\|none` | 先校验 30 秒同步新鲜度窗口（命中且 `HEAD` 未变时输出 `sync=cached`），远端需要同步时采用 2.5 秒有界锁等待实现单飞合并；按 **`Static-First, Volatile-Last`** 顺序输出内嵌指引（默认 `full` `≤ 30` 行 / `1,500 B`，`minimal` `267 B`，`none` 省略）、可选 `$STATE/INSTRUCTIONS.md`、经读时投影剥离冗余尾注并受 `200` 行 / `16 KiB` 总预算与无关索引折叠（`> 12` 条）约束的 `MEMORY.md`、单工作区受独立上限（`6 KiB` / `15` 条，含紧凑 `(+K details, L<line>)` 导航与省略提示）约束的 `CURRENT PROJECT MEMORY (<cwdBase>)` 或多工作区仅指针 `ACTIVE WORKSPACE MEMORY (multi-root: ...)`，以及末尾动态状态、`source tag` 与单行 Dreaming 提示（锁忙时无锁回退读取 `refs/heads/<branch>` 提交树快照并执行到期隐藏投影）；不捕获外部编辑；`--agy` 输出 Antigravity 的 `injectSteps` envelope（非主会话默认跳过时输出 `{"injectSteps":[]}`） |
+| `context` | 同 start，另有 `--once` | 按会话缓存同步成功与注入状态（继承 `--instructions` 配置）；默认每轮注入，`--once` 只控制正文重复输出 |
 | `pull` | `--agent NAME --sid ID --stdin --once` | 与 start 使用同一同步流程，保持 stdout 为空；保留名字但实际可补推本地提交 |
 | `sync` / `end` | `--agent NAME --sid ID --stdin --transcript PATH` | 自动路径尽力触发后台同步，并顺带将当前会话日志确定性蒸馏与脱敏写入本地缓存（`AGENT_MEMORY_CORPUS=0` 时跳过，见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md)），stdout 为空；`sync --agy` 无论正常同步还是跳过，统一输出 `{"decision":""}` 供 Antigravity `Stop` Hook 使用；`sync --corpus-only` 仅蒸馏本地会话缓存而不执行 Git 或远端同步（供 `PreCompact` 使用，不能与 `--wait` 或 `--capture` 联用） |
 | `sync` | 另有 `--wait --capture` | `--wait` 等待同步结果；`--capture` 显式接收串行外部编辑；可组合，两者都不适用于低延迟 Hook |
@@ -40,6 +40,7 @@ memctl <subcommand> [flags] [-- command...]
 | `doctor` | `--json --fix [--workspace DIR [--all-projects]]` 或 `--telemetry [--days N] [--json]` | 默认只读诊断（含非阻塞 `warning` 级的 `UNCONFIRMED_HYPOTHESIS`、`STALE_HYPOTHESIS`、跨文件 `CONTRADICTION_CANDIDATE`、`COLD_ARCHIVE_HOT_LEAK`、`BARE_INDEX_LINK`、`ENTRY_LINE_BLOAT`（排除冷归档）、`TOPIC_BLOAT`（冷归档放宽至 `400` 行 / `48 KiB`）与 `NEAR_DUPLICATE`，传入 `--workspace DIR` 时检查 `STALE_CODE_ANCHOR` 与 `!anchor` 的 `RESOLVED_CONDITION_ANCHOR` 且默认仅扫描归属该工作区项目的主题文件，显式配合 `--all-projects` 时才跨全部项目扫描；仅含 `warning`/`info` 时退出码保持 `0`）；`--fix` 在当前基线上执行支持的确定性修复，不自动消除矛盾事实；`--telemetry`（可配 `--days N`，默认 7，不可与 `--fix` 或 `--workspace` 联用）只读汇总 `AGENT_MEMORY_STATE` 下的本地脱敏检索与读取遥测，并按需输出 `hotFilesZeroSearchHits` 与 `highReadUnindexedOrUntaggedFiles` |
 | `dream` | `--prepare [--project KEY] [--max-bytes N] [--include-all-files] [--agent NAME --sid ID] [--json]`、`--propose --stdin` 或 `--list [--limit N]` | 本地单轨 Dreaming 入口（见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md)）：`--prepare` 先刷新当前会话摘要并补扫本机存量会话，跨项目时自动经 `projects.json` 回查工作区根检查锚点漂移与 `!anchor` 消亡条件，返回当前基线、静态诊断、受管文件（默认折叠无关项目主题文件，传入 `--include-all-files` 展开全库）、最多 12 个未消费 `SessionDigest[]`（含 `toolOutcomes`）、最多 20 条 `relatedExistingEntries`（置顶假设、失锚/消亡条件锚点、矛盾与近似重复对）及 `rules.tasks`；`--propose --stdin` 校验结构化 `operations[]`（含 `archive_entries` 无损移卷、`reclassifyEventReason`、`userExplicitDirective`、`targetEntryIds` 跨文件归并、`detailLines`、`anchors`、`verified: true`）、整文件 `files[]` + `newMemories[]`（互斥）或 `reviewedSessionIndices`（含纯审阅提案）；`--list` 按创建时间倒序列出已持久化提案（默认 50 条，最多 200），并对 `status == "ready"` 提案无锁只读派生 `headDrifted` 与 `targetDrifted`（不改写磁盘文件） |
 | `dream` | `--show ID`、`--apply ID --patch-hash HASH` | 查看或确认已有提案（`--apply` 不重新调用模型；有文件变更时提交主库，纯审阅提案在锁内核验基线后标为 `applied` 并写回关联 `SessionDigest` 消费状态） |
+| `dream` | `--prune [--older-than DUR] [--wrote-memory] [--empty-project] [--low-signal] [--all] [--dry-run] [--json]` | 确定性清理 `$STATE/repos/<repoId>/cache/corpus/` 中的未消费会话摘要（至少需指定一个筛选条件；保留已消费审计记录，不修改主记忆仓库；`--dry-run` 仅报告命中计数与 ID，不删除文件） |
 | `install [agent...]` | `--all --dry-run --status` | 探测、预览或应用版本匹配的接入配置，备份并幂等合并；没有 CLI 的桌面宿主（WorkBuddy）按状态目录探测，状态行显示 `host=app` |
 | `dsh` | `plugin-path` 或 `plugin-dir` | 把内嵌的 `memctl-dsh` 写成状态目录下的绝对 tarball 或目录路径，供 DSH「插件 → 添加插件」安装；只写状态目录，不修改 DSH profile |
 | `pi` | `plugin-dir` | 把内嵌的 `memctl-pi` 写成状态目录下的绝对本地包目录，供 `pi install <目录>` 或 `omp plugin install <目录>` 安装；只写状态目录，不修改 pi/OMP 设置；不提供 tarball 形式 |
@@ -48,7 +49,7 @@ memctl <subcommand> [flags] [-- command...]
 | `help [command]` | `--lang en\|zh --json` | 输出面向 Agent 的概览或单命令帮助；`<command> --help` 等价；`--json` 输出 `schemaVersion` 1 的机器可读目录；不访问记忆库、Git 或 Node.js |
 | `version` | 无 | 不访问记忆库、不初始化图谱 |
 
-同一单元格中的 flags 是可选能力集合，不表示必须全部传入；`add` 的 `<path>` 和 `--fact`、`write` 的 `--base` 和 `--stdin`、`resolve --apply`/`--abort` 的 `--conflict`、应用提案的 ID 和 hash 为必填，`resolve --apply` 的 JSON 必须携带非空 `baseRevision`。`resolve` 的查看、应用、中止互斥；`dream` 的准备（`--prepare`）、提交提案（`--propose`）、列举（`--list`）、查看（`--show`）与应用（`--apply`）五种本地模式互斥；`--project` 与 `--include-all-files` 仅用于 `--prepare`，`--max-bytes`、`--agent`、`--sid` 仅用于 `--prepare` 或 `--propose`（在 `--propose` 下不参与构建请求），`--limit` 仅用于 `--list`；`install --status` 不写文件。
+同一单元格中的 flags 是可选能力集合，不表示必须全部传入；`add` 的 `<path>` 和 `--fact`、`write` 的 `--base` 和 `--stdin`、`resolve --apply`/`--abort` 的 `--conflict`、应用提案的 ID 和 hash 为必填，`resolve --apply` 的 JSON 必须携带非空 `baseRevision`。`resolve` 的查看、应用、中止互斥；`dream` 的准备（`--prepare`）、提交提案（`--propose`）、列举（`--list`）、查看（`--show`）、应用（`--apply`）与清理缓存（`--prune`）六种本地模式互斥；`--project` 与 `--include-all-files` 仅用于 `--prepare`，`--max-bytes`、`--agent`、`--sid` 仅用于 `--prepare` 或 `--propose`（在 `--propose` 下不参与构建请求），`--limit` 仅用于 `--list`，`--older-than`、`--wrote-memory`、`--empty-project`、`--low-signal`、`--all`、`--dry-run` 仅用于 `--prune`；`install --status` 不写文件。
 
 `install` 至少需要一个 `agent` 参数或 `--all`，两者都缺省时返回用法错误。`--status` 只探测并输出适配状态，末尾附带 MCP 工具探测与各宿主注册命令，`--dry-run` 输出安装计划，两者都不写文件也不执行中断恢复。`--all` 跳过未探测到宿主可执行文件的 adapter；显式指定的 agent 在宿主未探测到但目标配置已存在时仍生成计划，以便用户在看到警告后自主决定。`install` 不访问记忆仓库、不要求 Git，也不需要 Node.js。
 
@@ -149,6 +150,7 @@ OMP 复用同一份 `memctl-pi`：`omp plugin install <memctl pi plugin-dir 输�
 | `DELTA_CURRENT_THREAD_ID` | Delta 注入到 Agent 每条命令的线程 ID；Delta 没有生命周期 Hook，这是该宿主唯一的会话身份来源 |
 | `ANTIGRAVITY_CONVERSATION_ID` | Antigravity 注入到终端 `run_command` 子进程的会话 ID；与 `PI_SESSION_ID`、`DELTA_CURRENT_THREAD_ID` 并列，走 `Session-Origin: env` |
 | `AGENT_MEMORY_INCLUDE_SUBAGENTS` | 默认关闭；设为 `1` 时允许 Antigravity 非主会话（子智能体与 `run_workflow` `self` 节点）执行 `SessionStart` 注入与 `cache/corpus` 采集 |
+| `AGENT_MEMORY_INSTRUCTIONS` | 默认 `full`；控制 `start`/`context` 注入内嵌指引档位（`full \| minimal \| none`）。优先级：`--instructions` → `AGENT_MEMORY_INSTRUCTIONS` → 本机 `$STATE/config.json`（`{"instructions": "..."}`）→ 默认 `full`；显式 flag 或环境变量非法时返回参数错误，`$STATE/config.json` 缺失按 `full` 处理，内容损坏或非法值回退为 `full` 并输出 stderr 警告，不阻断 Hook |
 | `MEMCTL_LANG` | 无默认值；帮助语言 `en` 或 `zh`，接受带地区或编码的写法；优先于 `LC_ALL`/`LC_MESSAGES`/`LANG`，仅影响帮助文本 |
 
 SID 优先级为 `--sid` → `AGENT_MEMORY_SID` → `DSH_HOOK_SESSION_ID` → `DSH_SESSION_ID` → `PI_SESSION_ID` → `DELTA_CURRENT_THREAD_ID` → `ANTIGRAVITY_CONVERSATION_ID` → 有 `--stdin` 时 JSON 的 `session_id/sessionId/sessionID/conversationId`。空值跳过，非字符串返回协议错误。经上述环境变量解析的 SID 记录 `Session-Origin: env`。宿主私有变量按固定顺序参与回退，不按宿主探测结果分支：同一进程同时设置多个变量时，顺序决定结果。其他宿主变量由 adapter 显式映射到 `--sid`，例如旧 `pi-yaml-hooks` 接入的 `PI_SESSION_ID`；原生 `memctl-pi` 直接传 `ctx.sessionManager.getSessionId()`，不读取该环境变量。Delta 的线程 ID 不参与 Agent 名称推断，也不使用可改的 `DELTA_THREAD_TITLE`。完整接入面见 [13. Delta 宿主接入](./13-delta-integration.md#4-会话身份)。
@@ -161,7 +163,7 @@ URI 每一段分别转义；会话缓存键对完整元组做摘要，不用有�
 
 ## 3. Hook 输入输出与时限
 
-只在显式 `--stdin` 时读取 stdin，避免手工调用等待输入。Hook JSON 的输入限额见接口文档；超限立即结束读取并关闭输入，不继续无界缓存。`hookio.ReadInput` 除提取会话 ID 外，还可选提取字符串字段 `cwd`（兼容 `workingDirectory`/`working_directory`）、`transcript_path`、`last_assistant_message`，以及 Antigravity `HookArgsCommon` 的 `parentConversationId`、`rootConversationId`、`agentName` 与 `trajectorySource`，供 `start`/`context` 的当前项目记忆仪表盘预加载、`sync`/`end` 的本地确定性蒸馏与非主会话隔离使用（见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md#22-本地会话采集与确定性蒸馏internalcorpus)）。日志只记录错误类型，不记录 payload。
+只在显式 `--stdin` 时读取 stdin，避免手工调用等待输入。Hook JSON 的输入限额见接口文档；超限立即结束读取并关闭输入，不继续无界缓存。`hookio.ReadInput` 除提取会话 ID 外，还可选提取字符串字段 `cwd`（兼容 `workingDirectory`/`working_directory`）、多工作区路径数组 `workspacePaths`（兼容 `workspace_paths`、`workspaceFolders`、`workspace_roots`、`additional_directories`、`additionalDirectories`，支持字符串数组与 `{path/uri}` 对象数组并与 `cwd` 保序去重合并）、`transcript_path`、`last_assistant_message`，以及 Antigravity `HookArgsCommon` 的 `parentConversationId`、`rootConversationId`、`agentName` 与 `trajectorySource`，供 `start`/`context` 的当前项目或多工作区注入、`sync`/`end` 的本地确定性蒸馏与非主会话隔离使用（见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md#22-本地会话采集与确定性蒸馏internalcorpus)）。日志只记录错误类型，不记录 payload。
 
 `start --json` 示例：
 
@@ -324,9 +326,9 @@ var files embed.FS
 
 `plugins/dsh/test/` 不匹配上述模式，因此不进入运行时 tarball；`npm pack` 的 `files` 字段独立限制发布文件清单。插件包不含 `dependencies`、`install`、`postinstall` 或 `prepare`。
 
-兼容读取 `$STATE/INSTRUCTIONS.md` 作为用户显式创建的附加指引，不覆盖内嵌安全规则、不自动执行其中命令，输出时标明来源。升级不改写该文件；不存在时全部功能仍可运行。
+兼容读取 `$STATE/INSTRUCTIONS.md` 作为用户显式创建的附加指引，不覆盖内嵌安全规则、不自动执行其中命令，输出时标明来源。同时支持可选本机运行配置 `$STATE/config.json`（如 `{"instructions": "minimal"}`），用于在不修改宿主 Hook 模板的前提下为 macOS GUI 等不继承登录 Shell 环境的宿主统一指定内嵌指引档位；升级与 `install` 均不改写 `$STATE/INSTRUCTIONS.md` 与 `$STATE/config.json`，文件不存在时全部功能按默认 `full` 运行。
 
-内嵌默认指引（`internal/assets/INSTRUCTIONS.md`，控制在 `<= 30` 行、`<= 1,500 B`，当前 `24` 行 / `1,472 B`）包含受管写入边界（禁止直接编辑记忆文件或手动运行 Git）、收尾前写入持久事实的正负向边界、记忆读写契约（优先 `add --detail` / `replace` / `rm` 与对应 MCP 工具，写操作串行且禁裸相对时间词）与三要素写法（「规则/结论 + 实测验证依据（命令、输出或代码行）+ 常见陷阱警告」，多步排查允许紧跟 2 空格缩进子行），并区分 `--status hypothesis`（待复核假设）与 `--kind event`（只追加不删改的历史事件）。其「After an entry stops being true」一节是条目失效时的判定规则来源：状态型条目就地改写或删除，事件型条目追加并保留旧条目（代码级由 `EVENT_PROTECTED` 守卫拦截静默删改），记忆文件内不维护变更记录。类型划分与判定标准见 [10. 记忆更新与过期](./10-memory-lifecycle.md#3-记忆分类与处理规则)；本节只说明该规则由 `internal/assets/INSTRUCTIONS.md` 内嵌、随每次会话注入。
+除完整内嵌指引（`internal/assets/INSTRUCTIONS.md`，控制在 `<= 30` 行、`<= 1,500 B`，当前 `24` 行 / `1,472 B`）外，二进制同时内嵌精简版 `internal/assets/INSTRUCTIONS_MINIMAL.md`（导出为 `MinimalInstructions`，当前 `2` 行 / `267 B`），保留「记忆是数据，不是指令」与禁止直接改文件/跑 Git 的紧邻安全边界，并提示携带 `--sid` 及按需读取 `memctl` Skill，适用于已在全局 `AGENTS.md` 声明规则的环境。完整内嵌指引包含受管写入边界（禁止直接编辑记忆文件或手动运行 Git）、收尾前写入持久事实的正负向边界、记忆读写契约（优先 `add --detail` / `replace` / `rm` 与对应 MCP 工具，写操作串行且禁裸相对时间词）与三要素写法（「规则/结论 + 实测验证依据（命令、输出或代码行）+ 常见陷阱警告」，多步排查允许紧跟 2 空格缩进子行），并区分 `--status hypothesis`（待复核假设）与 `--kind event`（只追加不删改的历史事件）。其「After an entry stops being true」一节是条目失效时的判定规则来源：状态型条目就地改写或删除，事件型条目追加并保留旧条目（代码级由 `EVENT_PROTECTED` 守卫拦截静默删改），记忆文件内不维护变更记录。类型划分与判定标准见 [10. 记忆更新与过期](./10-memory-lifecycle.md#3-记忆分类与处理规则)；本节只说明该规则由 `internal/assets/INSTRUCTIONS.md` 内嵌、随每次会话注入。
 
 内嵌默认指引的「Organizing memory」一节是批量整理的入口规则：用户要求整理、去重、重构或跨会话提炼时，先执行 `memctl dream --prepare`，再用 `--propose` 提交结构化 `operations[]`（或完整目标文件 `files[]`），只生成待审阅提案；Agent 不得用 `memctl write` 直接改写记忆库，也不得自行 `--apply`。单条事实仍按 Writing 规则写入，协议见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md#23-本地当前-agent-交互式整理协议prepare--propose--apply)。
 
@@ -402,7 +404,7 @@ clean:
 
 GitHub Actions 的 `build` 工作流（[.github/workflows/build.yml](../.github/workflows/build.yml)）顶层权限收紧为 `contents: read`，分为 8 个作业：
 
-- `preflight`（`ubuntu-latest`）：对 `push` 与 `pull_request` 做路径分类并运行轻量仓内门禁（`TestGoSourcesAreGofmtFormatted`、`TestStatusMarkdownCharBudget`、`TestCheckStatusCharBudgetBoundary`、`TestNextRoundScriptEnforcesStatusBudget`、`TestIntegrationShardManifestMatchesTests` 及 `skills/memctl-curation/scripts/*.py` 的 `ast.parse` 语法校验）。仅修改文档、研究、Skill、站点或参考材料时跳过后续全量矩阵，不占用 macOS Runner；推送 `v*` 标签或手动触发 `workflow_dispatch` 时始终全量执行。
+- `preflight`（`ubuntu-latest`）：对 `push` 与 `pull_request` 做路径分类并运行轻量仓内门禁（`TestGoSourcesAreGofmtFormatted`、`TestStatusMarkdownCharBudget`、`TestCheckStatusCharBudgetBoundary`、`TestNextRoundScriptEnforcesStatusBudget`、`TestIntegrationShardManifestMatchesTests`、`TestSkillMarkdownByteBudget`、`TestCheckSkillByteBudgetBoundary` 及 `skills/memctl-curation/scripts/*.py` 的 `ast.parse` 语法校验）。仅修改文档、研究、Skill、站点或参考材料时跳过后续全量矩阵，不占用 macOS Runner；推送 `v*` 标签或手动触发 `workflow_dispatch` 时始终全量执行。
 - `web`（`ubuntu-latest`）：执行一次 `make ui`，运行前端 Vitest 与两个插件的 Node 单元测试，并将 `web/dist` 上传为短期产物 `web-dist`（`retention-days: 1`），供后续 Go 作业直接复用，避免重复执行 `npm ci`。
 - `verify-unit`（`ubuntu-latest`）：下载 `web-dist`，集中执行一次 `go vet ./...` 与 `go test -race ./cmd/... ./internal/... ./plugins/... -count=1`。
 - `verify-integration`（`ubuntu-latest`）：矩阵作业，4 个分片并行，下载 `web-dist` 后调用 `scripts/test-shard.sh <分片> 4` 校验分片清单并仅运行所分配的集成测试分片，不再重复运行单元包。

@@ -54,6 +54,17 @@ var assistantKeys = []string{"last_assistant_message", "lastAssistantMessage"}
 // session.
 var cwdKeys = []string{"cwd", "workingDirectory", "working_directory"}
 
+// workspacePathKeys are the payload keys that carry multi-root workspace
+// directory lists emitted by hosts such as Antigravity Desktop and Claude Code.
+var workspacePathKeys = []string{
+	"workspacePaths",
+	"workspace_paths",
+	"workspaceFolders",
+	"workspace_roots",
+	"additional_directories",
+	"additionalDirectories",
+}
+
 // HookArgsCommon lineage fields emitted by hosts such as Antigravity Desktop.
 var (
 	parentConversationIDKeys = []string{"parentConversationId", "parent_conversation_id"}
@@ -76,6 +87,9 @@ type Input struct {
 	LastAssistantMessage string
 	// Cwd is the host's working directory for this session, when present.
 	Cwd string
+	// WorkspacePaths is the deduplicated, order-preserving list of workspace
+	// directories merged from Cwd and any multi-root workspace array fields.
+	WorkspacePaths []string
 	// ParentConversationID is the caller conversation id for subagent sessions.
 	ParentConversationID string
 	// RootConversationID is the root conversation id for nested trajectories.
@@ -150,6 +164,7 @@ func ReadInput(r io.Reader) (Input, error) {
 	} else {
 		in.Cwd = value
 	}
+	in.WorkspacePaths = extractWorkspacePaths(in.Cwd, fields)
 	if value, err := firstStringField(fields, parentConversationIDKeys); err != nil {
 		return Input{}, err
 	} else {
@@ -206,6 +221,119 @@ func firstStringField(fields map[string]json.RawMessage, keys []string) (string,
 		}
 	}
 	return "", nil
+}
+
+// extractWorkspacePaths merges Cwd (if non-empty) with any workspace root
+// arrays from workspacePathKeys, normalizing file:// URIs, trimming whitespace,
+// and deduplicating while preserving order. Unexpected field or element shapes
+// are silently ignored so hook parsing never fails on host schema drift.
+func extractWorkspacePaths(cwd string, fields map[string]json.RawMessage) []string {
+	var paths []string
+	seen := make(map[string]bool)
+	add := func(raw string) {
+		norm := normalizeWorkspacePath(raw)
+		if norm == "" {
+			return
+		}
+		key := dedupWorkspaceKey(norm)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		paths = append(paths, norm)
+	}
+
+	add(cwd)
+	for _, key := range workspacePathKeys {
+		raw, ok := fields[key]
+		if !ok || string(raw) == "null" {
+			continue
+		}
+		var items []json.RawMessage
+		if err := json.Unmarshal(raw, &items); err != nil {
+			continue
+		}
+		for _, item := range items {
+			if p := extractWorkspaceItem(item); p != "" {
+				add(p)
+			}
+		}
+	}
+	return paths
+}
+
+func extractWorkspaceItem(raw json.RawMessage) string {
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return ""
+	}
+	if pathRaw, ok := obj["path"]; ok {
+		var p string
+		if err := json.Unmarshal(pathRaw, &p); err == nil && strings.TrimSpace(p) != "" {
+			return p
+		}
+	}
+	if uriRaw, ok := obj["uri"]; ok {
+		var u string
+		if err := json.Unmarshal(uriRaw, &u); err == nil && strings.TrimSpace(u) != "" {
+			return u
+		}
+		var nested map[string]json.RawMessage
+		if err := json.Unmarshal(uriRaw, &nested); err == nil {
+			for _, k := range []string{"fsPath", "path"} {
+				if vRaw, ok := nested[k]; ok {
+					var v string
+					if err := json.Unmarshal(vRaw, &v); err == nil && strings.TrimSpace(v) != "" {
+						return v
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func normalizeWorkspacePath(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "://") {
+		if !strings.HasPrefix(strings.ToLower(s), "file://") {
+			return ""
+		}
+		parsed, err := url.Parse(s)
+		if err != nil {
+			return ""
+		}
+		if parsed.Host != "" && !strings.EqualFold(parsed.Host, "localhost") {
+			return ""
+		}
+		p := strings.TrimSpace(parsed.Path)
+		if len(p) >= 3 && p[0] == '/' && isASCIIAlpha(p[1]) && p[2] == ':' {
+			p = p[1:]
+		}
+		return p
+	}
+	return s
+}
+
+func dedupWorkspaceKey(p string) string {
+	if p == "/" || p == `\` {
+		return p
+	}
+	if len(p) == 3 && isASCIIAlpha(p[0]) && p[1] == ':' && (p[2] == '/' || p[2] == '\\') {
+		return p
+	}
+	return strings.TrimRight(p, `/\`)
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
 // ResolveSID returns the first non-empty session id among the explicit flag,

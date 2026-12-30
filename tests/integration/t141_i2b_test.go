@@ -20,9 +20,9 @@ import (
 //     MCP `memory_read`/`memory_entries`, and `start`/`context`, with `until`
 //     expiry hiding preserved and writes still returning BUSY.
 //  2. Current-project dashboard preloading (`----- CURRENT PROJECT MEMORY (<cwdBase>) -----`)
-//     ordered by `added` descending and unrelated `## Index` folding (> 20 lines)
+//     ordered by `added` descending and unrelated `## Index` folding (> 12 lines)
 //     without altering `memctl read MEMORY.md`.
-//  3. `MEMORY.md` truncation at 200 lines / 25 KiB preserving `## Working preferences`
+//  3. `MEMORY.md` truncation at 200 lines / 16 KiB preserving `## Working preferences`
 //     and current-project index lines.
 func TestT141SnapshotReadAndProjectDashboardCoversI2b(t *testing.T) {
 	bin := buildMemctlBinary(t)
@@ -162,7 +162,8 @@ func TestT141SnapshotReadAndProjectDashboardCoversI2b(t *testing.T) {
 	}
 
 	// 3. `start --stdin` during lock-busy mid-rebase reports sync=busy, folds
-	// unrelated index lines beyond 20, and preloads CURRENT PROJECT MEMORY (atlas).
+	// unrelated index lines beyond 12, strips non-essential injection metadata,
+	// and preloads CURRENT PROJECT MEMORY (atlas).
 	payloadBytes, _ := json.Marshal(map[string]string{
 		"session_id": "sid-i2b-start",
 		"cwd":        projDir,
@@ -173,8 +174,8 @@ func TestT141SnapshotReadAndProjectDashboardCoversI2b(t *testing.T) {
 	}
 	for _, want := range []string{
 		"sync=busy",
-		"[[notes/unrelated-20]]",
-		"[+4 other project topics omitted; query with 'memctl entries --q <keyword>']",
+		"[[notes/unrelated-12]]",
+		"[+12 other project topics omitted; query with 'memctl entries --q <keyword>']",
 		"[[notes/atlas]]",
 		"[[notes/ATLAS-db]]",
 		"[[notes/ops-runbook]]",
@@ -187,10 +188,12 @@ func TestT141SnapshotReadAndProjectDashboardCoversI2b(t *testing.T) {
 			t.Fatalf("start output missing %q:\n%s", want, startOut.stdout)
 		}
 	}
-	if strings.Contains(startOut.stdout, "[[notes/unrelated-21]]") ||
+	if strings.Contains(startOut.stdout, "[[notes/unrelated-13]]") ||
+		strings.Contains(startOut.stdout, "[source:") ||
+		strings.Contains(startOut.stdout, "[project:") ||
 		strings.Contains(startOut.stdout, "Expired atlas fact") ||
 		strings.Contains(startOut.stdout, "Corrupted mid-rebase") {
-		t.Fatalf("start output leaked folded, expired, or dirty content:\n%s", startOut.stdout)
+		t.Fatalf("start output leaked folded, stripped, expired, or dirty content:\n%s", startOut.stdout)
 	}
 	idxNew := strings.Index(startOut.stdout, "[notes/ATLAS-db.md] Newest atlas db fact")
 	idxMid := strings.Index(startOut.stdout, "[notes/ops-runbook.md] Middle atlas ops fact")

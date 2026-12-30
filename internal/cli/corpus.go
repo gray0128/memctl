@@ -109,8 +109,13 @@ func collectCorpusFromPayload(cfg config.Config, agent, sid, explicit string, pa
 	if isValidHookCwd(payload.Cwd) {
 		cwd = corpus.ResolveProjectRoot(context.Background(), git.Run, strings.TrimSpace(payload.Cwd))
 		overrideCwd = !corpus.IsHostConfigDir(cwd)
+	} else if len(payload.WorkspacePaths) > 0 && isValidHookCwd(payload.WorkspacePaths[0]) {
+		cwd = corpus.ResolveProjectRoot(context.Background(), git.Run, strings.TrimSpace(payload.WorkspacePaths[0]))
 	} else if dir, err := os.Getwd(); err == nil && !corpus.IsHostConfigDir(dir) {
 		cwd = corpus.ResolveProjectRoot(context.Background(), git.Run, dir)
+	}
+	if len(payload.WorkspacePaths) > 1 {
+		overrideCwd = false
 	}
 	collectCorpusWithOverride(cfg, agent, sid, transcript, cwd, overrideCwd)
 }

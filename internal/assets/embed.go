@@ -18,6 +18,12 @@ import (
 //go:embed INSTRUCTIONS.md
 var Instructions string
 
+// MinimalInstructions is the compact instruction block injected when
+// instructions mode is set to minimal.
+//
+//go:embed INSTRUCTIONS_MINIMAL.md
+var MinimalInstructions string
+
 // Adapters embeds every supported adapter template. The installer copies or
 // merges these fragments without reading 脚本化实现参考 at runtime. See
 // docs/04-ui-and-cli-specification.md section 6.

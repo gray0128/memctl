@@ -310,7 +310,7 @@ func (s *Service) PrepareLocal(ctx context.Context, req PrepareRequest) (DreamPr
 			workspaceRoot = resolveWorkspaceRoot(lookedUp, s.Source.RepoPath)
 		}
 	}
-	findings, staleAnchors := bundleFindingsWithWorkspace(ctx, workspaceRoot, base, nowTime)
+	findings, staleAnchors := bundleFindingsWithWorkspaceCache(ctx, workspaceRoot, base, nowTime, s.corpusCache())
 	bundleID := computeBundleID(head, revision, sessions, digests)
 	bundle := DreamPrepareBundle{
 		BundleID:            bundleID,
@@ -473,11 +473,12 @@ func (s *Service) selectSessions(req PrepareRequest, cwdKey string) ([]BundleSes
 		if err != nil {
 			return nil, nil, 0, err
 		}
-		selected = filtered
+		selected = rankUnconsumedDigests(filtered)
 	} else {
-		// The current project comes first, then every other project in
-		// updatedAt order. Cache.List already sorts by updatedAt descending, so
-		// two stable partitions keep that order inside each group.
+		// The current project comes first, then every other project. Within
+		// each bucket, sessions that have not yet written memory rank ahead of
+		// sessions with WroteMemoryInSess == true, preserving UpdatedAt
+		// descending order from Cache.List inside each tier.
 		var preferred, others []corpus.Digest
 		for _, digest := range unconsumed {
 			if digest.CwdKey == cwdKey {
@@ -486,7 +487,7 @@ func (s *Service) selectSessions(req PrepareRequest, cwdKey string) ([]BundleSes
 				others = append(others, digest)
 			}
 		}
-		selected = append(preferred, others...)
+		selected = append(rankUnconsumedDigests(preferred), rankUnconsumedDigests(others)...)
 	}
 
 	maxBytes := req.MaxBytes
@@ -520,6 +521,25 @@ func (s *Service) selectSessions(req PrepareRequest, cwdKey string) ([]BundleSes
 		used++
 	}
 	return sessions, digests, remaining, nil
+}
+
+// rankUnconsumedDigests stably partitions sessions that have not yet written
+// memory ahead of sessions with WroteMemoryInSess == true, preserving the
+// caller's UpdatedAt descending order inside each tier.
+func rankUnconsumedDigests(digests []corpus.Digest) []corpus.Digest {
+	if len(digests) <= 1 {
+		return digests
+	}
+	unmined := make([]corpus.Digest, 0, len(digests))
+	wrote := make([]corpus.Digest, 0, len(digests))
+	for _, digest := range digests {
+		if digest.WroteMemoryInSess {
+			wrote = append(wrote, digest)
+		} else {
+			unmined = append(unmined, digest)
+		}
+	}
+	return append(unmined, wrote...)
 }
 
 // filterProject resolves a --project value and keeps only that project. A
@@ -637,7 +657,42 @@ func bundleFindings(base *baseline, now time.Time) []BundleFinding {
 }
 
 func bundleFindingsWithWorkspace(ctx context.Context, workspaceRoot string, base *baseline, now time.Time) ([]BundleFinding, []doctor.StaleAnchorFinding) {
-	findings, staleAnchors := staticFindingsWithWorkspace(ctx, workspaceRoot, &fileSet{files: baselineTree(base)}, now)
+	return bundleFindingsWithWorkspaceCache(ctx, workspaceRoot, base, now, nil)
+}
+
+func bundleFindingsWithWorkspaceCache(ctx context.Context, workspaceRoot string, base *baseline, now time.Time, cache *corpus.Cache) ([]BundleFinding, []doctor.StaleAnchorFinding) {
+	tree := &fileSet{files: baselineTree(base)}
+	var anchorOpts doctor.StaleCodeAnchorOptions
+	if cache != nil {
+		if memRaw, ok := tree.files[vault.EntryPointName]; ok {
+			tagsByFile := doctor.IndexProjectTagsByFile(string(memRaw), vault.NewLinkIndex(tree.sortedPaths()))
+			if len(tagsByFile) > 0 {
+				rootCache := make(map[string]string)
+				anchorOpts.ResolveExtraRoots = func(relPath string) []string {
+					tags := tagsByFile[relPath]
+					if len(tags) == 0 {
+						return nil
+					}
+					var roots []string
+					seen := make(map[string]bool, len(tags))
+					for _, tag := range tags {
+						root, ok := rootCache[tag]
+						if !ok {
+							root = corpus.LookupProjectRoot(cache, tag)
+							rootCache[tag] = root
+						}
+						if root == "" || seen[root] {
+							continue
+						}
+						seen[root] = true
+						roots = append(roots, root)
+					}
+					return roots
+				}
+			}
+		}
+	}
+	findings, staleAnchors := staticFindingsWithWorkspaceConfig(ctx, workspaceRoot, tree, now, anchorOpts)
 	out := make([]BundleFinding, 0, len(findings))
 	for _, finding := range findings {
 		out = append(out, BundleFinding{

@@ -128,7 +128,7 @@ func TestW2SessionStaticFirstDreamHintAndEventExclusion(t *testing.T) {
 	if outUnconsumed.code != 0 {
 		t.Fatalf("start with 5 digests: code=%d stderr=%s", outUnconsumed.code, outUnconsumed.stderr)
 	}
-	if !strings.HasSuffix(outUnconsumed.stdout, "[agent-memory] dream: 5 unconsumed session(s) ready (>= 5 sessions, >= 24h since last apply); run 'memctl dream --prepare'\n") {
+	if !strings.HasSuffix(outUnconsumed.stdout, "[agent-memory] dream: 5 unconsumed session(s) for atlas ready (>= 5 sessions, >= 24h since last apply); run 'memctl dream --prepare'\n") {
 		t.Fatalf("missing unconsumed dream hint at volatile tail:\n%s", outUnconsumed.stdout)
 	}
 

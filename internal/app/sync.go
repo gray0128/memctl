@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/gray0128/memctl/internal/config"
@@ -146,6 +148,146 @@ func (a *App) BeginBackgroundSync() error {
 	})
 }
 
+// ShouldSkipBackgroundSync reports whether an automatic Hook `Stop`/`end`
+// background sync can be skipped lock-free because the repository has no active
+// conflict, no pending transaction, no uncommitted edits, and the cached
+// SyncSummary confirms the current HEAD is already synced with ahead == 0 and
+// behind == 0. Explicit `memctl sync --wait` and `sync --capture` never call
+// this helper.
+func (a *App) ShouldSkipBackgroundSync(ctx context.Context) bool {
+	if a == nil {
+		return false
+	}
+	repoPath := config.Canonical(a.cfg.RepoPath)
+	gitDir, err := git.GitDir(ctx, repoPath)
+	if err != nil {
+		return false
+	}
+	repoID := config.RepoID(repoPath)
+	if _, ok := a.syncedSummaryMatchesHead(ctx, repoPath, gitDir, repoID); !ok {
+		return false
+	}
+	if hasActiveGitMarker(gitDir) {
+		return false
+	}
+	status, err := git.Run(ctx, repoPath, "--no-optional-locks", "status", "--porcelain", "-uall")
+	if err != nil || strings.TrimSpace(status) != "" {
+		return false
+	}
+	return true
+}
+
+// hasActiveGitMarker checks lock-free for index.lock or in-progress Git
+// operation files under gitDir.
+func hasActiveGitMarker(gitDir string) bool {
+	for _, rel := range []string{
+		"index.lock",
+		"rebase-merge",
+		"rebase-apply",
+		"MERGE_HEAD",
+		"CHERRY_PICK_HEAD",
+		"REVERT_HEAD",
+		"sequencer",
+	} {
+		if _, err := os.Stat(filepath.Join(gitDir, rel)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// syncedSummaryMatchesHead validates lock-free that there is no owned conflict
+// or pending transaction, cache/sync.json reports synced with ahead == 0,
+// behind == 0 and non-empty Head, and the lock-free branch SnapshotCommit equals
+// summary.Head.
+func (a *App) syncedSummaryMatchesHead(ctx context.Context, repoPath, gitDir, repoID string) (state.SyncSummary, bool) {
+	store := state.OpenStore(gitDir)
+	if _, hasConflict, err := store.LoadConflict(); err != nil || hasConflict {
+		return state.SyncSummary{}, false
+	}
+	if pending, err := store.Pending(); err != nil || len(pending) > 0 {
+		return state.SyncSummary{}, false
+	}
+	cache := state.OpenCache(a.cfg.StateDir, repoID)
+	summary, ok, err := cache.LoadSync()
+	if err != nil || !ok {
+		return state.SyncSummary{}, false
+	}
+	if summary.RemoteState != syncer.StateSynced || summary.Ahead != 0 || summary.Behind != 0 || summary.Head == "" {
+		return state.SyncSummary{}, false
+	}
+	head, err := git.SnapshotCommit(ctx, repoPath, gitDir)
+	if err != nil || head == "" || head != summary.Head {
+		return state.SyncSummary{}, false
+	}
+	return summary, true
+}
+
+func (a *App) canUseFreshSyncCache(ctx context.Context, repoPath, gitDir, repoID string, window time.Duration) (state.SyncSummary, bool) {
+	if window <= 0 {
+		return state.SyncSummary{}, false
+	}
+	summary, ok := a.syncedSummaryMatchesHead(ctx, repoPath, gitDir, repoID)
+	if !ok || summary.LastSuccessAt == "" {
+		return state.SyncSummary{}, false
+	}
+	lastSuccessAt, err := time.Parse(time.RFC3339Nano, summary.LastSuccessAt)
+	if err != nil {
+		return state.SyncSummary{}, false
+	}
+	age := a.clock().Sub(lastSuccessAt)
+	if age < -2*time.Second || age >= window {
+		return state.SyncSummary{}, false
+	}
+	return summary, true
+}
+
+func (a *App) checkCoalescedSync(
+	ctx context.Context,
+	repoPath, gitDir, repoID string,
+	attemptStart time.Time,
+	prev state.SyncSummary,
+	prevOK bool,
+	prevMtime time.Time,
+) (state.SyncSummary, bool) {
+	summary, ok := a.syncedSummaryMatchesHead(ctx, repoPath, gitDir, repoID)
+	if !ok || summary.LastSuccessAt == "" {
+		return state.SyncSummary{}, false
+	}
+	lastSuccessAt, err := time.Parse(time.RFC3339Nano, summary.LastSuccessAt)
+	if err != nil {
+		return state.SyncSummary{}, false
+	}
+	attemptFloor := attemptStart.UTC().Truncate(time.Second)
+	if lastSuccessAt.Before(attemptFloor) {
+		return state.SyncSummary{}, false
+	}
+	if !lastSuccessAt.Before(attemptStart) {
+		return summary, true
+	}
+	// RFC3339 timestamps truncate to whole seconds: confirm the summary file
+	// actually updated compared to what we observed before our sync attempt.
+	if !prevOK ||
+		prev.RemoteState != syncer.StateSynced ||
+		prev.Head != summary.Head ||
+		prev.LastSuccessAt != summary.LastSuccessAt {
+		return summary, true
+	}
+	if curMtime := a.syncCacheModTime(repoID); !curMtime.IsZero() && curMtime.After(prevMtime) {
+		return summary, true
+	}
+	return state.SyncSummary{}, false
+}
+
+func (a *App) syncCacheModTime(repoID string) time.Time {
+	key := strings.TrimPrefix(repoID, "sha256:")
+	info, err := os.Stat(filepath.Join(a.cfg.StateDir, "repos", key, "cache", "sync.json"))
+	if err != nil {
+		return time.Time{}
+	}
+	return info.ModTime()
+}
+
 // beginSync acquires the lock and validates the conditions shared by remote
 // synchronization: no unfinished transaction, no owned conflict, no active Git
 // operation and a clean worktree and index.
@@ -225,7 +367,7 @@ func (a *App) persistSyncSummary(session *writeSession, summary SyncResult, succ
 		ConflictID:  summary.ConflictID,
 		OperationID: summary.OperationID,
 	}
-	record.LastAttemptAt = state.Now()
+	record.LastAttemptAt = a.clock().UTC().Format(time.RFC3339)
 	if success {
 		record.LastSuccessAt = record.LastAttemptAt
 	} else if ok {

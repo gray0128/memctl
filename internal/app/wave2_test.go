@@ -92,8 +92,8 @@ func TestWave2SessionStartHotPanelPurification(t *testing.T) {
 		t.Fatalf("stale-anchor item must sort after valid items:\n%s", staticPart)
 	}
 
-	// 3. DetailLines suffix is appended to procedural line.
-	wantDetail := " (+3 detail lines; read notes/proj-alpha.md#L7)"
+	// 3. Compact DetailLines suffix is appended to procedural line.
+	wantDetail := " (+3 details, L7)"
 	if !strings.Contains(staticPart, wantDetail) {
 		t.Fatalf("missing detail lines hint %q:\n%s", wantDetail, staticPart)
 	}

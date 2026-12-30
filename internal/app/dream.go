@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/gray0128/memctl/internal/config"
+	"github.com/gray0128/memctl/internal/corpus"
 	"github.com/gray0128/memctl/internal/doctor"
 	"github.com/gray0128/memctl/internal/dream"
 	"github.com/gray0128/memctl/internal/git"
@@ -236,4 +237,12 @@ func (a *App) DreamList(ctx context.Context, limit int) ([]dream.Proposal, error
 		}
 	}
 	return proposals, nil
+}
+
+// PruneDreamCorpus deterministically removes unconsumed session digests
+// matching opts from the local corpus cache while preserving consumed audit
+// records. It never accesses the network or modifies the memory repository.
+func (a *App) PruneDreamCorpus(opts corpus.PruneOptions) (corpus.PruneResult, error) {
+	cache := corpus.OpenCache(a.cfg.StateDir, config.RepoID(a.cfg.RepoPath))
+	return cache.PruneFiltered(a.clock(), opts)
 }

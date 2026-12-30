@@ -59,11 +59,15 @@ func linkProblemKey(diagnostic vault.LinkDiagnostic) string {
 // the review hints of docs/18 section 4.4 (unconfirmed hypotheses, topic bloat
 // and near duplicates).
 func staticFindings(files *fileSet, now time.Time) []staticFinding {
-	findings, _ := staticFindingsWithWorkspace(context.Background(), "", files, now)
+	findings, _ := staticFindingsWithWorkspaceConfig(context.Background(), "", files, now, doctor.StaleCodeAnchorOptions{})
 	return findings
 }
 
 func staticFindingsWithWorkspace(ctx context.Context, workspaceRoot string, files *fileSet, now time.Time) ([]staticFinding, []doctor.StaleAnchorFinding) {
+	return staticFindingsWithWorkspaceConfig(ctx, workspaceRoot, files, now, doctor.StaleCodeAnchorOptions{})
+}
+
+func staticFindingsWithWorkspaceConfig(ctx context.Context, workspaceRoot string, files *fileSet, now time.Time, anchorOpts doctor.StaleCodeAnchorOptions) ([]staticFinding, []doctor.StaleAnchorFinding) {
 	var findings []staticFinding
 	paths := files.sortedPaths()
 	index := vault.NewLinkIndex(paths)
@@ -157,7 +161,7 @@ func staticFindingsWithWorkspace(ctx context.Context, workspaceRoot string, file
 		})
 		_ = key
 	}
-	revFindings, staleAnchors := reviewFindingsWithWorkspace(ctx, workspaceRoot, parsed, paths, now)
+	revFindings, staleAnchors := reviewFindingsWithWorkspaceConfig(ctx, workspaceRoot, parsed, paths, now, anchorOpts)
 	findings = append(findings, revFindings...)
 	sort.Slice(findings, func(i, j int) bool {
 		if findings[i].Code != findings[j].Code {
@@ -179,11 +183,15 @@ const EntryBloatLines = 100
 // UNCONFIRMED_HYPOTHESIS, STALE_HYPOTHESIS, TOPIC_BLOAT, NEAR_DUPLICATE,
 // CONTRADICTION_CANDIDATE and STALE_CODE_ANCHOR set.
 func reviewFindings(parsed map[string]*vault.ParsedFile, paths []string, now time.Time) []staticFinding {
-	findings, _ := reviewFindingsWithWorkspace(context.Background(), "", parsed, paths, now)
+	findings, _ := reviewFindingsWithWorkspaceConfig(context.Background(), "", parsed, paths, now, doctor.StaleCodeAnchorOptions{})
 	return findings
 }
 
 func reviewFindingsWithWorkspace(ctx context.Context, workspaceRoot string, parsed map[string]*vault.ParsedFile, paths []string, now time.Time) ([]staticFinding, []doctor.StaleAnchorFinding) {
+	return reviewFindingsWithWorkspaceConfig(ctx, workspaceRoot, parsed, paths, now, doctor.StaleCodeAnchorOptions{})
+}
+
+func reviewFindingsWithWorkspaceConfig(ctx context.Context, workspaceRoot string, parsed map[string]*vault.ParsedFile, paths []string, now time.Time, anchorOpts doctor.StaleCodeAnchorOptions) ([]staticFinding, []doctor.StaleAnchorFinding) {
 	var findings []staticFinding
 	files := make([]vault.ParsedFile, 0, len(paths))
 	for _, path := range paths {
@@ -284,8 +292,8 @@ func reviewFindingsWithWorkspace(ctx context.Context, workspaceRoot string, pars
 		})
 	}
 	var staleAnchors []doctor.StaleAnchorFinding
-	if strings.TrimSpace(workspaceRoot) != "" {
-		staleAnchors = doctor.StaleCodeAnchors(ctx, workspaceRoot, files, now)
+	if strings.TrimSpace(workspaceRoot) != "" || len(anchorOpts.ExtraWorkspaceRoots) > 0 {
+		staleAnchors = doctor.StaleCodeAnchorsWithConfig(ctx, workspaceRoot, files, now, anchorOpts)
 		for _, sa := range staleAnchors {
 			if sa.Resolved {
 				findings = append(findings, staticFinding{

@@ -23,8 +23,8 @@ const (
 	evalColdArchivePath = "notes/archive-legacy-p1.md"
 
 	evalMaxInjectedLines       = 200
-	evalMaxInjectedBytes       = 25 * 1024
-	evalMaxUnrelatedIndexLines = 20
+	evalMaxInjectedBytes       = 16 * 1024
+	evalMaxUnrelatedIndexLines = 12
 )
 
 type evalTarget struct {

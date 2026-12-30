@@ -7,18 +7,21 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/gray0128/memctl/internal/app"
+	"github.com/gray0128/memctl/internal/corpus"
 	"github.com/gray0128/memctl/internal/dream"
 	"github.com/gray0128/memctl/internal/hookio"
 	"github.com/gray0128/memctl/internal/memerr"
 )
 
-// runDream implements the five mutually exclusive local Dreaming modes of
+// runDream implements the six mutually exclusive local Dreaming modes of
 // docs/04-ui-and-cli-specification.md section 1 and
 // docs/12-session-corpus-dreaming.md section 2.3: --prepare, --propose,
-// --list, --show and --apply. None of them writes the main repository before an
-// explicit apply.
+// --list, --show, --apply and --prune. None of them writes the main repository
+// before an explicit apply.
 func runDream(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	show := ""
 	apply := ""
@@ -26,12 +29,20 @@ func runDream(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	prepare := false
 	propose := false
 	list := false
+	prune := false
 	includeAllFiles := false
 	project := ""
 	maxBytes := 0
 	listLimit := 0
 	agentFlag := ""
 	sidFlag := ""
+	var olderThan time.Duration
+	olderThanSet := false
+	wroteMemory := false
+	emptyProject := false
+	lowSignal := false
+	pruneAll := false
+	dryRun := false
 	for index := 0; index < len(args); index++ {
 		arg := args[index]
 		next := func(flag string) (string, bool) {
@@ -67,6 +78,37 @@ func runDream(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			propose = true
 		case arg == "--list":
 			list = true
+		case arg == "--prune":
+			prune = true
+		case arg == "--older-than":
+			value, ok := next("--older-than")
+			if !ok {
+				return ExitUsageError
+			}
+			parsed, err := parsePruneDuration(value)
+			if err != nil {
+				return usageError(stderr, "dream", err.Error())
+			}
+			olderThan = parsed
+			olderThanSet = true
+		case strings.HasPrefix(arg, "--older-than="):
+			raw := strings.TrimPrefix(arg, "--older-than=")
+			parsed, err := parsePruneDuration(raw)
+			if err != nil {
+				return usageError(stderr, "dream", err.Error())
+			}
+			olderThan = parsed
+			olderThanSet = true
+		case arg == "--wrote-memory":
+			wroteMemory = true
+		case arg == "--empty-project":
+			emptyProject = true
+		case arg == "--low-signal":
+			lowSignal = true
+		case arg == "--all":
+			pruneAll = true
+		case arg == "--dry-run":
+			dryRun = true
 		case arg == "--stdin":
 			// The propose input always comes from stdin; the flag exists so
 			// the documented command line is explicit and a bare `--propose`
@@ -124,14 +166,14 @@ func runDream(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			modes++
 		}
 	}
-	for _, value := range []bool{prepare, propose, list} {
+	for _, value := range []bool{prepare, propose, list, prune} {
 		if value {
 			modes++
 		}
 	}
 	if modes != 1 {
 		return usageError(stderr, "dream",
-			"exactly one of --prepare, --propose, --list, --show or --apply is required")
+			"exactly one of --prepare, --propose, --list, --show, --apply or --prune is required")
 	}
 	if patchHash != "" && apply == "" {
 		return usageError(stderr, "dream", "--patch-hash requires --apply")
@@ -148,6 +190,10 @@ func runDream(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if listLimit != 0 && !list {
 		return usageError(stderr, "dream", "--limit is only valid with --list")
+	}
+	if (olderThanSet || wroteMemory || emptyProject || lowSignal || pruneAll || dryRun) && !prune {
+		return usageError(stderr, "dream",
+			"--older-than, --wrote-memory, --empty-project, --low-signal, --all and --dry-run are only valid with --prune")
 	}
 
 	cfg, err := loadConfig()
@@ -224,6 +270,22 @@ func runDream(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return fail(stderr, "dream", err)
 		}
 		return ExitOK
+	case prune:
+		result, err := service.PruneDreamCorpus(corpus.PruneOptions{
+			OlderThan:    olderThan,
+			WroteMemory:  wroteMemory,
+			EmptyProject: emptyProject,
+			LowSignal:    lowSignal,
+			All:          pruneAll,
+			DryRun:       dryRun,
+		})
+		if err != nil {
+			return fail(stderr, "dream", err)
+		}
+		if err := encodeJSON(stdout, result); err != nil {
+			return fail(stderr, "dream", err)
+		}
+		return ExitOK
 	default:
 		proposal, err := service.DreamProposal(ctx, show)
 		if err != nil {
@@ -234,6 +296,35 @@ func runDream(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		return ExitOK
 	}
+}
+
+// parsePruneDuration parses a positive duration string supporting both standard
+// Go units (e.g. "24h", "30m") and day prefixes (e.g. "7d", "14d", "7d12h").
+func parsePruneDuration(raw string) (time.Duration, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.HasPrefix(s, "-") {
+		return 0, fmt.Errorf("--older-than requires a positive duration (e.g. 7d, 24h)")
+	}
+	if idx := strings.IndexByte(s, 'd'); idx > 0 {
+		days, err := strconv.Atoi(s[:idx])
+		if err != nil || days <= 0 {
+			return 0, fmt.Errorf("invalid --older-than duration %q (use e.g. 7d or 24h)", raw)
+		}
+		total := time.Duration(days) * 24 * time.Hour
+		if rest := s[idx+1:]; rest != "" {
+			extra, err := time.ParseDuration(rest)
+			if err != nil || extra < 0 {
+				return 0, fmt.Errorf("invalid --older-than duration %q (use e.g. 7d or 24h)", raw)
+			}
+			total += extra
+		}
+		return total, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("invalid --older-than duration %q (use e.g. 7d or 24h)", raw)
+	}
+	return d, nil
 }
 
 // proposeInputBytes bounds the structured proposal read from stdin. The

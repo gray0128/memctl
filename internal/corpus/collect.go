@@ -6,6 +6,8 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/gray0128/memctl/internal/hookio"
 )
@@ -118,7 +120,7 @@ func (c Collector) digestFrom(agent, fallbackSID string, parsed parseInput) (Dig
 		return Digest{}, false
 	}
 	turns := boundTurns(parsed.turns)
-	if len(turns) == 0 {
+	if len(turns) == 0 || isTrivialZeroSignalSession(turns) {
 		return Digest{}, false
 	}
 	cwd := parsed.cwd
@@ -310,4 +312,78 @@ func (c Collector) addUser(pending **Turn, out *parseInput, text string) {
 // guard use, so the two paths cannot diverge.
 func cleanAndRedact(text string) string {
 	return Redact(Clean(text))
+}
+
+var trivialZeroSignalPrompts = map[string]bool{
+	"hello":       true,
+	"hi there":    true,
+	"hello there": true,
+	"okay":        true,
+	"thanks":      true,
+	"thank you":   true,
+	"bye":         true,
+	"goodbye":     true,
+	"ping":        true,
+	"pong":        true,
+	"test":        true,
+	"testing":     true,
+	"你好":          true,
+	"您好":          true,
+	"哈喽":          true,
+	"在吗":          true,
+	"在么":          true,
+	"好的":          true,
+	"好哒":          true,
+	"谢谢":          true,
+	"感谢":          true,
+	"测试":          true,
+	"收到":          true,
+	"明白":          true,
+	"了解":          true,
+	"知道了":         true,
+	"再见":          true,
+	"拜拜":          true,
+}
+
+// isTrivialZeroSignalSession reports whether a distilled session consists solely
+// of a single zero-tool greeting, ack, ping, or empty prompt without any user
+// correction cue. Dropping these at ingestion prevents low-signal noise from
+// inflating the corpus backlog.
+func isTrivialZeroSignalSession(turns []Turn) bool {
+	if len(turns) != 1 {
+		return false
+	}
+	turn := turns[0]
+	if len(turn.Tools) > 0 || len(turn.ToolOutcomes) > 0 {
+		return false
+	}
+	if hasCorrectionSignal(turn.User) || hasCorrectionSignal(turn.Assistant) {
+		return false
+	}
+	raw := strings.TrimSpace(turn.User)
+	if raw == "" {
+		return true
+	}
+	if utf8.RuneCountInString(raw) >= 32 {
+		return false
+	}
+	norm := strings.ToLower(strings.TrimFunc(raw, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r)
+	}))
+	if norm == "" || utf8.RuneCountInString(norm) <= 1 {
+		return true
+	}
+	if isPureASCII(norm) && len(norm) <= 3 {
+		return true
+	}
+	return trivialZeroSignalPrompts[norm]
+}
+
+func isPureASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }

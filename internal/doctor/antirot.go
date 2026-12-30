@@ -41,10 +41,12 @@ const (
 )
 
 // CheckOptions configures optional doctor checks such as an injectable clock,
-// code workspace root for anchor drift detection, and hypothesis staleness age.
+// code workspace roots for anchor drift detection, and hypothesis staleness age.
 type CheckOptions struct {
 	Now                 func() time.Time
 	WorkspacePath       string
+	ExtraWorkspaceRoots []string
+	ResolveExtraRoots   func(relPath string) []string
 	AllProjects         bool
 	HypothesisStaleDays int
 }
@@ -105,11 +107,19 @@ type anchorSpec struct {
 	negated bool
 }
 
+// StaleCodeAnchorOptions configures multi-root and project-scoped stale code
+// anchor detection.
+type StaleCodeAnchorOptions struct {
+	AllProjects         bool
+	ExtraWorkspaceRoots []string
+	ResolveExtraRoots   func(relPath string) []string
+}
+
 // StaleCodeAnchors checks explicit `anchors:` metadata and safe backtick code
 // anchors on unexpired non-index entries scoped to workspaceRoot's project
 // without modifying either repository.
 func StaleCodeAnchors(ctx context.Context, workspaceRoot string, files []vault.ParsedFile, now time.Time) []StaleAnchorFinding {
-	return StaleCodeAnchorsWithOptions(ctx, workspaceRoot, files, now, false)
+	return StaleCodeAnchorsWithConfig(ctx, workspaceRoot, files, now, StaleCodeAnchorOptions{})
 }
 
 // StaleCodeAnchorsWithOptions checks explicit `anchors:` metadata and safe
@@ -117,23 +127,195 @@ func StaleCodeAnchors(ctx context.Context, workspaceRoot string, files []vault.P
 // files represents a multi-file repository or contains MEMORY.md, only entries
 // belonging to workspaceRoot's project are checked.
 func StaleCodeAnchorsWithOptions(ctx context.Context, workspaceRoot string, files []vault.ParsedFile, now time.Time, allProjects bool) []StaleAnchorFinding {
-	ws := strings.TrimSpace(workspaceRoot)
-	if ws == "" {
-		return nil
+	return StaleCodeAnchorsWithConfig(ctx, workspaceRoot, files, now, StaleCodeAnchorOptions{AllProjects: allProjects})
+}
+
+type anchorStatResult struct {
+	isDir bool
+	err   error
+}
+
+type anchorContentResult struct {
+	data string
+	ok   bool
+}
+
+type anchorRootCtx struct {
+	ctx          context.Context
+	worktreeRoot string
+	projectRoot  string
+	cwdBase      string
+	isGitRepo    bool
+	root         *os.Root
+	statCache    map[string]anchorStatResult
+	contentCache map[string]anchorContentResult
+	gitPrevCache map[string]bool
+	diffCache    map[string]bool
+	sinceCache   map[string]bool
+}
+
+func (r *anchorRootCtx) close() {
+	if r != nil && r.root != nil {
+		_ = r.root.Close()
+		r.root = nil
 	}
-	ws, projectRoot, isGitRepo := normalizeAnchorWorkspace(ctx, ws)
-	cwdBase := filepath.Base(projectRoot)
-	root, err := os.OpenRoot(ws)
+}
+
+func (r *anchorRootCtx) statPath(relPath string) anchorStatResult {
+	if cached, ok := r.statCache[relPath]; ok {
+		return cached
+	}
+	info, err := r.root.Stat(relPath)
+	res := anchorStatResult{err: err}
+	if err == nil {
+		res.isDir = info.IsDir()
+	}
+	r.statCache[relPath] = res
+	return res
+}
+
+func (r *anchorRootCtx) readBounded(relPath string) (string, bool) {
+	if cached, ok := r.contentCache[relPath]; ok {
+		return cached.data, cached.ok
+	}
+	f, err := r.root.Open(relPath)
 	if err != nil {
+		r.contentCache[relPath] = anchorContentResult{}
+		return "", false
+	}
+	defer f.Close()
+	buf, err := io.ReadAll(io.LimitReader(f, maxAnchorFileBytes))
+	if err != nil {
+		r.contentCache[relPath] = anchorContentResult{}
+		return "", false
+	}
+	res := anchorContentResult{data: string(buf), ok: true}
+	r.contentCache[relPath] = res
+	return res.data, true
+}
+
+func (r *anchorRootCtx) gitPreviouslyExisted(relPath string) bool {
+	if !r.isGitRepo {
+		return false
+	}
+	if cached, ok := r.gitPrevCache[relPath]; ok {
+		return cached
+	}
+	out, err := git.Run(r.ctx, r.worktreeRoot, "log", "-n", "1", "--format=%H", "--", relPath)
+	existed := err == nil && strings.TrimSpace(out) != ""
+	r.gitPrevCache[relPath] = existed
+	return existed
+}
+
+func (r *anchorRootCtx) gitChangedSinceCommit(commit, relPath string) bool {
+	if !r.isGitRepo {
+		return false
+	}
+	key := commit + "\x00" + relPath
+	if cached, ok := r.diffCache[key]; ok {
+		return cached
+	}
+	out, err := git.Run(r.ctx, r.worktreeRoot, "diff", "--name-only", commit+"..HEAD", "--", relPath)
+	changed := err == nil && strings.TrimSpace(out) != ""
+	r.diffCache[key] = changed
+	return changed
+}
+
+func (r *anchorRootCtx) gitChangedSinceDate(effectiveDate, relPath string) bool {
+	if !r.isGitRepo {
+		return false
+	}
+	key := effectiveDate + "\x00" + relPath
+	if cached, ok := r.sinceCache[key]; ok {
+		return cached
+	}
+	out, err := git.Run(r.ctx, r.worktreeRoot, "log", "-n", "1", "--since="+effectiveDate+"T23:59:59Z", "--format=%H", "--", relPath)
+	changed := err == nil && strings.TrimSpace(out) != ""
+	r.sinceCache[key] = changed
+	return changed
+}
+
+// StaleCodeAnchorsWithConfig checks explicit `anchors:` metadata and safe
+// backtick code anchors across the primary workspace root and any configured
+// extra/per-file sibling workspace roots. An anchor is reported stale only when
+// it fails across all candidate roots for that file.
+func StaleCodeAnchorsWithConfig(ctx context.Context, workspaceRoot string, files []vault.ParsedFile, now time.Time, opts StaleCodeAnchorOptions) []StaleAnchorFinding {
+	openedByKey := make(map[string]*anchorRootCtx)
+	failedKeys := make(map[string]bool)
+	var openedList []*anchorRootCtx
+	defer func() {
+		for _, r := range openedList {
+			r.close()
+		}
+	}()
+
+	openRoot := func(raw string) *anchorRootCtx {
+		ws := strings.TrimSpace(raw)
+		if ws == "" {
+			return nil
+		}
+		wtRoot, projRoot, isGit := normalizeAnchorWorkspace(ctx, ws)
+		if wtRoot == "" {
+			return nil
+		}
+		if existing, ok := openedByKey[wtRoot]; ok {
+			return existing
+		}
+		if failedKeys[wtRoot] {
+			return nil
+		}
+		root, err := os.OpenRoot(wtRoot)
+		if err != nil {
+			failedKeys[wtRoot] = true
+			return nil
+		}
+		rc := &anchorRootCtx{
+			ctx:          ctx,
+			worktreeRoot: wtRoot,
+			projectRoot:  projRoot,
+			cwdBase:      filepath.Base(projRoot),
+			isGitRepo:    isGit,
+			root:         root,
+			statCache:    make(map[string]anchorStatResult),
+			contentCache: make(map[string]anchorContentResult),
+			gitPrevCache: make(map[string]bool),
+			diffCache:    make(map[string]bool),
+			sinceCache:   make(map[string]bool),
+		}
+		openedByKey[wtRoot] = rc
+		openedList = append(openedList, rc)
+		return rc
+	}
+
+	var baseRoots []*anchorRootCtx
+	baseSeen := make(map[string]bool)
+	appendBase := func(raw string) {
+		rc := openRoot(raw)
+		if rc == nil || baseSeen[rc.worktreeRoot] {
+			return
+		}
+		baseSeen[rc.worktreeRoot] = true
+		baseRoots = append(baseRoots, rc)
+	}
+	appendBase(workspaceRoot)
+	for _, extra := range opts.ExtraWorkspaceRoots {
+		appendBase(extra)
+	}
+	if len(baseRoots) == 0 {
 		return nil
 	}
-	defer root.Close()
 
 	sorted := append([]vault.ParsedFile(nil), files...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].RelPath < sorted[j].RelPath })
 
 	var scopedFiles map[string]bool
-	if !allProjects {
+	var baseCwdNames []string
+	for _, rc := range baseRoots {
+		if rc.cwdBase != "" {
+			baseCwdNames = append(baseCwdNames, rc.cwdBase)
+		}
+	}
+	if !opts.AllProjects {
 		hasMemory := false
 		memoryRaw := ""
 		paths := make([]string, 0, len(sorted))
@@ -146,95 +328,53 @@ func StaleCodeAnchorsWithOptions(ctx context.Context, workspaceRoot string, file
 		}
 		if hasMemory || len(sorted) > 1 {
 			linkIdx := vault.NewLinkIndex(paths)
-			scopedFiles = vault.ProjectIndexFiles(memoryRaw, cwdBase, linkIdx)
+			scopedFiles = make(map[string]bool)
+			for _, base := range baseCwdNames {
+				for rel := range vault.ProjectIndexFiles(memoryRaw, base, linkIdx) {
+					scopedFiles[rel] = true
+				}
+			}
 		}
 	}
 
-	type statResult struct {
-		isDir bool
-		err   error
-	}
-	statCache := make(map[string]statResult)
-	statPath := func(relPath string) statResult {
-		if cached, ok := statCache[relPath]; ok {
-			return cached
+	fileInScope := func(relPath string) bool {
+		if scopedFiles == nil {
+			return true
 		}
-		info, err := root.Stat(relPath)
-		res := statResult{err: err}
-		if err == nil {
-			res.isDir = info.IsDir()
+		if scopedFiles[relPath] {
+			return true
 		}
-		statCache[relPath] = res
-		return res
+		for _, base := range baseCwdNames {
+			if vault.IsProjectNotePath(relPath, base) {
+				return true
+			}
+		}
+		return false
 	}
 
-	type fileContentResult struct {
-		data string
-		ok   bool
-	}
-	contentCache := make(map[string]fileContentResult)
-	readBounded := func(relPath string) (string, bool) {
-		if cached, ok := contentCache[relPath]; ok {
-			return cached.data, cached.ok
+	rootsForFile := func(relPath string) []*anchorRootCtx {
+		if opts.ResolveExtraRoots == nil {
+			return baseRoots
 		}
-		f, err := root.Open(relPath)
-		if err != nil {
-			contentCache[relPath] = fileContentResult{}
-			return "", false
+		extras := opts.ResolveExtraRoots(relPath)
+		if len(extras) == 0 {
+			return baseRoots
 		}
-		defer f.Close()
-		buf, err := io.ReadAll(io.LimitReader(f, maxAnchorFileBytes))
-		if err != nil {
-			contentCache[relPath] = fileContentResult{}
-			return "", false
+		out := make([]*anchorRootCtx, 0, len(baseRoots)+len(extras))
+		seen := make(map[string]bool, len(baseRoots)+len(extras))
+		for _, rc := range baseRoots {
+			seen[rc.worktreeRoot] = true
+			out = append(out, rc)
 		}
-		res := fileContentResult{data: string(buf), ok: true}
-		contentCache[relPath] = res
-		return res.data, true
-	}
-
-	gitPrevCache := make(map[string]bool)
-	gitPreviouslyExisted := func(relPath string) bool {
-		if !isGitRepo {
-			return false
+		for _, raw := range extras {
+			rc := openRoot(raw)
+			if rc == nil || seen[rc.worktreeRoot] {
+				continue
+			}
+			seen[rc.worktreeRoot] = true
+			out = append(out, rc)
 		}
-		if cached, ok := gitPrevCache[relPath]; ok {
-			return cached
-		}
-		out, err := git.Run(ctx, ws, "log", "-n", "1", "--format=%H", "--", relPath)
-		existed := err == nil && strings.TrimSpace(out) != ""
-		gitPrevCache[relPath] = existed
-		return existed
-	}
-
-	diffCache := make(map[string]bool)
-	gitChangedSinceCommit := func(commit, relPath string) bool {
-		if !isGitRepo {
-			return false
-		}
-		key := commit + "\x00" + relPath
-		if cached, ok := diffCache[key]; ok {
-			return cached
-		}
-		out, err := git.Run(ctx, ws, "diff", "--name-only", commit+"..HEAD", "--", relPath)
-		changed := err == nil && strings.TrimSpace(out) != ""
-		diffCache[key] = changed
-		return changed
-	}
-
-	sinceCache := make(map[string]bool)
-	gitChangedSinceDate := func(effectiveDate, relPath string) bool {
-		if !isGitRepo {
-			return false
-		}
-		key := effectiveDate + "\x00" + relPath
-		if cached, ok := sinceCache[key]; ok {
-			return cached
-		}
-		out, err := git.Run(ctx, ws, "log", "-n", "1", "--since="+effectiveDate+"T23:59:59Z", "--format=%H", "--", relPath)
-		changed := err == nil && strings.TrimSpace(out) != ""
-		sinceCache[key] = changed
-		return changed
+		return out
 	}
 
 	var findings []StaleAnchorFinding
@@ -242,9 +382,10 @@ func StaleCodeAnchorsWithOptions(ctx context.Context, workspaceRoot string, file
 		if !memoryText(file.RelPath) {
 			continue
 		}
-		if scopedFiles != nil && !scopedFiles[file.RelPath] && !vault.IsProjectNotePath(file.RelPath, cwdBase) {
+		if !fileInScope(file.RelPath) {
 			continue
 		}
+		fileRoots := rootsForFile(file.RelPath)
 		for _, entry := range file.Entries {
 			if entry.UntilDate != "" && vault.EntryExpired(entry.UntilDate, now) {
 				continue
@@ -262,8 +403,26 @@ func StaleCodeAnchorsWithOptions(ctx context.Context, workspaceRoot string, file
 					if !cand.explicit {
 						continue
 					}
-					st := statPath(cand.spec.relPath)
-					if st.err != nil {
+					anyPathExists := false
+					anySymbolExists := false
+					for _, rc := range fileRoots {
+						st := rc.statPath(cand.spec.relPath)
+						if st.err != nil {
+							continue
+						}
+						anyPathExists = true
+						if cand.spec.symbol == "" {
+							anySymbolExists = true
+							break
+						}
+						if !st.isDir {
+							if content, ok := rc.readBounded(cand.spec.relPath); ok && containsSymbolIdentifier(content, cand.spec.symbol) {
+								anySymbolExists = true
+								break
+							}
+						}
+					}
+					if !anyPathExists {
 						findings = append(findings, StaleAnchorFinding{
 							FilePath:   file.RelPath,
 							LineNumber: entry.LineNumber,
@@ -272,37 +431,41 @@ func StaleCodeAnchorsWithOptions(ctx context.Context, workspaceRoot string, file
 							Reason:     "condition target disappeared",
 							Resolved:   true,
 						})
-						continue
-					}
-					if cand.spec.symbol != "" {
-						if st.isDir {
-							findings = append(findings, StaleAnchorFinding{
-								FilePath:   file.RelPath,
-								LineNumber: entry.LineNumber,
-								EntryID:    entry.ID,
-								Anchor:     cand.spec.raw,
-								Reason:     "condition symbol disappeared",
-								Resolved:   true,
-							})
-							continue
-						}
-						content, ok := readBounded(cand.spec.relPath)
-						if !ok || !containsSymbolIdentifier(content, cand.spec.symbol) {
-							findings = append(findings, StaleAnchorFinding{
-								FilePath:   file.RelPath,
-								LineNumber: entry.LineNumber,
-								EntryID:    entry.ID,
-								Anchor:     cand.spec.raw,
-								Reason:     "condition symbol disappeared",
-								Resolved:   true,
-							})
-						}
+					} else if cand.spec.symbol != "" && !anySymbolExists {
+						findings = append(findings, StaleAnchorFinding{
+							FilePath:   file.RelPath,
+							LineNumber: entry.LineNumber,
+							EntryID:    entry.ID,
+							Anchor:     cand.spec.raw,
+							Reason:     "condition symbol disappeared",
+							Resolved:   true,
+						})
 					}
 					continue
 				}
-				st := statPath(cand.spec.relPath)
-				if st.err != nil {
-					if cand.explicit || cand.spec.symbol != "" || cand.spec.commit != "" || gitPreviouslyExisted(cand.spec.relPath) {
+
+				type rootMatch struct {
+					rc *anchorRootCtx
+					st anchorStatResult
+				}
+				var pathMatches []rootMatch
+				for _, rc := range fileRoots {
+					st := rc.statPath(cand.spec.relPath)
+					if st.err == nil {
+						pathMatches = append(pathMatches, rootMatch{rc: rc, st: st})
+					}
+				}
+				if len(pathMatches) == 0 {
+					previouslyExisted := false
+					if !cand.explicit && cand.spec.symbol == "" && cand.spec.commit == "" {
+						for _, rc := range fileRoots {
+							if rc.gitPreviouslyExisted(cand.spec.relPath) {
+								previouslyExisted = true
+								break
+							}
+						}
+					}
+					if cand.explicit || cand.spec.symbol != "" || cand.spec.commit != "" || previouslyExisted {
 						findings = append(findings, StaleAnchorFinding{
 							FilePath:   file.RelPath,
 							LineNumber: entry.LineNumber,
@@ -313,8 +476,18 @@ func StaleCodeAnchorsWithOptions(ctx context.Context, workspaceRoot string, file
 					}
 					continue
 				}
+
+				validRoots := make([]*anchorRootCtx, 0, len(pathMatches))
 				if cand.spec.symbol != "" {
-					if st.isDir {
+					for _, m := range pathMatches {
+						if m.st.isDir {
+							continue
+						}
+						if content, ok := m.rc.readBounded(cand.spec.relPath); ok && containsSymbolIdentifier(content, cand.spec.symbol) {
+							validRoots = append(validRoots, m.rc)
+						}
+					}
+					if len(validRoots) == 0 {
 						findings = append(findings, StaleAnchorFinding{
 							FilePath:   file.RelPath,
 							LineNumber: entry.LineNumber,
@@ -324,20 +497,21 @@ func StaleCodeAnchorsWithOptions(ctx context.Context, workspaceRoot string, file
 						})
 						continue
 					}
-					content, ok := readBounded(cand.spec.relPath)
-					if !ok || !containsSymbolIdentifier(content, cand.spec.symbol) {
-						findings = append(findings, StaleAnchorFinding{
-							FilePath:   file.RelPath,
-							LineNumber: entry.LineNumber,
-							EntryID:    entry.ID,
-							Anchor:     cand.spec.raw,
-							Reason:     "missing symbol",
-						})
-						continue
+				} else {
+					for _, m := range pathMatches {
+						validRoots = append(validRoots, m.rc)
 					}
 				}
+
 				if cand.spec.commit != "" {
-					if gitChangedSinceCommit(cand.spec.commit, cand.spec.relPath) {
+					allChanged := true
+					for _, rc := range validRoots {
+						if !rc.gitChangedSinceCommit(cand.spec.commit, cand.spec.relPath) {
+							allChanged = false
+							break
+						}
+					}
+					if allChanged {
 						findings = append(findings, StaleAnchorFinding{
 							FilePath:   file.RelPath,
 							LineNumber: entry.LineNumber,
@@ -350,7 +524,14 @@ func StaleCodeAnchorsWithOptions(ctx context.Context, workspaceRoot string, file
 				}
 				if cand.explicit {
 					if effectiveDate := entry.EffectiveRecencyDate(); effectiveDate != "" {
-						if gitChangedSinceDate(effectiveDate, cand.spec.relPath) {
+						allModified := true
+						for _, rc := range validRoots {
+							if !rc.gitChangedSinceDate(effectiveDate, cand.spec.relPath) {
+								allModified = false
+								break
+							}
+						}
+						if allModified {
 							findings = append(findings, StaleAnchorFinding{
 								FilePath:   file.RelPath,
 								LineNumber: entry.LineNumber,
@@ -417,45 +598,80 @@ func ParseAnchorRelPath(raw string) (string, bool) {
 // workspaceRoot. It uses only os.OpenRoot Stat and bounded symbol scanning,
 // with zero git subprocesses.
 func CheckEntryAnchorsFast(workspaceRoot string, entry vault.MemoryEntry) []string {
-	ws := strings.TrimSpace(workspaceRoot)
-	if ws == "" {
-		return nil
-	}
-	root, err := os.OpenRoot(ws)
-	if err != nil {
-		return nil
-	}
-	defer root.Close()
+	return CheckEntryAnchorsFastMulti([]string{workspaceRoot}, entry)
+}
 
-	type statResult struct {
-		isDir bool
-		err   error
+// CheckEntryAnchorsFastMulti checks an entry's explicit and inferred code
+// anchors across all valid candidate workspaceRoots with zero git subprocesses.
+// An anchor is reported stale only when it is missing across every candidate
+// root.
+func CheckEntryAnchorsFastMulti(workspaceRoots []string, entry vault.MemoryEntry) []string {
+	type fastRoot struct {
+		root         *os.Root
+		statCache    map[string]anchorStatResult
+		contentCache map[string]anchorContentResult
 	}
-	statCache := make(map[string]statResult)
-	statPath := func(relPath string) statResult {
-		if cached, ok := statCache[relPath]; ok {
+	statPath := func(r *fastRoot, relPath string) anchorStatResult {
+		if cached, ok := r.statCache[relPath]; ok {
 			return cached
 		}
-		info, err := root.Stat(relPath)
-		res := statResult{err: err}
+		info, err := r.root.Stat(relPath)
+		res := anchorStatResult{err: err}
 		if err == nil {
 			res.isDir = info.IsDir()
 		}
-		statCache[relPath] = res
+		r.statCache[relPath] = res
 		return res
 	}
-
-	readBounded := func(relPath string) (string, bool) {
-		f, err := root.Open(relPath)
+	readBounded := func(r *fastRoot, relPath string) (string, bool) {
+		if cached, ok := r.contentCache[relPath]; ok {
+			return cached.data, cached.ok
+		}
+		f, err := r.root.Open(relPath)
 		if err != nil {
+			r.contentCache[relPath] = anchorContentResult{}
 			return "", false
 		}
 		defer f.Close()
 		buf, err := io.ReadAll(io.LimitReader(f, maxAnchorFileBytes))
 		if err != nil {
+			r.contentCache[relPath] = anchorContentResult{}
 			return "", false
 		}
-		return string(buf), true
+		res := anchorContentResult{data: string(buf), ok: true}
+		r.contentCache[relPath] = res
+		return res.data, true
+	}
+
+	var roots []*fastRoot
+	seenRoot := make(map[string]bool, len(workspaceRoots))
+	defer func() {
+		for _, r := range roots {
+			_ = r.root.Close()
+		}
+	}()
+	for _, raw := range workspaceRoots {
+		ws := strings.TrimSpace(raw)
+		if ws == "" {
+			continue
+		}
+		norm := evalSymlinksSafe(ws)
+		if seenRoot[norm] {
+			continue
+		}
+		seenRoot[norm] = true
+		root, err := os.OpenRoot(norm)
+		if err != nil {
+			continue
+		}
+		roots = append(roots, &fastRoot{
+			root:         root,
+			statCache:    make(map[string]anchorStatResult),
+			contentCache: make(map[string]anchorContentResult),
+		})
+	}
+	if len(roots) == 0 {
+		return nil
 	}
 
 	var stale []string
@@ -476,26 +692,34 @@ func CheckEntryAnchorsFast(workspaceRoot string, entry vault.MemoryEntry) []stri
 			if idx := strings.IndexByte(firstSeg, '/'); idx >= 0 {
 				firstSeg = firstSeg[:idx]
 			}
-			if statPath(firstSeg).err != nil {
+			firstSegFound := false
+			for _, r := range roots {
+				if statPath(r, firstSeg).err == nil {
+					firstSegFound = true
+					break
+				}
+			}
+			if !firstSegFound {
 				return
 			}
 		}
 
-		st := statPath(spec.relPath)
-		if st.err != nil {
-			stale = append(stale, spec.raw)
-			return
-		}
-		if spec.symbol != "" {
-			if st.isDir {
-				stale = append(stale, spec.raw)
+		for _, r := range roots {
+			st := statPath(r, spec.relPath)
+			if st.err != nil {
+				continue
+			}
+			if spec.symbol == "" {
 				return
 			}
-			content, ok := readBounded(spec.relPath)
-			if !ok || !containsSymbolIdentifier(content, spec.symbol) {
-				stale = append(stale, spec.raw)
+			if st.isDir {
+				continue
+			}
+			if content, ok := readBounded(r, spec.relPath); ok && containsSymbolIdentifier(content, spec.symbol) {
+				return
 			}
 		}
+		stale = append(stale, spec.raw)
 	}
 
 	for _, raw := range entry.Anchors {
@@ -600,15 +824,17 @@ func isDriveQualifiedAnchor(s string) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
+// isSafeCommitRef accepts 6-40 hex character Git commit SHAs, rejecting
+// version tags such as "@v2" (e.g. GitHub Actions refs like
+// "Swatinem/rust-cache@v2"), branch names, and path-like refs.
 func isSafeCommitRef(commit string) bool {
-	if commit == "" || strings.HasPrefix(commit, "-") || strings.Contains(commit, "..") {
+	if len(commit) < 6 || len(commit) > 40 {
 		return false
 	}
-	if strings.ContainsAny(commit, " \t\r\n/\\~^:?*[]@{}<>\"';") {
-		return false
-	}
-	for _, r := range commit {
-		if r < 0x20 || r == 0x7f {
+	for i := 0; i < len(commit); i++ {
+		c := commit[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
 			return false
 		}
 	}
@@ -680,12 +906,12 @@ func evalSymlinksSafe(p string) string {
 	return p
 }
 
-func checkStaleCodeAnchors(ctx context.Context, workspaceRoot string, parsed map[string]vault.ParsedFile, now time.Time, allProjects bool) []Issue {
+func checkStaleCodeAnchors(ctx context.Context, workspaceRoot string, parsed map[string]vault.ParsedFile, now time.Time, opts StaleCodeAnchorOptions) []Issue {
 	files := make([]vault.ParsedFile, 0, len(parsed))
 	for _, file := range parsed {
 		files = append(files, file)
 	}
-	findings := StaleCodeAnchorsWithOptions(ctx, workspaceRoot, files, now, allProjects)
+	findings := StaleCodeAnchorsWithConfig(ctx, workspaceRoot, files, now, opts)
 	issues := make([]Issue, 0, len(findings))
 	for _, f := range findings {
 		if f.Resolved {
@@ -1327,6 +1553,133 @@ func EntryLineBloats(files []vault.ParsedFile, now time.Time) []Issue {
 		}
 	}
 	return issues
+}
+
+// IndexProjectTagsByFile parses MEMORY.md's `## Index` bullet lines and maps
+// each resolved non-entrypoint Markdown path to the deduplicated, order-preserving
+// list of `[project: <name>]` values attached to index lines linking that file.
+// When an index line attaches at least one `[project: ...]` tag, the target
+// file's own `notes/<stem>.md` stem is also included so shared notes like
+// `notes/agent-hub.md` tagged with `[project: ahub-assistant]` resolve both
+// sibling roots symmetrically.
+func IndexProjectTagsByFile(memoryRaw string, linkIdx *vault.LinkIndex) map[string][]string {
+	out := make(map[string][]string)
+	if strings.TrimSpace(memoryRaw) == "" {
+		return out
+	}
+	seenPerFile := make(map[string]map[string]bool)
+	addTag := func(relPath, tag string) {
+		tag = strings.TrimSpace(tag)
+		if tag == "" {
+			return
+		}
+		lower := strings.ToLower(tag)
+		if seenPerFile[relPath] == nil {
+			seenPerFile[relPath] = make(map[string]bool)
+		}
+		if seenPerFile[relPath][lower] {
+			return
+		}
+		seenPerFile[relPath][lower] = true
+		out[relPath] = append(out[relPath], tag)
+	}
+
+	normalized := strings.ReplaceAll(memoryRaw, "\r\n", "\n")
+	inIndex := false
+	for _, line := range strings.Split(normalized, "\n") {
+		clean := strings.TrimSpace(line)
+		if strings.HasPrefix(clean, "# ") || strings.HasPrefix(clean, "## ") {
+			inIndex = strings.EqualFold(clean, "## index")
+			continue
+		}
+		if !inIndex {
+			continue
+		}
+		if !strings.HasPrefix(clean, "- ") && !strings.HasPrefix(clean, "* ") && !strings.HasPrefix(clean, "+ ") {
+			continue
+		}
+		tags := extractLineProjectTags(line)
+		if len(tags) == 0 {
+			continue
+		}
+		for _, rawTarget := range extractWikiLinkTargets(line) {
+			resolved := resolveIndexLinkTarget(rawTarget, linkIdx)
+			if resolved == "" || vault.IsEntryPoint(resolved) || vault.IsArchiveNotePath(resolved) {
+				continue
+			}
+			for _, tag := range tags {
+				addTag(resolved, tag)
+			}
+			if stem, ok := noteStem(resolved); ok {
+				addTag(resolved, stem)
+			}
+		}
+	}
+	return out
+}
+
+func extractLineProjectTags(line string) []string {
+	var tags []string
+	seen := make(map[string]bool)
+	for i := 0; i < len(line); i++ {
+		if line[i] != '[' {
+			continue
+		}
+		if i+1 < len(line) && line[i+1] == '[' {
+			if end := strings.Index(line[i+2:], "]]"); end >= 0 {
+				i += 2 + end + 1
+				continue
+			}
+		}
+		end := strings.IndexByte(line[i+1:], ']')
+		if end < 0 {
+			break
+		}
+		block := line[i+1 : i+1+end]
+		for _, field := range strings.Split(block, ";") {
+			key, val, ok := strings.Cut(field, ":")
+			if !ok || !strings.EqualFold(strings.TrimSpace(key), "project") {
+				continue
+			}
+			for _, part := range strings.Split(val, ",") {
+				name := strings.TrimSpace(part)
+				lower := strings.ToLower(name)
+				if name == "" || seen[lower] {
+					continue
+				}
+				seen[lower] = true
+				tags = append(tags, name)
+			}
+		}
+		i += end + 1
+	}
+	return tags
+}
+
+func resolveIndexLinkTarget(rawTarget string, linkIdx *vault.LinkIndex) string {
+	target := strings.TrimSpace(rawTarget)
+	if target == "" {
+		return ""
+	}
+	if linkIdx != nil {
+		if res := linkIdx.Resolve(target); res.ResolvedPath != "" {
+			if validated, err := vault.ValidateRelPath(res.ResolvedPath); err == nil {
+				return validated
+			}
+		}
+	}
+	clean := strings.TrimPrefix(filepath.ToSlash(target), "./")
+	if !strings.Contains(clean, "/") {
+		clean = "notes/" + clean
+	}
+	lower := strings.ToLower(clean)
+	if !strings.HasSuffix(lower, ".md") && !strings.HasSuffix(lower, ".markdown") {
+		clean += ".md"
+	}
+	if validated, err := vault.ValidateRelPath(clean); err == nil {
+		return validated
+	}
+	return ""
 }
 
 func indexProjectNames(memoryFile vault.ParsedFile) []string {

@@ -3,6 +3,7 @@ package hookio
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -459,5 +460,114 @@ func TestHasControlChar(t *testing.T) {
 		if HasControlChar(s) {
 			t.Fatalf("HasControlChar(%q) = true, want false", s)
 		}
+	}
+}
+
+func TestReadInputWorkspacePaths(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		wantCwd string
+		wantWS  []string
+		wantSID string
+	}{
+		{
+			name:    "antigravity multi-root workspacePaths with cwd matching first root",
+			input:   `{"conversationId":"c1","cwd":"/work/task-box","workspacePaths":["/work/task-box","/work/17-登录页优化"]}`,
+			wantCwd: "/work/task-box",
+			wantWS:  []string{"/work/task-box", "/work/17-登录页优化"},
+			wantSID: "c1",
+		},
+		{
+			name:    "antigravity workspacePaths with cwd matching second root promotes cwd first without duplicate",
+			input:   `{"conversationId":"c2","cwd":"/work/17-登录页优化/","workspacePaths":["/work/task-box","/work/17-登录页优化"]}`,
+			wantCwd: "/work/17-登录页优化/",
+			wantWS:  []string{"/work/17-登录页优化/", "/work/task-box"},
+			wantSID: "c2",
+		},
+		{
+			name:    "antigravity workspacePaths without cwd",
+			input:   `{"conversationId":"c3","workspacePaths":[" /work/dds ","/work/ddsat","/work/dds/"]}`,
+			wantCwd: "",
+			wantWS:  []string{"/work/dds", "/work/ddsat"},
+			wantSID: "c3",
+		},
+		{
+			name:    "claude code cwd plus additional_directories",
+			input:   `{"session_id":"s1","cwd":"/work/app","additional_directories":["/work/docs","/work/app","/work/shared"]}`,
+			wantCwd: "/work/app",
+			wantWS:  []string{"/work/app", "/work/docs", "/work/shared"},
+			wantSID: "s1",
+		},
+		{
+			name:    "camelCase additionalDirectories and snake_case workspace_paths and workspace_roots",
+			input:   `{"session_id":"s2","workspace_paths":["/work/a"],"workspace_roots":["/work/b","/work/a"],"additionalDirectories":["/work/c"]}`,
+			wantCwd: "",
+			wantWS:  []string{"/work/a", "/work/b", "/work/c"},
+			wantSID: "s2",
+		},
+		{
+			name: "object workspaceFolders with path, file URI, nested uri.fsPath, and Windows file URI",
+			input: `{
+				"session_id":"s3",
+				"workspaceFolders":[
+					{"name":"one","path":"/work/one"},
+					{"name":"two","uri":"file:///Users/me/proj%20two"},
+					{"name":"three","uri":{"fsPath":"/work/three"}},
+					{"name":"win","uri":"file:///C:/Users/me/repo"},
+					{"name":"localhost","uri":"file://localhost/work/local"},
+					{"name":"remote-ignored","uri":"file://remotehost/share/proj"}
+				]
+			}`,
+			wantCwd: "",
+			wantWS:  []string{"/work/one", "/Users/me/proj two", "/work/three", "C:/Users/me/repo", "/work/local"},
+			wantSID: "s3",
+		},
+		{
+			name:    "legacy single cwd payload remains backward compatible",
+			input:   `{"session_id":"s4","cwd":"/work/solo"}`,
+			wantCwd: "/work/solo",
+			wantWS:  []string{"/work/solo"},
+			wantSID: "s4",
+		},
+		{
+			name:    "root slash deduplicated cleanly without stripping",
+			input:   `{"session_id":"s5","cwd":"/","workspacePaths":["/","/work/sub"]}`,
+			wantCwd: "/",
+			wantWS:  []string{"/", "/work/sub"},
+			wantSID: "s5",
+		},
+		{
+			name:    "unexpected workspace shapes do not fail protocol",
+			input:   `{"session_id":"s6","cwd":"/work/safe","workspacePaths":123,"workspaceFolders":["/work/valid",42,{},null,{"uri":"://bad"}],"additional_directories":"not-an-array"}`,
+			wantCwd: "/work/safe",
+			wantWS:  []string{"/work/safe", "/work/valid"},
+			wantSID: "s6",
+		},
+		{
+			name:    "empty object yields nil WorkspacePaths",
+			input:   `{}`,
+			wantCwd: "",
+			wantWS:  nil,
+			wantSID: "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			in, err := ReadInput(strings.NewReader(tc.input))
+			if err != nil {
+				t.Fatalf("ReadInput() error = %v", err)
+			}
+			if in.SID != tc.wantSID {
+				t.Fatalf("SID = %q, want %q", in.SID, tc.wantSID)
+			}
+			if in.Cwd != tc.wantCwd {
+				t.Fatalf("Cwd = %q, want %q", in.Cwd, tc.wantCwd)
+			}
+			if !reflect.DeepEqual(in.WorkspacePaths, tc.wantWS) {
+				t.Fatalf("WorkspacePaths = %#v, want %#v", in.WorkspacePaths, tc.wantWS)
+			}
+		})
 	}
 }

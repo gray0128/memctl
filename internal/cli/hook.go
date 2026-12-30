@@ -15,6 +15,7 @@ import (
 	"github.com/gray0128/memctl/internal/config"
 	"github.com/gray0128/memctl/internal/hookio"
 	"github.com/gray0128/memctl/internal/memerr"
+	"github.com/gray0128/memctl/internal/state"
 )
 
 // hookSyncBudget is the documented remote budget for a host-triggered hook,
@@ -23,16 +24,18 @@ const hookSyncBudget = 8 * time.Second
 
 // sessionFlags is the parsed flag set shared by start, context and pull.
 type sessionFlags struct {
-	agent    string
-	sid      string
-	useStdin bool
-	asJSON   bool
-	agy      bool
-	once     bool
+	agent        string
+	sid          string
+	instructions string
+	useStdin     bool
+	asJSON       bool
+	agy          bool
+	once         bool
 }
 
-// parseSessionFlags parses the Hook command flags. allowJSON is false for pull;
-// allowOnce is false for start; allowAGY is true only for start.
+// parseSessionFlags parses the Hook command flags. allowJSON is false for pull
+// (which also rejects --instructions); allowOnce is false for start; allowAGY
+// is true only for start.
 func parseSessionFlags(cmd string, args []string, allowJSON, allowOnce, allowAGY bool, stderr io.Writer) (sessionFlags, int) {
 	var flags sessionFlags
 	for index := 0; index < len(args); index++ {
@@ -55,6 +58,20 @@ func parseSessionFlags(cmd string, args []string, allowJSON, allowOnce, allowAGY
 				return flags, usageError(stderr, cmd, "--once is not supported for this command")
 			}
 			flags.once = true
+		case arg == "--instructions":
+			if !allowJSON {
+				return flags, usageError(stderr, cmd, "--instructions is not supported for this command")
+			}
+			if index+1 >= len(args) {
+				return flags, usageError(stderr, cmd, "--instructions requires a value")
+			}
+			index++
+			flags.instructions = args[index]
+		case strings.HasPrefix(arg, "--instructions="):
+			if !allowJSON {
+				return flags, usageError(stderr, cmd, "--instructions is not supported for this command")
+			}
+			flags.instructions = strings.TrimPrefix(arg, "--instructions=")
 		case arg == "--agent" || arg == "--sid":
 			if index+1 >= len(args) {
 				return flags, usageError(stderr, cmd, arg+" requires a value")
@@ -128,6 +145,18 @@ func runSessionCommand(cmd string, flags sessionFlags, event string, stdin io.Re
 			return ExitOK
 		}
 	}
+	var instructionsMode state.InstructionsMode
+	if cmd != "pull" {
+		resolvedMode, warn, modeErr := state.ResolveInstructionsMode(flags.instructions, os.Getenv("AGENT_MEMORY_INSTRUCTIONS"), cfg.StateDir)
+		if modeErr != nil {
+			return fail(stderr, cmd, modeErr)
+		}
+		if warn != "" {
+			fmt.Fprintf(stderr, "memctl %s: warning: %s\n", cmd, warn)
+		}
+		instructionsMode = resolvedMode
+	}
+
 	agent := hookio.ResolveAgent(flags.agent, os.Getenv)
 	sid := hookio.NormalizeSID(hookio.ResolveSID(flags.sid, os.Getenv, payload), agent)
 
@@ -136,12 +165,15 @@ func runSessionCommand(cmd string, flags sessionFlags, event string, stdin io.Re
 		Agent:              agent,
 		SessionID:          sid,
 		Cwd:                strings.TrimSpace(payload.Cwd),
+		WorkspacePaths:     payload.WorkspacePaths,
+		InstructionsMode:   instructionsMode,
 		Once:               flags.once,
 		NoBody:             cmd == "pull",
 		SkipSyncWhenSynced: cmd == "context" || cmd == "pull",
 		Interactive:        !flags.useStdin && hasTerminal(),
 		NonBlockingLock:    flags.useStdin,
 		Budget:             sessionBudget(flags.useStdin),
+		LockWait:           sessionLockWait(flags.useStdin),
 	})
 	if err != nil {
 		if flags.useStdin {
@@ -183,6 +215,13 @@ func runSessionCommand(cmd string, flags sessionFlags, event string, stdin io.Re
 func sessionBudget(hook bool) time.Duration {
 	if hook {
 		return hookSyncBudget
+	}
+	return 0
+}
+
+func sessionLockWait(hook bool) time.Duration {
+	if hook {
+		return app.DefaultSessionLockWait
 	}
 	return 0
 }

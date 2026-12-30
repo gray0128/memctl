@@ -1020,8 +1020,8 @@ var recognizedAnchorNames = map[string]bool{
 func ExtractCodeAnchors(entry MemoryEntry) []string {
 	var out []string
 	seen := make(map[string]struct{})
-	add := func(raw string) {
-		norm, ok := normalizeCodeAnchor(raw)
+	add := func(raw string, explicit bool) {
+		norm, ok := normalizeCodeAnchor(raw, explicit)
 		if !ok {
 			return
 		}
@@ -1033,10 +1033,10 @@ func ExtractCodeAnchors(entry MemoryEntry) []string {
 	}
 
 	for _, anchor := range entry.Anchors {
-		add(anchor)
+		add(anchor, true)
 	}
 	for _, span := range collectCodeSpans(entry.FactText) {
-		add(span)
+		add(span, false)
 	}
 
 	inFence := false
@@ -1056,7 +1056,7 @@ func ExtractCodeAnchors(entry MemoryEntry) []string {
 			continue
 		}
 		for _, span := range collectCodeSpans(line) {
-			add(span)
+			add(span, false)
 		}
 	}
 	return out
@@ -1086,7 +1086,7 @@ func collectCodeSpans(text string) []string {
 	return spans
 }
 
-func normalizeCodeAnchor(raw string) (string, bool) {
+func normalizeCodeAnchor(raw string, explicit bool) (string, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" || strings.ContainsAny(s, " \t\r\n") {
 		return "", false
@@ -1095,7 +1095,7 @@ func normalizeCodeAnchor(raw string) (string, bool) {
 	if strings.Contains(s, "://") || strings.HasPrefix(lower, "mailto:") || strings.HasPrefix(lower, "data:") {
 		return "", false
 	}
-	if strings.HasPrefix(s, "-") || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "~") {
+	if strings.HasPrefix(s, "-") || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "~") || strings.HasPrefix(s, "@") {
 		return "", false
 	}
 	if strings.ContainsRune(s, '\\') || isDriveQualified(s) {
@@ -1108,14 +1108,31 @@ func normalizeCodeAnchor(raw string) (string, bool) {
 		return "", false
 	}
 
-	pathPart, symPart, hasHash := strings.Cut(s, "#")
-	if !hasHash {
+	left := s
+	commit := ""
+	if at := strings.LastIndexByte(s, '@'); at >= 0 {
+		left = s[:at]
+		commit = s[at+1:]
+		if left == "" || commit == "" || strings.ContainsRune(left, '@') {
+			return "", false
+		}
+		if explicit {
+			if strings.ContainsAny(commit, "# \t\r\n/\\@") {
+				return "", false
+			}
+		} else if !isHexCommitSHA(commit) {
+			return "", false
+		}
+	}
+
+	pathPart, symPart, hasHash := strings.Cut(left, "#")
+	if !hasHash && commit == "" {
 		pathPart = strings.TrimSuffix(pathPart, "/")
 	}
-	if pathPart == "" || strings.ContainsAny(pathPart, ":?*<>|\"'`[](){};,=") {
+	if pathPart == "" || strings.ContainsAny(pathPart, ":?*<>|\"'`[](){};,=@") {
 		return "", false
 	}
-	if hasHash && (symPart == "" || strings.ContainsAny(symPart, "# \t\r\n/\\")) {
+	if hasHash && (symPart == "" || strings.ContainsAny(symPart, "# \t\r\n/\\@")) {
 		return "", false
 	}
 
@@ -1138,10 +1155,28 @@ func normalizeCodeAnchor(raw string) (string, bool) {
 	if len(segments) == 1 && !isRepoRootFileName(pathPart) {
 		return "", false
 	}
+	out := pathPart
 	if hasHash {
-		return pathPart + "#" + symPart, true
+		out += "#" + symPart
 	}
-	return pathPart, true
+	if commit != "" {
+		out += "@" + commit
+	}
+	return out, true
+}
+
+func isHexCommitSHA(ref string) bool {
+	if len(ref) < 7 || len(ref) > 40 {
+		return false
+	}
+	for i := 0; i < len(ref); i++ {
+		c := ref[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return false
+		}
+	}
+	return true
 }
 
 func isRepoRootFileName(name string) bool {

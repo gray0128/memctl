@@ -1059,7 +1059,11 @@ func runBackgroundSync(stdout, stderr io.Writer) int {
 	if !cfg.BackgroundSync {
 		return ExitOK
 	}
-	if err := app.New(cfg).BeginBackgroundSync(); err != nil {
+	service := app.New(cfg)
+	if service.ShouldSkipBackgroundSync(context.Background()) {
+		return ExitOK
+	}
+	if err := service.BeginBackgroundSync(); err != nil {
 		fmt.Fprintf(stderr, "memctl sync: background sync was not started: %v\n", err)
 	}
 	return ExitOK

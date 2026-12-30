@@ -312,14 +312,14 @@ func TestT141ProjectDashboardPreloadAndUnrelatedIndexFolding(t *testing.T) {
 		t.Fatalf("PrepareSession: %v", err)
 	}
 
-	// First 20 unrelated index lines are kept; remaining 5 are folded.
-	if !strings.Contains(outcome.Body, "[[notes/other-20]]") {
-		t.Fatalf("expected 20th unrelated index line to be kept:\n%s", outcome.Body)
+	// First 12 unrelated index lines are kept; remaining 13 are folded.
+	if !strings.Contains(outcome.Body, "[[notes/other-12]]") {
+		t.Fatalf("expected 12th unrelated index line to be kept:\n%s", outcome.Body)
 	}
-	if strings.Contains(outcome.Body, "[[notes/other-21]]") || strings.Contains(outcome.Body, "[[notes/other-25]]") {
-		t.Fatalf("expected unrelated index lines 21..25 to be folded:\n%s", outcome.Body)
+	if strings.Contains(outcome.Body, "[[notes/other-13]]") || strings.Contains(outcome.Body, "[[notes/other-25]]") {
+		t.Fatalf("expected unrelated index lines 13..25 to be folded:\n%s", outcome.Body)
 	}
-	wantFold := "[+5 other project topics omitted; query with 'memctl entries --q <keyword>']"
+	wantFold := "[+13 other project topics omitted; query with 'memctl entries --q <keyword>']"
 	if !strings.Contains(outcome.Body, wantFold) {
 		t.Fatalf("missing fold notice %q:\n%s", wantFold, outcome.Body)
 	}

@@ -174,7 +174,9 @@ Wave 2 聚焦提升每次会话启动前缀的信噪比，并消除三机并发�
    - 将启动期轻量探针升级为复用 `doctor` 包同源的当前项目路径 + `#Symbol` 存在性检查（仅做本机工作区 `os.OpenRoot` 文件 `Stat` 与有界符号标识符扫描，**不派生 `git log` 子进程**以严守 Hook 启动延迟预算）。
    - 已被证实路径或符号在当前工作树消失的条目，在项目面板排序中排在有效条目之后，并在注入行首插入醒目标签 `[STALE_ANCHOR: <anchor>]`，提示模型核查当前源码后再采信，不在未确认前静默物理删除。
 3. **`procedural` 缩进步骤省略显式导航**：
-   - 当注入的项目条目含有非空 `entry.DetailLines` 时，不在热面板盲目展开全部多行脚本挤占 `25 KiB` 预算，而是在该单行末尾附加提示 ` (+<K> detail lines; read <relPath>#L<lineNumber>)`，避免模型误以为顶层摘要即全部命令。
+   - 当注入的项目条目含有非空 `entry.DetailLines` 时，不在热面板盲目展开全部多行脚本挤占预算，而是在该单行末尾附加导航提示（Wave 2 初版为 ` (+<K> detail lines; read <relPath>#L<lineNumber>)`，后续随读时降噪演进精简为紧凑形式 ` (+<K> details, L<line>)`），避免模型误以为顶层摘要即全部命令。
+
+> **后续演进补充（现行契约见 [02](./02-domain-models-and-contracts.md#12-格式保真)、[03](./03-workflows-and-dataflows.md#3-会话开始与上下文注入) 与 [04](./04-ui-and-cli-specification.md#1-cli-命令)）**：为消除机器 UUID 尾注占比过高与多工作区跨项目误注入，热注入进一步收紧为 `MaxInjectedBytes = 16 KiB`、`MaxUnrelatedIndexLines = 12` 与单项目独立上限 `MaxProjectMemoryBytes = 6 KiB` / `15` 条，注入视图经 `vault.StripInjectionMetadata` 剥离冗余元数据（磁盘原文不变）；多工作区会话自动切换为仅指针 `ACTIVE WORKSPACE MEMORY (multi-root: ...)` 模式；锚点核验升级为 `CheckEntryAnchorsFastMulti`（覆盖全部活跃工作区根及共享 `[project: ...]` 在 `projects.json` 中映射的兄弟根），隐式反引号锚点仅接受 7 至 40 位十六进制 `@<hex>` 提交哈希。
 
 ### 3.2 `ApplyDream` 文件级基线校验与根索引幂等合并（`internal/app/dreamapply.go`）
 

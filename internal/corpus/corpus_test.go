@@ -776,3 +776,45 @@ func TestAntigravityPathExclusionAndVotingCoversC03(t *testing.T) {
 		t.Fatalf("tie voter.winner() = %q, want earliest %q", got, wtDir)
 	}
 }
+
+func TestIngestionDropsTrivialZeroSignalSessions(t *testing.T) {
+	dropped := []string{"hi", "ok!", "hello", "hey", "ping", "test", "thanks", "你好", "在吗？", "好的", "谢谢", "?", "1", "   "}
+	for _, prompt := range dropped {
+		lines := []string{
+			`{"type":"user","timestamp":"2026-12-29T01:00:00Z","cwd":"/work/memctl","sessionId":"triv","message":{"role":"user","content":"` + prompt + `"}}`,
+			`{"type":"assistant","timestamp":"2026-12-29T01:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]}}`,
+		}
+		if d, ok := testCollector(t).Collect("claude-code", "", strings.NewReader(strings.Join(lines, "\n"))); ok {
+			t.Fatalf("trivial 1-turn prompt %q was unexpectedly retained: %+v", prompt, d)
+		}
+	}
+
+	// Same short greeting WITH a tool call must be kept.
+	withTool := []string{
+		`{"type":"user","timestamp":"2026-12-29T01:00:00Z","cwd":"/work/memctl","sessionId":"s-tool","message":{"role":"user","content":"hi"}}`,
+		`{"type":"assistant","timestamp":"2026-12-29T01:00:02Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"git status"}},{"type":"text","text":"clean"}]}}`,
+	}
+	if _, ok := testCollector(t).Collect("claude-code", "", strings.NewReader(strings.Join(withTool, "\n"))); !ok {
+		t.Fatal("1-turn session with tool call must be retained")
+	}
+
+	// Multi-turn session starting with a greeting must be kept.
+	multiTurn := []string{
+		`{"type":"user","timestamp":"2026-12-29T01:00:00Z","cwd":"/work/memctl","sessionId":"s-multi","message":{"role":"user","content":"hi"}}`,
+		`{"type":"assistant","timestamp":"2026-12-29T01:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"hello"}]}}`,
+		`{"type":"user","timestamp":"2026-12-29T01:01:00Z","cwd":"/work/memctl","sessionId":"s-multi","message":{"role":"user","content":"ok"}}`,
+		`{"type":"assistant","timestamp":"2026-12-29T01:01:01Z","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}`,
+	}
+	if _, ok := testCollector(t).Collect("claude-code", "", strings.NewReader(strings.Join(multiTurn, "\n"))); !ok {
+		t.Fatal("multi-turn session must be retained")
+	}
+
+	// Short 1-turn prompt carrying a correction signal must be kept.
+	correction := []string{
+		`{"type":"user","timestamp":"2026-12-29T01:00:00Z","cwd":"/work/memctl","sessionId":"s-corr","message":{"role":"user","content":"不要"}}`,
+		`{"type":"assistant","timestamp":"2026-12-29T01:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"好的"}]}}`,
+	}
+	if _, ok := testCollector(t).Collect("claude-code", "", strings.NewReader(strings.Join(correction, "\n"))); !ok {
+		t.Fatal("correction-signal turn must be retained")
+	}
+}

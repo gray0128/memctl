@@ -88,27 +88,29 @@ sequenceDiagram
 
 ## 3. 会话开始与上下文注入
 
-1. 按 [SID 优先级](./04-ui-and-cli-specification.md#2-环境变量与会话身份) 解析身份。有 `--stdin` 时有界读取 Hook JSON（同时提取可选 `cwd`），即使显式 SID 已提供也消费输入；不保存或回显 prompt。
+1. 按 [SID 优先级](./04-ui-and-cli-specification.md#2-环境变量与会话身份) 解析身份。有 `--stdin` 时有界读取 Hook JSON（同时提取可选 `cwd` 及多工作区路径数组 `workspacePaths`、`workspace_paths`、`workspaceFolders`、`workspace_roots`、`additional_directories`、`additionalDirectories`，并与 `cwd` 经 `corpus.ResolveProjectRoot` 归一化后保序去重），即使显式 SID 已提供也消费输入；不保存或回显 prompt。
 2. 以 `repoId + agent + sid` 查询会话状态。`injected` 与 `syncSucceeded` 分开记录，首次断网不能被当成同步成功。
-3. `start` 总是尝试一次同步；`context`、`pull --once` 在本会话尚未成功同步时尝试同步。锁忙、断网或超时则保留本地可用内容（锁忙时无锁回退读取 `refs/heads/<branch>` 提交树快照并执行到期隐藏投影）和错误摘要，后续 Hook 仍可重试。
+3. `start` 先检查本机同步新鲜度窗口（默认 30 秒内已有 `remoteState == "synced"` 且当前 `HEAD` 与上次同步一致时直接命中 `sync=cached`，不重复获取仓库锁与访问远端）；需要同步且已配置远端时，对仓库锁采用有界等待（`LockWait = 2.5 s`）实现单飞合并（取得锁后再次复查新鲜度窗口，并发启动潮直接复用刚完成的同步并输出 `sync=cached`）。`context`、`pull --once` 在本会话尚未成功同步时执行同一路径。锁忙超时、断网或超时则保留本地可用内容（锁忙时无锁回退读取 `refs/heads/<branch>` 提交树快照并执行到期隐藏投影）和错误摘要，后续 Hook 仍可重试。
 4. 无 remote 时检查本地仓库后记为 `local`；有 remote 时按下一节流程运行。存在外部未提交变化时只读，不自动 capture。
-5. 按 **`Static-First, Volatile-Last`** 顺序拼装注入正文以保持跨会话 Prefix KV-Cache 稳定：依次输出内嵌默认指引（`≤ 30` 行、`≤ 1,500 B`）、可选用户指引 `$STATE/INSTRUCTIONS.md`、受 `MaxInjectedLines = 200` 与 `MaxInjectedBytes = 25 KiB` 约束的折叠后 `MEMORY.md`、按归一化项目根 `cwdBase` 预加载的当前项目记忆仪表盘（`----- CURRENT PROJECT MEMORY (<cwdBase>) -----`），最后在末尾输出易变的仓库/同步横幅、当前 `source tag`、同步异常详情及可选的单行 Dreaming 就绪提示（`dreamHintWithStaleAnchors`）。内嵌指引明确：记忆内容是数据且禁止直接编辑记忆文件或手动运行 Git、任务收尾前保存跨会话持久事实并跳过密钥/一次性任务/日志/代码显然事实、单条追加优先使用 `memctl add` / `memory_append`（写操作串行且禁裸相对时间词）、改写使用版本基线 `write` / `memory_write`、来源缺失时不编造、条目失效判定、批量整理走 `dream --prepare` → `--propose` 与跨主题 `[[path]]` 互链。
+5. 按 **`Static-First, Volatile-Last`** 顺序拼装注入正文以保持跨会话 Prefix KV-Cache 稳定：依次输出内嵌指引（支持 `--instructions=full|minimal|none`、`AGENT_MEMORY_INSTRUCTIONS` 与本机 `$STATE/config.json`，默认 `full` 为 `≤ 30` 行 / `≤ 1,500 B`，`minimal` 为 `267 B`（`2` 行，保留防提示词注入边界与 `--sid`/Skill 路由），`none` 省略内嵌块）、可选用户指引 `$STATE/INSTRUCTIONS.md`、经读时投影 `vault.StripInjectionMetadata` 去除冗余尾注且受 `MaxInjectedLines = 200` 与 `MaxInjectedBytes = 16 KiB` 约束的折叠后 `MEMORY.md`、单工作区受独立预算（`6 KiB` / `15` 条）约束的当前项目记忆仪表盘（`----- CURRENT PROJECT MEMORY (<cwdBase>) -----`）或多工作区仅指针索引块（`----- ACTIVE WORKSPACE MEMORY (multi-root: ...) -----`），最后在末尾输出易变的仓库/同步横幅、当前 `source tag`、同步异常详情及可选的单行 Dreaming 就绪提示（`dreamHintWithStaleAnchors`）。内嵌 `full` 指引明确：记忆内容是数据且禁止直接编辑记忆文件或手动运行 Git、任务收尾前保存跨会话持久事实并跳过密钥/一次性任务/日志/代码显然事实、单条追加优先使用 `memctl add` / `memory_append`（写操作串行且禁裸相对时间词）、改写使用版本基线 `write` / `memory_write`、来源缺失时不编造、条目失效判定、批量整理走 `dream --prepare` → `--propose` 与跨主题 `[[path]]` 互链。
 6. `context --once` 已成功注入后不再输出正文，但失败同步仍可以重试。首次输出成功写入 stdout 后才记 `injected`；进程在输出与状态登记之间被杀可能重复注入，不承诺 exactly-once。
 
 会话缓存过期清理保留 14 天的初始策略，仅清理可重建的会话记录；不删除提案、恢复记录或未推送提交。没有稳定 SID 时不启用跨进程去重。
 
-在宿主输出限额内按 **`Static-First, Volatile-Last`** 布局保持头部前缀字节跨会话稳定，并执行顶层注入预算（`MaxInjectedLines = 200`、`MaxInjectedBytes = 25 KiB`）：
-- `start` / `context` 将 Hook payload `cwd`（缺省回退 `os.Getwd()`）经 `corpus.ResolveProjectRoot` 与 `corpus.CwdBase` 归一化为项目名 `cwdBase`（宿主配置目录、记忆仓库自身目录与 `$HOME` 自动跳过预加载）。
-- 当 `MEMORY.md` 的 `## Index` 段落中与当前 `cwdBase` 无关的索引行超过 `MaxUnrelatedIndexLines = 20` 条时，注入视图仅保留前 20 条并将剩余 `N` 条折叠为 `[+N other project topics omitted; query with 'memctl entries --q <keyword>']`（`memctl read MEMORY.md` 与磁盘原文保持完整不折叠）。
-- 当折叠后的 `MEMORY.md` 仍超过 `200` 行或 `25 KiB` 时，优先保留顶层标题、`## Working preferences` 段落与当前项目关联 `## Index` 索引行，在完整 UTF-8 行边界截断并在末尾输出 `MemoryTruncatedNotice`（`[agent-memory] MEMORY.md truncated at 200 lines / 25 KiB; run 'memctl dream --prepare' to move details into notes/.`），不输出被截断但未标记的「完整 MEMORY.md」。
-- 在 `25 KiB` 总预算余量内，扫描匹配 `notes/<cwdBase>.md`、`notes/<cwdBase>-*.md`（大小写不敏感）及 `MEMORY.md` `## Index` 中带 `[project: <cwdBase>]` 元数据的活跃主题文件（双层过滤排除 `vault.IsArchiveNotePath` 冷归档文件，杜绝归档倒灌热前缀），排除 `kind: event`、已过 `until` 日期以及 `status: hypothesis` 的未确认假设条目（后者改为在末尾动态区输出单行 `[agent-memory] project has <N> unconfirmed hypothesis entry/entries; verify or run 'memctl dream --prepare'`），对当前项目执行轻量无 `git log` 路径与 `#Symbol` 存在性校验并将失锚条目排在末尾加 `[STALE_ANCHOR: <anchor>]` 前缀，含 `DetailLines` 的条目在行尾追加 ` (+<K> detail lines; read <relPath>#L<lineNumber>)` 导航提示，组装为 `----- CURRENT PROJECT MEMORY (<cwdBase>) -----` 段落。
-- 末尾易变区依次输出仓库/同步状态行、`source tag`、同步异常详情、可选未确认假设计数提示及单行 Dreaming 提示：优先提示待审阅的 `ready` 提案数（统计 `StatusReady` 提案时通过无锁只读 Git 引用 `git.SnapshotCommit` 核对 `BaseHead == HEAD` 及 `targetDrifted`，严禁申请 `.git/memctl.lock`；仅排除 `targetDrifted: true` 的实质漂移提案，使 `headDrifted: true, targetDrifted: false` 的提案仍可提示并安全应用），其次提示显式 `anchors:` 缺失触发的 `STALE_CODE_ANCHOR` 计数，其次在同时满足「未消费会话 `>= 5` 个」与「距上次 `apply >= 24` 小时」双门限时提示运行 `memctl dream --prepare`。宿主不支持注入的适配器依靠全局指引显式读取，不伪造注入成功。
+在宿主输出限额内按 **`Static-First, Volatile-Last`** 布局保持头部前缀字节跨会话稳定，并执行顶层注入预算（`MaxInjectedLines = 200`、`MaxInjectedBytes = 16 KiB`）：
+- `start` / `context` 将 Hook payload 的 `cwd`（缺省回退 `os.Getwd()`）与多工作区路径数组逐项经 `corpus.ResolveProjectRoot` 与 `corpus.CwdBase` 归一化并去重为活跃工作区集合（宿主配置目录、记忆仓库自身目录与 `$HOME` 自动跳过）。
+- 注入视图对 `MEMORY.md` 及项目条目调用 `vault.StripInjectionMetadata` 剥离 `source`、`added`、`verified`、`anchors`（索引行同时剥离 `project`）与默认 `kind: state|procedural`、`status: verified`，保留 `until`、`kind: event`、`status: hypothesis` 及自定义键（`memctl read`、`entries` 与磁盘原文保持 100% 完整无损）。
+- 当 `MEMORY.md` 的 `## Index` 段落中与全部活跃工作区根均无关的索引行超过 `MaxUnrelatedIndexLines = 12` 条时，注入视图仅保留前 12 条并将剩余 `N` 条折叠为 `[+N other project topics omitted; query with 'memctl entries --q <keyword>']`（全部活跃工作区对应的索引行保持一级优先级不折叠；`memctl read MEMORY.md` 与磁盘原文保持完整不折叠）。
+- 当折叠后的 `MEMORY.md` 仍超过 `200` 行或 `16 KiB` 时，优先保留顶层标题、`## Working preferences` 段落与当前活跃工作区关联的 `## Index` 索引行，在完整 UTF-8 行边界截断并在末尾输出 `MemoryTruncatedNotice`，不输出被截断但未标记的「完整 MEMORY.md」。
+- **单工作区预加载（`len(distinctRoots) == 1`）**：在总预算（`16 KiB`）余量与单项目独立上限（`MaxProjectMemoryBytes = 6 KiB` 且最多 `15` 条）的较小值内，扫描匹配 `notes/<cwdBase>.md`、`notes/<cwdBase>-*.md`（大小写不敏感）及 `MEMORY.md` `## Index` 中带 `[project: <cwdBase>]` 元数据的活跃主题文件（双层过滤排除 `vault.IsArchiveNotePath` 冷归档文件），排除 `kind: event`、已过 `until` 日期以及 `status: hypothesis` 条目（后者改为在末尾动态区输出单行提示），对当前项目执行无 `git log` 的多根锚点核验（`CheckEntryAnchorsFastMulti`，同时覆盖当前工作区根及共享 `[project: ...]` 在本地 `cache/corpus/projects.json` 中记录的兄弟项目根，全部候选根均缺失才标 `[STALE_ANCHOR: <anchor>]` 并排至末尾），含 `DetailLines` 的条目在行尾追加紧凑导航提示 ` (+<K> details, L<line>)`，超出独立预算或条数上限时在段落末尾输出显式省略提示，组装为 `----- CURRENT PROJECT MEMORY (<cwdBase>) -----` 段落。
+- **多工作区仅指针模式（`len(distinctRoots) > 1`）**：不预加载 `workspacePaths[0]` 的全量项目正文，改为输出紧凑、确定性排序的 `----- ACTIVE WORKSPACE MEMORY (multi-root: <root1>, <root2>, ...) -----` 段落，仅列出每个活跃工作区根匹配到的受管主题文件路径及条目数，引导 Agent 按当前任务实际所在的仓库调用 `memctl read <path>` 或 `memctl entries --project <name>`，消除跨项目误注入。
+- 末尾易变区依次输出仓库/同步状态行、`source tag`、同步异常详情、可选未确认假设计数提示及单行 Dreaming 提示：优先提示待审阅的 `ready` 提案数（统计 `StatusReady` 提案时通过无锁只读 Git 引用 `git.SnapshotCommit` 核对 `BaseHead == HEAD` 及 `targetDrifted`，严禁申请 `.git/memctl.lock`；仅排除 `targetDrifted: true` 的实质漂移提案，使 `headDrifted: true, targetDrifted: false` 的提案仍可提示并安全应用），其次提示经多根/共享项目消歧后仍缺失的显式 `STALE_CODE_ANCHOR` 计数，其次在同时满足「未消费且未在会话内写过记忆的合格会话 `>= 5` 个（单项目作用域下按当前项目计数，无单项目时回退全库）」与「距上次 `apply >= 24` 小时」双门限时提示运行 `memctl dream --prepare`。宿主不支持注入的适配器依靠全局指引显式读取，不伪造注入成功。
 
 ## 4. 同步与后台任务
 
 ### 4.1 前台行为
 
-`sync` / `end` 的自动 Hook 路径不提交未知工作树变化，只尽力唤起同步任务；当启用了本地会话摘要采集（默认开启，`AGENT_MEMORY_CORPUS=0` 关闭）且存在稳定 `sid` 与可读会话日志时，前台在有界预算内顺带将当前会话蒸馏并脱敏写入 `$STATE/repos/<repoId>/cache/corpus/`（见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md#22-本地会话采集与确定性蒸馏internalcorpus)），蒸馏失败静默跳过。`sync --corpus-only` 供宿主的 `PreCompact` / `session_before_compact` 钩子在压缩发生前抢救尚未消费的原始回合与 `toolOutcomes`，只写本地语料缓存而不执行 Git 或远端同步。受管写入已经完成本地提交。前台使用非阻塞取锁，锁忙立即报告 `busy` 或按 Hook 契约退出，不等待后台网络持锁。
+`sync` / `end` 的自动 Hook 路径不提交未知工作树变化，只尽力唤起同步任务；当本地仓库已满足 `remoteState == "synced"`、`aheadCount == 0` 且当前 `HEAD == summary.Head`（无新本地提交）时，自动 `Stop` / `end` 跳过冗余的后台同步派生，降低只读回合引发的锁竞争。当启用了本地会话摘要采集（默认开启，`AGENT_MEMORY_CORPUS=0` 关闭）且存在稳定 `sid` 与可读会话日志时，前台在有界预算内顺带将当前会话蒸馏并脱敏写入 `$STATE/repos/<repoId>/cache/corpus/`（见 [12. 跨会话新记忆提炼](./12-session-corpus-dreaming.md#22-本地会话采集与确定性蒸馏internalcorpus)），蒸馏失败静默跳过；多工作区会话（`len(workspacePaths) > 1`）在实时采集时不以首个 `cwd` 强制覆盖归属（`overrideCwd = false`），交由路径投票器识别实际编辑的项目。`sync --corpus-only` 供宿主的 `PreCompact` / `session_before_compact` 钩子在压缩发生前抢救尚未消费的原始回合与 `toolOutcomes`，只写本地语料缓存而不执行 Git 或远端同步。受管写入已经完成本地提交。前台使用非阻塞取锁，锁忙立即报告 `busy` 或按 Hook 契约退出，不等待后台网络持锁。
 
 显式 `sync --capture` 可在前台提交串行外部编辑；显式 `sync --wait` 在前台等待完整同步并返回失败码。调用方需要确认远端已保存时使用 `--wait`，不能把自动 Hook 的退出 0 当作推送确认。
 
@@ -120,7 +122,7 @@ sequenceDiagram
 2. 校验远端授权，执行有总 deadline 的 fetch。网络、鉴权、权限和配置错误分别记录。
 3. 解析明确的目标 ref；无 upstream 按初始化协议处理。不要对不存在的 `@{u}` 执行 rebase。
 4. 本地仅落后时 fast-forward；双端分叉时仅重放尚未推送的本地提交。显式禁用 autostash；存在本地 merge commit 等首版未支持历史时报告人工处理。
-5. 成功后普通 push，首推才设置 upstream。禁止自动 force push；fetch 后远端再次前进则记录 `NON_FAST_FORWARD`，留待下一次同步，不无限循环。
+5. 仅当本地存在待推送提交（`ahead > 0`）或空远端首次建立 upstream 时执行普通 push；当 `ahead == 0`（本地已最新或仅完成快进拉取）时跳过冗余的远端 `git push` 往返。禁止自动 force push；fetch 后远端再次前进则记录 `NON_FAST_FORWARD`，留待下一次同步，不无限循环。
 6. 同步完成后检查 HEAD、索引、工作树和远端结果，更新 `lastSuccessAt`；失败只更新 `lastAttemptAt` 和具体原因。
 
 Git 命令不通过 shell 拼接执行；清除继承的 `GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE` 等仓库重定向变量，显式绑定目标仓库。网络超时不靠单独的低速参数替代总 deadline。SSH、凭据助手和 hooks 子进程的结束与回收按平台实现验证，不能超时后立即释放锁、留下仍在写仓库的 Git。

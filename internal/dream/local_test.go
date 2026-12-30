@@ -1256,3 +1256,76 @@ func TestProposeLocalReviewedSessionIndices(t *testing.T) {
 		t.Fatalf("sessions after consuming all 3 = %+v, want empty", nextBundle.Sessions)
 	}
 }
+
+func TestPrepareLocalPrioritizesUnminedOverWroteMemoryInSession(t *testing.T) {
+	hermeticHome(t)
+	repo := initLocalRepo(t)
+	service := newTestService(t, repo, t.TempDir())
+	current := filepath.Join(t.TempDir(), "memctl")
+	other := filepath.Join(t.TempDir(), "other")
+
+	cache := service.corpusCache()
+	baseTime := service.Now()
+	save := func(sid, dir string, offsetHours int, wroteMem bool) {
+		t.Helper()
+		ts := baseTime.Add(time.Duration(offsetHours) * time.Hour)
+		if err := cache.Save(corpus.Digest{
+			SchemaVersion:     corpus.SchemaVersion,
+			Agent:             "claude-code",
+			SessionID:         sid,
+			SourceTag:         "agent://host/claude-code/" + sid,
+			Date:              ts.Format("2006-01-02"),
+			UpdatedAt:         ts.UTC().Format(time.RFC3339),
+			CwdBase:           corpus.CwdBase(dir),
+			CwdKey:            corpus.CwdKey(dir),
+			WroteMemoryInSess: wroteMem,
+			Turns:             []corpus.Turn{{User: "session " + sid, Assistant: "done"}},
+		}); err != nil {
+			t.Fatalf("save %s: %v", sid, err)
+		}
+	}
+
+	// Within current project: wrote-new is newest, unmined-mid & unmined-old are older.
+	save("curr-wrote-new", current, -1, true)
+	save("curr-unmined-mid", current, -2, false)
+	save("curr-unmined-old", current, -4, false)
+	// Within other project: wrote-new is newest, unmined-old is older.
+	save("other-wrote-new", other, -1, true)
+	save("other-unmined-old", other, -3, false)
+
+	bundle, err := service.PrepareLocal(context.Background(), PrepareRequest{Cwd: current})
+	if err != nil {
+		t.Fatalf("PrepareLocal: %v", err)
+	}
+	wantOrder := []string{
+		"curr-unmined-mid",
+		"curr-unmined-old",
+		"curr-wrote-new",
+		"other-unmined-old",
+		"other-wrote-new",
+	}
+	if len(bundle.Sessions) != len(wantOrder) {
+		t.Fatalf("sessions count = %d, want %d", len(bundle.Sessions), len(wantOrder))
+	}
+	for i, wantSID := range wantOrder {
+		if bundle.Sessions[i].SessionID != wantSID {
+			got := make([]string, len(bundle.Sessions))
+			for j, s := range bundle.Sessions {
+				got[j] = s.SessionID
+			}
+			t.Fatalf("default order = %v, want %v", got, wantOrder)
+		}
+	}
+
+	// Explicit --project filter also prioritizes unmined ahead of wroteMemoryInSession.
+	filtered, err := service.PrepareLocal(context.Background(), PrepareRequest{Cwd: current, Project: "other"})
+	if err != nil {
+		t.Fatalf("PrepareLocal --project other: %v", err)
+	}
+	wantOther := []string{"other-unmined-old", "other-wrote-new"}
+	if len(filtered.Sessions) != len(wantOther) ||
+		filtered.Sessions[0].SessionID != wantOther[0] ||
+		filtered.Sessions[1].SessionID != wantOther[1] {
+		t.Fatalf("--project other order = %+v, want %v", filtered.Sessions, wantOther)
+	}
+}

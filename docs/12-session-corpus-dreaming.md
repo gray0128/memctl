@@ -179,10 +179,12 @@ flowchart TB
 - **宿主的注入消息不算用户发言**：`dsh` 的 `user/message` 带 `data.source.kind`，只有 `user` 是用户键入的内容；`agent-instructions`、`runtime-context`、`skill-catalog`、`time-context`、`user-approval` 等由宿主注入，直接跳过。`codex` 与 `pi` 的同名消息按内容前缀识别（`# AGENTS.md instructions`、`Current runtime context.`、以 snake_case 标签开头的宿主事件等）。`codebuddy` 与 `workbuddy` 另外跳过 `providerData.skipRun` 标记的命令回显，以及以 `<local-command-stdout>`、`<command-name>`、`<command-args>`、`<task-notification>` 开头的宿主消息；用户消息先剥离注入块，再取 `<user_query>` 正文，WorkBuddy 把当轮上下文与真实请求写在同一条消息里时不会整条丢弃；`startsNewUserRequest: false` 与 `__codebuddyLocal` 仍是用户输入，不跳过。
 - **没有打开的回合时不记录**：在任何用户消息之前出现的助手文本与工具调用属于宿主初始化，无法归属到某个回合，直接丢弃。
 - **截断标记落在限额之内**：`MaxTurnTextBytes`（头 `384 B` + `" ... [truncated] ... "` `21 B` + 尾 `619 B`）与 `MaxToolTextBytes`、`MaxToolOutcomeBytes`（尾附 `…`）均将截断标记计入上限，截断后的字段不超过限值本身。若一份摘要的全部回合都带纠正信号、清空全部 `toolOutcomes` 后仍超过 `MaxSessionDigestBytes`，采集按失败处理并静默跳过该会话，不写出超过限额的文件。
+- **零信号单回合寒暄过滤**：采集入池前，若会话仅包含 1 个回合、无工具调用（`len(tools) == 0`）、无 `toolOutcomes`、不含用户纠正信号且去除首尾空白后的用户输入极短（如「hi」「ok」等纯寒暄），直接丢弃不写入本地缓存，防止无价值噪声堆积未消费队列。
+- **多工作区归属保护**：当 Antigravity 等宿主在 Hook stdin 传入多个工作区根（`len(workspacePaths) > 1`）时，实时采集入口不以首个 `cwd` 强制覆盖归属（`overrideCwd = false`），交由路径投票器按会话内实际读写的绝对路径归属到真正编辑的项目，避免把兄弟仓库会话错挂到首个根目录名下。
 
 ### 2.3 本地当前 Agent 交互式整理协议（`prepare` → `propose` → `apply`）
 
-用户在当前 Agent 会话中显式发起整理时，Agent 按配套 Skill（`skills/memctl/SKILL.md` §6）指引执行两步结构化交互；受沙箱限制的宿主（如 `workspace-write` 下的 Codex 与 DSH）直接调用同名 MCP 工具，无需放宽工作区沙箱。
+用户在当前 Agent 会话中显式发起整理时，Agent 按配套 Skill（`skills/memctl/SKILL.md` 第 6 节及按需参考 `skills/memctl/references/dreaming.md`）指引执行两步结构化交互；受沙箱限制的宿主（如 `workspace-write` 下的 Codex 与 DSH）直接调用同名 MCP 工具，无需放宽工作区沙箱。
 
 Skill 只描述流程与判定规则，不复述参数表：检索与阅读时机、三类可提炼信号与频次门控、`files[]` 的逐字写法、失败码处置都写在该 Skill，命令、选项、输入输出与退出码以 `memctl help dream` 为准。内嵌默认指引的「Organizing memory」一节承担同一路由：用户要求整理记忆时，Agent 不得用 `memctl write` 批量改写，必须先执行 `--prepare` 再提交 `--propose`，把提案交回用户确认；应用只能来自用户操作。Skill 与默认指引约束 Agent 行为，服务端仍由 `apply` 的基线与 `patchHash` 校验兜底。
 
@@ -201,7 +203,8 @@ Skill 只描述流程与判定规则，不复述参数表：检索与阅读时�
    - 扫描 `$STATE/repos/<repoId>/cache/corpus/`，筛选 `consumedBy == ""` 且 `turns` 非空（或已消费但 `turns` 新增超过 `consumedTurns`）的未消费 `SessionDigest`。
    - **项目过滤与优先级**：
      - 过滤键是 `cwdKey`。`--project`（或 MCP 参数 `project`）接受 `cwdBase` 名称或完整 `cwdKey`；传入名称时只在该名称唯一对应一个 `cwdKey` 时生效，存在同名歧义则返回 `INVALID_ARGUMENT` 并列出候选 `cwdKey`。
-     - 未显式指定 `project` 时，默认以当前工作目录的 `cwdKey` 作为优先项目：先排与当前 `cwdKey` 匹配的会话（按 `updatedAt` 倒序），有剩余配额时再排其他项目的未消费会话（按 `updatedAt` 倒序）。
+     - 未显式指定 `project` 时，默认以当前工作目录的 `cwdKey` 作为优先项目：先排与当前 `cwdKey` 匹配的会话，有剩余配额时再排其他项目的未消费会话；在同一项目桶内，优先选择尚未写入记忆的会话（`wroteMemoryInSession == false`），再排已写过记忆的会话（`wroteMemoryInSession == true`），同优先级内按 `updatedAt` 倒序排列。
+     - 会话启动尾部的 Dreaming 就绪提示（`dreamHintWithStaleAnchors`）在统计未消费会话数时排除 `wroteMemoryInSession == true` 的会话（该类摘要仍保留于 `cache/corpus/` 供 `entries --include-transcripts` 检索），并在当前会话解析出单一项目根时按当前项目作用域计数，避免跨项目历史积压反复刷屏提示。
    - **按项目裁剪 `files[]`（`--include-all-files`）**：默认情况下，`files[]` 仅对 `MEMORY.md`、通用偏好文件（非 `notes/*.md` 或不带特定项目前缀的主题文件）与当前项目相关文件（路径匹配 `notes/<project>.md`、`notes/<project>-*.md` 或内容含匹配项目的 `anchors:`/`project:` 提示）返回完整 `content`；无关项目的主题文件只返回 `Omitted: true` 的目录摘要（`title`、`headings`、`lineCount`），从而降低多项目大库场景下的上下文噪音。传入 `--include-all-files`（或 MCP `includeAllFiles: true`）可按需展开全部托管文件正文。
    - 单次最多取 `MaxCorpusSessions = 12` 个会话（累计上限 `MaxCorpusBytes = 96 KiB`，默认值可由 `--max-bytes` 在本机上限内调整），按顺序赋予整数下标 `sessionIndex: 0..N-1`；超出本次配额的其余未消费会话计入返回字段 `remainingUnconsumed`，供用户在当前提案 `apply` 后继续发起下一批整理。
    - 字节预算只用于分批，不能产生空批次：单份摘要不超过 `MaxSessionDigestBytes = 16 KiB`，低于 `MaxCorpusBytes`，因此预算耗尽只影响后续会话，第一份摘要总会进入本批。
@@ -406,6 +409,18 @@ Skill 只描述流程与判定规则，不复述参数表：检索与阅读时�
 4. 消费写回是**尽力而为且可重入**的：提交已发生但写回中断时，提案仍为 `applied`；重新执行 `--apply` 命中幂等路径后再执行一次写回，已消费的项保持不变，跳过项按当前内容重新判定。
 5. 提案在被 `ApplyDream` 成功提交前，所有 `SessionDigest` 的 `consumedBy` 保持为空字符串 `""`；若提案被丢弃或因基线变化转为 `stale`，下次整理仍会纳入这些会话摘要。已消费摘要不因 TTL 清理而丢失「已提炼过」的结论——`consumedBy` 非空的文件在 TTL 清理时保留，仅当其对应提案记录已不存在时才清理。
 6. **只读列表漂移标注（`headDrifted` / `targetDrifted`）**：`memctl dream --list`（以及 `dream --show`、`GET /api/v1/dream`）保持磁盘提案文件只读不改写；当提案 `status == "ready"` 且经无锁只读 Git 引用核对 `baseHead != HEAD` 时派生 `headDrifted: true`，仅当任一目标文件发生不可通过 `MEMORY.md` `## Index` 追加合并消解的漂移时派生 `targetDrifted: true`（`headDrifted: true, targetDrifted: false` 的提案仍保留在启动提示并可安全应用）。
+
+#### 维护入口：确定性清理未消费语料缓存（`memctl dream --prune`）
+
+当本地 `$STATE/repos/<repoId>/cache/corpus/` 积压大量无需模型逐批审阅的未消费摘要（例如已写过记忆的会话、无项目归属会话或单回合低信号会话）时，用户或运维脚本可在终端执行确定性清理：
+
+```bash
+memctl dream --prune [--older-than DUR] [--wrote-memory] [--empty-project] [--low-signal] [--all] [--dry-run] [--json]
+```
+
+- **安全边界**：`--prune` 仅操作 `consumedBy == ""` 的未消费摘要文件，完整保留已消费审计记录，不访问网络且不修改主记忆仓库；未提供任何筛选条件时直接报错拒绝，防止误清全部缓存。
+- **筛选语义**：`--all` 匹配全部未消费摘要；否则在指定了 `--wrote-memory`、`--empty-project`、`--low-signal`（单回合、`!wroteMemoryInSession`、无工具调用且无 `toolOutcomes`）中的一个或多个时取所选类别的并集；同时传入 `--older-than <dur>` 时，与类别结果取交集（仅传 `--older-than` 时匹配全部类别中满足时间下限的未消费摘要）。
+- **预览与输出**：`--dry-run` 只返回扫描数、命中数与待清理摘要 ID 列表，不删除磁盘文件；`--json` 输出 `{scanned, matched, removed, dryRun, removedIds?}`。
 
 ### 2.4 本机无头异步调度（`scripts/dream-headless.sh`）
 

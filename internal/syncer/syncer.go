@@ -153,11 +153,17 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		}
 	}
 
-	pushOpts := git.Options{Interactive: req.Interactive, NonInteractive: req.NonInteractive}
-	// Tracking is already established: either it existed before or
-	// establishUpstream set it, so this push must not set it again.
-	if err := git.Push(ctx, repo, pushOpts, remote, res.Branch, false); err != nil {
-		return failRemote(res, Classify(err), err)
+	// Only push when there are local commits ahead of upstream (or when the
+	// branch tracks a remote ref with a different name). Skipping redundant
+	// pushes when ahead == 0 avoids a full remote roundtrip while holding the
+	// exclusive repository lock on read-only SessionStart and Stop syncs.
+	if ahead > 0 || upstream != remote+"/"+res.Branch {
+		pushOpts := git.Options{Interactive: req.Interactive, NonInteractive: req.NonInteractive}
+		// Tracking is already established: either it existed before or
+		// establishUpstream set it, so this push must not set it again.
+		if err := git.Push(ctx, repo, pushOpts, remote, res.Branch, false); err != nil {
+			return failRemote(res, Classify(err), err)
+		}
 	}
 
 	if head, err := git.Head(ctx, repo); err == nil {

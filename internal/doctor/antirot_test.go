@@ -400,3 +400,191 @@ func TestStaleCodeAnchorsScopedToWorkspaceProjectAndAllProjects(t *testing.T) {
 		t.Fatalf("all-projects STALE_CODE_ANCHOR = %+v, want 3", allStale)
 	}
 }
+
+func TestCheckEntryAnchorsFastMultiAndSharedNoteResolution(t *testing.T) {
+	base := t.TempDir()
+	agentHub := filepath.Join(base, "agent-hub")
+	ahubAssistant := filepath.Join(base, "ahub-assistant")
+
+	writeRepoFile(t, agentHub, ".ael/ael.lock", "lock\n")
+	writeRepoFile(t, ahubAssistant, "src/providers/router.ts", "export function createModelRouter() {}\nexport function createRoutedModels() {}\n")
+	writeRepoFile(t, ahubAssistant, "src/discord/proactive.ts", "export function createModelSwitchNotifier() {}\n")
+
+	entry := vault.MemoryEntry{
+		Anchors: []string{
+			".ael/ael.lock",
+			"src/providers/router.ts#createModelRouter@d91e8f0",
+			"src/providers/router.ts#createRoutedModels@d91e8f0",
+			"src/discord/proactive.ts#createModelSwitchNotifier@d91e8f0",
+		},
+		FactText: "shared multi-project note referencing `Swatinem/rust-cache@v2`",
+	}
+
+	// Single-root check against agent-hub flags the 3 ahub-assistant anchors.
+	single := doctor.CheckEntryAnchorsFast(agentHub, entry)
+	if len(single) != 3 {
+		t.Fatalf("CheckEntryAnchorsFast(agent-hub) = %v, want 3 sibling-repo anchors", single)
+	}
+
+	// Multi-root check across both roots (including duplicate + empty + nonexistent) reports 0 stale.
+	multi := doctor.CheckEntryAnchorsFastMulti([]string{agentHub, "", filepath.Join(base, "missing-dir"), ahubAssistant, agentHub}, entry)
+	if len(multi) != 0 {
+		t.Fatalf("CheckEntryAnchorsFastMulti(both roots) = %v, want 0 stale", multi)
+	}
+
+	// An anchor missing in ALL roots is still reported stale.
+	entryWithMissing := entry
+	entryWithMissing.Anchors = append(append([]string(nil), entry.Anchors...), "src/nonexistent.ts#GoneFn")
+	multiMissing := doctor.CheckEntryAnchorsFastMulti([]string{agentHub, ahubAssistant}, entryWithMissing)
+	if len(multiMissing) != 1 || multiMissing[0] != "src/nonexistent.ts#GoneFn" {
+		t.Fatalf("CheckEntryAnchorsFastMulti(missing in all roots) = %v, want [src/nonexistent.ts#GoneFn]", multiMissing)
+	}
+}
+
+func TestStaleCodeAnchorsWithConfigMultiRootAndVersionTagRejection(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	agentHub := filepath.Join(base, "agent-hub")
+	ahubAssistant := filepath.Join(base, "ahub-assistant")
+
+	for _, dir := range []string{agentHub, ahubAssistant} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := git.Init(ctx, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	runGitAtDated := func(dir, isoDate string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Tester",
+			"GIT_AUTHOR_EMAIL=tester@example.com",
+			"GIT_COMMITTER_NAME=Tester",
+			"GIT_COMMITTER_EMAIL=tester@example.com",
+			"GIT_AUTHOR_DATE="+isoDate,
+			"GIT_COMMITTER_DATE="+isoDate,
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	writeRepoFile(t, agentHub, ".ael/ael.lock", "lock\n")
+	runGitAt(t, agentHub, "add", ".ael/ael.lock")
+	runGitAtDated(agentHub, "2026-12-27T10:00:00Z", "commit", "-m", "init agent-hub")
+
+	writeRepoFile(t, ahubAssistant, "src/providers/router.ts", "export function createModelRouter() {}\n")
+	writeRepoFile(t, ahubAssistant, "src/discord/proactive.ts", "export function createModelSwitchNotifier() {}\n")
+	writeRepoFile(t, ahubAssistant, "src/legacy.ts", "export const oldFlag = true\n")
+	runGitAt(t, ahubAssistant, "add", ".")
+	runGitAtDated(ahubAssistant, "2026-12-27T10:00:00Z", "commit", "-m", "init ahub-assistant")
+	c1 := runGitAt(t, ahubAssistant, "rev-parse", "HEAD")
+
+	// Modify proactive.ts in a second commit while leaving router.ts untouched.
+	writeRepoFile(t, ahubAssistant, "src/discord/proactive.ts", "export function createModelSwitchNotifier() { return 2 }\n")
+	runGitAt(t, ahubAssistant, "add", "src/discord/proactive.ts")
+	runGitAtDated(ahubAssistant, "2026-12-29T10:00:00Z", "commit", "-m", "update proactive")
+
+	memIndex := vault.ParseFile("MEMORY.md", "r1", []byte("# Memory\n\n## Index\n"+
+		"- [[notes/agent-hub]] — Hub and assistant [project: agent-hub; project: ahub-assistant]\n"+
+		"- [[notes/ci-cache]] — CI cache [project: ahub-assistant]\n"))
+	sharedNote := vault.ParseFile("notes/agent-hub.md", "r2", []byte("# Agent Hub\n\n"+
+		"- Hub lock [source: s; added: 2026-12-28; anchors: .ael/ael.lock]\n"+
+		"- Assistant router unchanged [source: s; added: 2026-12-28; anchors: src/providers/router.ts#createModelRouter@"+c1+"]\n"+
+		"- Assistant proactive modified [source: s; added: 2026-12-28; anchors: src/discord/proactive.ts#createModelSwitchNotifier@"+c1+"]\n"+
+		"- Missing everywhere [source: s; added: 2026-12-28; anchors: src/missing.ts#NoWhere]\n"+
+		"- Still-present condition in sibling [source: s; added: 2026-12-28; anchors: !src/legacy.ts]\n"+
+		"- Disappeared condition everywhere [source: s; added: 2026-12-28; anchors: !src/removed.ts]\n"+
+		"- GitHub action backtick `Swatinem/rust-cache@v2` and `actions/checkout@v4` [source: s; added: 2026-12-28]\n"))
+	ciNote := vault.ParseFile("notes/ci-cache.md", "r3", []byte("# CI Cache\n\n"+
+		"- Uses `Swatinem/rust-cache@v2` in workflow [source: s; added: 2026-12-28]\n"+
+		"- Missing sibling note anchor [source: s; added: 2026-12-28; anchors: src/ci-gone.ts]\n"))
+
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+
+	// 1. ResolveExtraRoots resolves shared notes/agent-hub.md against ahub-assistant.
+	findings := doctor.StaleCodeAnchorsWithConfig(ctx, agentHub, []vault.ParsedFile{memIndex, sharedNote, ciNote}, now, doctor.StaleCodeAnchorOptions{
+		ResolveExtraRoots: func(relPath string) []string {
+			if relPath == "notes/agent-hub.md" {
+				return []string{ahubAssistant, agentHub}
+			}
+			return nil
+		},
+	})
+
+	byLine := make(map[int]doctor.StaleAnchorFinding)
+	for _, f := range findings {
+		if f.FilePath != "notes/agent-hub.md" {
+			t.Fatalf("unexpected finding outside agent-hub scope: %+v", f)
+		}
+		byLine[f.LineNumber] = f
+	}
+	if _, ok := byLine[3]; ok {
+		t.Fatalf("line 3 (.ael/ael.lock) should be valid in agent-hub: %+v", byLine[3])
+	}
+	if _, ok := byLine[4]; ok {
+		t.Fatalf("line 4 (router.ts@c1) should be valid in sibling ahub-assistant: %+v", byLine[4])
+	}
+	if f, ok := byLine[5]; !ok || !strings.Contains(f.Reason, "changed since") {
+		t.Fatalf("line 5 (proactive.ts@c1 modified in ahub-assistant) = %+v, want changed since", byLine[5])
+	}
+	if f, ok := byLine[6]; !ok || f.Reason != "missing path" {
+		t.Fatalf("line 6 (missing everywhere) = %+v, want missing path", byLine[6])
+	}
+	if _, ok := byLine[7]; ok {
+		t.Fatalf("line 7 (!src/legacy.ts still exists in ahub-assistant) must not be resolved: %+v", byLine[7])
+	}
+	if f, ok := byLine[8]; !ok || !f.Resolved {
+		t.Fatalf("line 8 (!src/removed.ts missing everywhere) = %+v, want resolved", byLine[8])
+	}
+	if _, ok := byLine[9]; ok {
+		t.Fatalf("line 9 (Swatinem/rust-cache@v2) must not be flagged as stale code anchor: %+v", byLine[9])
+	}
+
+	// 2. ExtraWorkspaceRoots includes ahub-assistant in multi-root project scope too.
+	multiScope := doctor.StaleCodeAnchorsWithConfig(ctx, agentHub, []vault.ParsedFile{memIndex, sharedNote, ciNote}, now, doctor.StaleCodeAnchorOptions{
+		ExtraWorkspaceRoots: []string{ahubAssistant},
+	})
+	sawCI := false
+	for _, f := range multiScope {
+		if f.FilePath == "notes/ci-cache.md" && f.Anchor == "src/ci-gone.ts" {
+			sawCI = true
+		}
+		if strings.Contains(f.Anchor, "rust-cache") {
+			t.Fatalf("version tag anchor leaked in multiScope: %+v", f)
+		}
+	}
+	if !sawCI {
+		t.Fatalf("ExtraWorkspaceRoots did not bring notes/ci-cache.md into scope: %+v", multiScope)
+	}
+
+	// 3. ParseAnchorRelPath rejects non-hex version tags and accepts 6..40 hex SHAs.
+	for _, bad := range []string{
+		"Swatinem/rust-cache@v2",
+		"actions/checkout@v4",
+		"pkg/a.go@latest",
+		"pkg/a.go@main",
+		"pkg/a.go@1.2.3",
+		"pkg/a.go@abc12",
+		"pkg/a.go@" + strings.Repeat("a", 41),
+	} {
+		if rel, ok := doctor.ParseAnchorRelPath(bad); ok {
+			t.Fatalf("ParseAnchorRelPath(%q) = (%q, true), want rejected", bad, rel)
+		}
+	}
+	for _, good := range []string{
+		"pkg/a.go#Fn@abc123",
+		"src/providers/router.ts#createModelRouter@d91e8f0",
+		"pkg/a.go@" + c1,
+	} {
+		if _, ok := doctor.ParseAnchorRelPath(good); !ok {
+			t.Fatalf("ParseAnchorRelPath(%q) = false, want accepted", good)
+		}
+	}
+}
