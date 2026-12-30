@@ -2,7 +2,7 @@
 
 `memctl` 是管理 Agent 记忆仓库的单文件 Go 二进制。记忆以 Markdown 保存在独立的 Git 仓库，`memctl` 负责受管读写、本地提交与远端同步、Hook 上下文注入、内嵌 Web UI，以及需要人工确认的本地交互式和本机无头异步 Dreaming 整理。
 
-当前版本 `v0.21.1`。在线社区文档见 [memctl 文档站](https://gray0128.github.io/memctl/)，逐版改动见 [开发状态](./docs/STATUS.md)，发布产物见 [Releases](https://github.com/gray0128/memctl/releases)。
+当前版本 `v0.22.0`。在线社区文档见 [memctl 文档站](https://gray0128.github.io/memctl/)，逐版改动见 [开发状态](./docs/STATUS.md)，发布产物见 [Releases](https://github.com/gray0128/memctl/releases)。
 
 运行时依赖系统 Git；Node.js 仅用于前端构建；Dreaming 整理全程在本地 `dream --prepare` / `--propose` / `--apply` 协议中复用当前 Agent 会话或通过 [`scripts/dream-headless.sh`](./scripts/dream-headless.sh) 唤醒本机无头 Agent CLI 执行，不在本地读取模型 API 凭据，也不依赖 GitHub Actions。`version`、`help`、`install`、`dsh`、`pi`、`tag` 与 `update` 不访问记忆仓库。各平台与宿主组合的验证状态见 [平台与限制](#平台与限制)。
 
@@ -12,12 +12,12 @@
 
 ```bash
 ./bin/memctl init                      # 无 URL 时只创建本地仓库（含空 notes/ 目录）与首笔提交
-./bin/memctl read MEMORY.md --json     # 返回 {filePath, fileRevision, rawContent}
+./bin/memctl read MEMORY.md --json       # 默认过滤行尾元数据；传 --raw 获取含 fileRevision 与 rawContent 的原文
 
 # 日常单条追加：在锁内追加到目标小节末尾，服务端拼装 [source; added] 并同事务幂等维护 MEMORY.md 索引
 ./bin/memctl add notes/topic.md --fact "new decision" --heading "## Decisions" --index-summary "topic decisions"
 
-# 整文件受管写入：以 read --json 返回的 fileRevision 为基线；旧基线返回 REVISION_MISMATCH
+# 整文件受管写入：以 read --raw --json 返回的 fileRevision 为基线；旧基线返回 REVISION_MISMATCH
 printf '# Memory\n\n## Index\n- new entry\n' \
   | ./bin/memctl write MEMORY.md --base <fileRevision> --stdin
 
@@ -73,18 +73,18 @@ omp plugin list
 pi mcp add memctl --exposure direct -- ~/.agent-memory/bin/memctl mcp --agent pi
 ```
 
-工具为 `memory_entries`（按关键词检索已存条目，支持 `scope` 分层）、`memory_read`、`memory_append`、`memory_replace`、`memory_delete`、`memory_write`、`memory_dream_prepare` 与 `memory_dream_propose` 共 8 个工具，写入仍经过受管事务（`memory_append`、`memory_replace`、`memory_delete` 在锁内直接定位或追加并支持 `detailLines` 与同文件冲突提示；`memory_write` 校验修订基线整文件覆盖）。宿主侧还有以下前置条件：Codex 需要 `default_tools_approval_mode = "approve"`，否则审批策略为 `never` 时每次调用都会被拒绝；pi 需要 `--exposure direct`；Grok 的 `workspace` 沙箱会阻断 MCP 子进程，需要把记忆仓库加入 `read_write`，而该授权同时放开 shell；Antigravity 在 `--sandbox` 下可用，但记忆仓库不在工作区时需在 MCP 条目里用 `env` 指定 `AGENT_MEMORY_DIR`；DSH 没有 `mcp add` 子命令，需要在 profile 的 `cordis.patch.yml` 里用 `insert:` 追加一条 `@deepseek-ai/dsh-mcp-client` 条目（该包随应用分发，profile 不需要安装）。详见 [MCP 记忆工具](./docs/09-mcp-memory-tools.md#52-各宿主的注册命令)。
+工具为 `memory_entries`（按关键词检索已存条目，支持 `scope` 分层，默认返回精简投影、`includeRaw: true` 返回全量元数据）、`memory_read`（默认过滤行尾元数据并省略 `fileRevision`，`includeRaw: true` 返回无损原文与修订基线）、`memory_append`、`memory_replace`、`memory_delete`、`memory_write`、`memory_dream_prepare` 与 `memory_dream_propose` 共 8 个工具，写入仍经过受管事务（`memory_append`、`memory_replace`、`memory_delete` 在锁内直接定位或追加并支持 `detailLines` 与同文件冲突提示；`memory_write` 校验由未切片 `memory_read(includeRaw: true)` 获取的修订基线整文件覆盖）。宿主侧还有以下前置条件：Codex 需要 `default_tools_approval_mode = "approve"`，否则审批策略为 `never` 时每次调用都会被拒绝；pi 需要 `--exposure direct`；Grok 的 `workspace` 沙箱会阻断 MCP 子进程，需要把记忆仓库加入 `read_write`，而该授权同时放开 shell；Antigravity 在 `--sandbox` 下可用，但记忆仓库不在工作区时需在 MCP 条目里用 `env` 指定 `AGENT_MEMORY_DIR`；DSH 没有 `mcp add` 子命令，需要在 profile 的 `cordis.patch.yml` 里用 `insert:` 追加一条 `@deepseek-ai/dsh-mcp-client` 条目（该包随应用分发，profile 不需要安装）。详见 [MCP 记忆工具](./docs/09-mcp-memory-tools.md#52-各宿主的注册命令)。
 
 ## 能做什么
 
 | 能力 | 命令 | 说明 |
 | --- | --- | --- |
 | 仓库初始化 | `init`、`init <url> --confirm-private` | 无 URL 只建本地仓库与首笔提交；带 URL 需确认私有性与所有权，空远端完成首推，已有历史则克隆并建立 upstream |
-| 读取与受管写入 | `read`、`add`、`replace`、`rm`、`write` | 读写文件原文、条目级锁内增改删或整文件原子提交；`add` 支持 `--detail` 子行、单行 `600 B`/`1,200 B` 长度守卫与写时同文件冲突提示（活跃非 `MEMORY.md` 自动维护根索引，冷归档跳过），`replace`/`rm` 按 `entryId` 或 `targetRawLine` 原位操作并执行 `EVENT_PROTECTED` 与 30 天隐藏期守卫（仅 CLI `rm`/`write --force-delete-event` 与 HTTP `DELETE /api/v1/entries/{id}?forceDeleteEvent=true` 可强制删事件） |
-| 条目检索 | `entries` | 按关键词（中英文多词分词与多字段权重 BM25，应用活跃/事件/假设/冷归档四档强度乘数）、层级（`--scope all\|active\|archive`）、文件、项目（`--project`，经一跳入链继承冷归档）、来源与时间范围只读检索，返回一跳图谱关联邻居 `relatedFiles`，并可通过 `--include-transcripts` 检索最近 14 天内的脱敏会话摘要；与 `GET /api/v1/entries` 和 MCP `memory_entries` 共用同一实现 |
+| 读取与受管写入 | `read`、`add`、`replace`、`rm`、`write` | `read` 默认过滤行尾审计元数据并省略 `fileRevision`（传 `--raw` 获取磁盘原文与 `fileRevision`），条目级锁内增改删或整文件原子提交；`add` 支持 `--detail` 子行、单行 `600 B`/`1,200 B` 长度守卫与写时同文件冲突提示（活跃非 `MEMORY.md` 自动维护根索引，冷归档跳过），`replace`/`rm` 按 `entryId` 或 `targetRawLine` 原位操作并执行 `EVENT_PROTECTED` 与 30 天隐藏期守卫（仅 CLI `rm`/`write --force-delete-event` 与 HTTP `DELETE /api/v1/entries/{id}?forceDeleteEvent=true` 可强制删事件） |
+| 条目检索 | `entries` | 按关键词（中英文多词分词与多字段权重 BM25，应用活跃/事件/假设/冷归档四档强度乘数）、层级（`--scope all\|active\|archive`）、文件、项目（`--project`，经一跳入链继承冷归档）、来源与时间范围只读检索，`--json` 默认输出精简投影（传 `--raw` 返回全量元数据），返回一跳图谱关联邻居 `relatedFiles`，并可通过 `--include-transcripts` 检索最近 14 天内的脱敏会话摘要；与 `GET /api/v1/entries`（全量）和 MCP `memory_entries` 共用同一实现 |
 | 串行编辑与恢复 | `sync --capture`、`recover --status`、`recover --rollback` | 显式接收串行外部编辑；查看或回滚本工具未完成的事务，不接管外部 Git 操作 |
-| 同步与冲突 | `sync --wait`、`sync --corpus-only`、`resolve` | 前台同步、上下文压缩前增量刷入语料缓存（`PreCompact`）与多阶段冲突解决；断网不撤销已保存的本地内容 |
-| 会话上下文 | `start`、`context`、`pull`、`tag`、`wrap` | Hook 注入（`Static-First, Volatile-Last` 前缀稳定布局）、会话级去重与来源标签；`wrap` 透传被包装程序的退出码与信号 |
+| 同步与冲突 | `sync --wait`、`sync --corpus-only`、`resolve` | 前台同步（含 30 秒缓存、2.5 秒单飞锁合并与 `ahead == 0` 跳过 `push`）、上下文压缩前增量刷入语料缓存（`PreCompact`）与多阶段冲突解决；断网不撤销已保存的本地内容 |
+| 会话上下文 | `start`、`context`、`pull`、`tag`、`wrap` | Hook 注入（`Static-First, Volatile-Last` 前缀稳定布局、读时剥离注入元数据、`--instructions=full\|minimal\|none` 与多工作区仅指针模式）、会话级去重与来源标签；`wrap` 透传被包装程序的退出码与信号 |
 | 诊断与修复 | `doctor`、`doctor --fix` | 只读诊断死链、孤立文件、入口膨胀、冷热分档主题膨胀（`TOPIC_BLOAT`：活跃 `16 KiB` / 冷归档 `48 KiB`）、冷归档热泄漏（`COLD_ARCHIVE_HOT_LEAK`）、裸索引链接（`BARE_INDEX_LINK`）、活跃层超长单行（`ENTRY_LINE_BLOAT`）、近似重复（`NEAR_DUPLICATE`）、待复核/老化假设（`UNCONFIRMED_HYPOTHESIS` / `STALE_HYPOTHESIS`）、跨文件冲突候选（`CONTRADICTION_CANDIDATE`）、代码锚点漂移与 `!anchor` 消亡条件（`--workspace DIR [--all-projects]`）、本地使用遥测（`--telemetry`，含冷热驻留摘要）与运行状态；修复只重建缺失的入口文件 |
 | Web UI | `ui` | 概览、知识图谱、条目、冲突解决、审计、诊断、整理、客户端接入 8 个视图；只读模式在服务端拒绝写请求 |
 | Agent 接入 | `install [agent...]` | 探测宿主与插件版本，预览或应用配置合并；没有生命周期 Hook 的宿主（Delta）只探测并列出人工步骤，不写文件；不自动安装第三方插件，不改全局 Git 配置 |
@@ -92,7 +92,7 @@ pi mcp add memctl --exposure direct -- ~/.agent-memory/bin/memctl mcp --agent pi
 | DSH 插件 | `dsh plugin-path`、`dsh plugin-dir` | 输出内嵌 `memctl-dsh` 的绝对 tarball 或目录路径；npm 包为 `memctl-dsh@0.5.3`；只写状态目录，不修改 DSH profile |
 | pi 插件 | `pi plugin-dir` | 输出内嵌 `memctl-pi` 的绝对本地包目录，供 `pi install` 使用；只写状态目录，不修改 pi settings |
 | 自更新 | `update`、`update --check` | 查询 GitHub Releases 最新版本，按平台校验 SHA-256 后原子替换当前二进制；`--check` 只报告 |
-| 整理提案 | `dream --prepare`、`dream --propose`、`dream --list`、`dream --show`、`dream --apply` | 本地单轨交互式整理（含 `--include-all-files` 展开全库、结构化 `operations[]` / `files[]` / `reviewedSessionIndices` 纯审阅确认、跨文件 `targetEntryIds` 整合与 `scripts/dream-headless.sh` 本机无头异步调度）；`--show` 查看提案，`--apply` 按受管事务应用，应用不重新调用模型 |
+| 整理提案 | `dream --prepare`、`dream --propose`、`dream --list`、`dream --show`、`dream --apply`、`dream --prune` | 本地单轨交互式整理（含 `--include-all-files` 展开全库、结构化 `operations[]` / `files[]` / `reviewedSessionIndices` 纯审阅确认、跨文件 `targetEntryIds` 整合、`--prune` 确定性语料清理与 `scripts/dream-headless.sh` 本机无头异步调度）；`--show` 查看提案，`--apply` 按受管事务应用，应用不重新调用模型 |
 
 命令、参数、退出码与输出格式的权威定义见 [CLI 命令](./docs/04-ui-and-cli-specification.md#1-cli-命令)，HTTP 路由与错误码见 [REST 契约](./docs/02-domain-models-and-contracts.md#4-rest-契约)。以下行为细节同样以契约为准：
 
