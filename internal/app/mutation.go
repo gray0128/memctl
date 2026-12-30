@@ -809,23 +809,30 @@ func planGitPaths(plans []plannedChange) []string {
 	return paths
 }
 
-// stagePlans stages exactly the planned paths. A case-only rename first goes
-// through `git mv -f`, because `git add` cannot record a case change on a
-// case-insensitive index; the following `git add` keeps the rename and stages
-// every other planned path.
+// stagePlans stages exactly the planned paths. Because actionMove has already
+// renamed the file in the working tree, removing the old index entry with
+// `git rm --cached` and adding the destination path with `git add` works
+// identically on case-sensitive and case-insensitive filesystems, including
+// case-only renames (where `git add` alone cannot change index case when
+// core.ignorecase=true and `git mv -f` fails when the source no longer exists
+// on a case-sensitive filesystem).
 func stagePlans(ctx context.Context, session *writeSession, plans []plannedChange) error {
+	var removeCached []string
+	addPaths := make([]string, 0, len(plans))
 	for _, plan := range plans {
-		if plan.action != actionMove {
+		if plan.action == actionMove {
+			removeCached = append(removeCached, plan.moveFrom)
+			addPaths = append(addPaths, plan.path)
 			continue
 		}
-		if plan.moveFrom == plan.path || !strings.EqualFold(plan.moveFrom, plan.path) {
-			continue
-		}
-		if err := git.MoveForce(ctx, session.repoPath, plan.moveFrom, plan.path); err != nil {
+		addPaths = append(addPaths, plan.path)
+	}
+	if len(removeCached) > 0 {
+		if err := git.RemoveCached(ctx, session.repoPath, removeCached...); err != nil {
 			return err
 		}
 	}
-	return git.Add(ctx, session.repoPath, planGitPaths(plans)...)
+	return git.Add(ctx, session.repoPath, addPaths...)
 }
 
 // remoteStateAfterCommit reports the remote state of a fresh local commit: a

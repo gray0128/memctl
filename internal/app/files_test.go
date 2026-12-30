@@ -116,6 +116,10 @@ func TestMoveFileCaseOnlyRename(t *testing.T) {
 	if status := runGit(t, repo, "status", "--porcelain"); status != "" {
 		t.Fatalf("worktree not clean after the case-only rename: %q", status)
 	}
+	tracked := strings.Split(runGit(t, repo, "ls-files"), "\n")
+	if !containsString(tracked, "notes.md") || containsString(tracked, "Notes.md") {
+		t.Fatalf("index tracked paths after case-only rename = %v, want notes.md without Notes.md", tracked)
+	}
 }
 
 // TestMoveFileRefusesOverwriteAndStaleBase covers the A04 preconditions of the

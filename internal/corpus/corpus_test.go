@@ -728,6 +728,7 @@ func TestAntigravityPathExclusionAndVotingCoversC03(t *testing.T) {
 		t.Fatalf("eval temp dir: %v", err)
 	}
 	fakeHome := filepath.Join(base, "home")
+	fakeTmp := filepath.Join(base, "tmp")
 	projDir := filepath.Join(base, "proj-a")
 	wtDir := filepath.Join(base, "proj-wt")
 	if err := os.MkdirAll(filepath.Join(projDir, ".git"), 0o700); err != nil {
@@ -745,16 +746,21 @@ func TestAntigravityPathExclusionAndVotingCoversC03(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wtDir, ".git"), []byte("gitdir: /somewhere\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Use a disjoint fakeTmp under base instead of literal "/tmp" because
+	// t.TempDir() itself lives under /tmp on Linux; production /tmp exclusion
+	// is already asserted via isExcludedAntigravityPath above.
 	voter := &antigravityPathVoter{
 		home: fakeHome,
 		exclude: func(p string) bool {
-			return isExcludedAntigravityHostOrRepoPath(p, fakeHome, "") || isSameOrInsideDir(p, "/tmp")
+			return isExcludedAntigravityHostOrRepoPath(p, fakeHome, "") || isSameOrInsideDir(p, fakeTmp)
 		},
 		counts: make(map[string]int),
 	}
 	voter.add(filepath.Join(fakeHome, "memory", "MEMORY.md"))
 	voter.add(filepath.Join(fakeHome, ".agents", "skills", "foo", "SKILL.md"))
-	voter.add("/tmp/plan.md")
+	voter.add(filepath.Join(fakeTmp, "plan.md"))
+	voter.add(filepath.Join(fakeTmp, "plan2.md"))
+	voter.add(filepath.Join(fakeTmp, "plan3.md"))
 	voter.add(filepath.Join(projDir, "internal", "app", "entries.go"))
 	voter.add(filepath.Join(wtDir, "pkg", "a.go"))
 	voter.add(filepath.Join(projDir, "cmd", "memctl", "main.go"))

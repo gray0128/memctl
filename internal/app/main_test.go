@@ -15,9 +15,18 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "create temp dir for git config isolation: %v\n", err)
 		os.Exit(1)
 	}
+	globalConfig := filepath.Join(dir, "gitconfig")
+	// Disable identity auto-detection so tests missing explicit Git author/committer
+	// config fail consistently on macOS as well as clean Linux CI runners.
+	if err := os.WriteFile(globalConfig, []byte("[user]\n\tuseConfigOnly = true\n"), 0o644); err != nil {
+		_ = os.RemoveAll(dir)
+		fmt.Fprintf(os.Stderr, "write isolated gitconfig: %v\n", err)
+		os.Exit(1)
+	}
 	envDefaults := map[string]string{
-		"GIT_CONFIG_GLOBAL":   filepath.Join(dir, "gitconfig"),
+		"GIT_CONFIG_GLOBAL":   globalConfig,
 		"GIT_CONFIG_SYSTEM":   filepath.Join(dir, "system-gitconfig"),
+		"GIT_CONFIG_NOSYSTEM": "1",
 		"GIT_TERMINAL_PROMPT": "0",
 	}
 	for k, v := range envDefaults {

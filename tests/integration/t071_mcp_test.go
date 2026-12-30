@@ -399,12 +399,8 @@ func TestM13MCPEntriesFindsFactThenReads(t *testing.T) {
 			"- 终端使用 Ghostty [source: test; added: 2026-06-01]\n"), 0o644); err != nil {
 		t.Fatalf("write topic: %v", err)
 	}
-	if out, err := gitCommandAt(repo, "add", "-A"); err != nil {
-		t.Fatalf("git add: %v\n%s", err, out)
-	}
-	if out, err := gitCommandAt(repo, "commit", "-q", "-m", "seed topic"); err != nil {
-		t.Fatalf("git commit: %v\n%s", err, out)
-	}
+	gitOutput(t, env, repo, "add", "-A")
+	gitOutput(t, env, repo, "commit", "-q", "-m", "seed topic")
 	before := gitOutput(t, env, repo, "rev-parse", "HEAD")
 
 	responses, stderr := runMCPSession(t, bin, home, env,
@@ -597,12 +593,4 @@ func TestT140AddAndMemoryAppend(t *testing.T) {
 	if doc.code != 0 {
 		t.Fatalf("doctor failed: code=%d stderr=%s stdout=%s", doc.code, doc.stderr, doc.stdout)
 	}
-}
-
-// gitCommandAt runs one Git command in dir with the current environment.
-func gitCommandAt(dir string, args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	return strings.TrimSpace(string(out)), err
 }

@@ -56,6 +56,7 @@ func runSyncerGit(t *testing.T, dir string, args ...string) string {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
+		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=Tester",
 		"GIT_AUTHOR_EMAIL=tester@example.com",
 		"GIT_COMMITTER_NAME=Tester",
@@ -92,11 +93,15 @@ func TestRunSkipsPushWhenAheadZeroAndPushesWhenAheadPositive(t *testing.T) {
 	repoA := filepath.Join(root, "repo-a")
 	repoB := filepath.Join(root, "repo-b")
 
-	runSyncerGit(t, root, "init", "--bare", bare)
+	// Pin the bare remote's HEAD to main so clones check out main even on hosts
+	// where init.defaultBranch defaults to master.
+	runSyncerGit(t, root, "init", "--bare", "-b", "main", bare)
 	if err := os.MkdirAll(repoA, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	runSyncerGit(t, repoA, "init", "-b", "main")
+	runSyncerGit(t, repoA, "config", "user.name", "Tester")
+	runSyncerGit(t, repoA, "config", "user.email", "tester@example.com")
 	writeSyncerFile(t, repoA, "MEMORY.md", "# Memory\n\n## Index\n")
 	runSyncerGit(t, repoA, "add", "MEMORY.md")
 	runSyncerGit(t, repoA, "commit", "-m", "initial commit")
@@ -131,6 +136,8 @@ func TestRunSkipsPushWhenAheadZeroAndPushesWhenAheadPositive(t *testing.T) {
 	// 3. behind > 0 && ahead == 0 (fast-forward): advance remote from clone B,
 	// verify A fast-forwards without invoking push.
 	runSyncerGit(t, root, "clone", bare, repoB)
+	runSyncerGit(t, repoB, "config", "user.name", "Tester")
+	runSyncerGit(t, repoB, "config", "user.email", "tester@example.com")
 	writeSyncerFile(t, repoB, "notes/remote.md", "# Remote\n\n- from B\n")
 	runSyncerGit(t, repoB, "add", "notes/remote.md")
 	runSyncerGit(t, repoB, "commit", "-m", "remote commit from B")

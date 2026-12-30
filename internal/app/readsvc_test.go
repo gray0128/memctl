@@ -88,6 +88,10 @@ func TestConflictStateDoesNotWaitForLock(t *testing.T) {
 // resolve.
 func TestAuditResolvesRootAndWorkflowSource(t *testing.T) {
 	isolateGit(t)
+	t.Setenv("GIT_AUTHOR_NAME", "Memctl Test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "memctl-test@example.invalid")
+	t.Setenv("GIT_COMMITTER_NAME", "Memctl Test")
+	t.Setenv("GIT_COMMITTER_EMAIL", "memctl-test@example.invalid")
 	repo := t.TempDir()
 	service := New(config.Config{
 		RepoPath: config.Canonical(repo),

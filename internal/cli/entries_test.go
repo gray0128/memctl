@@ -29,6 +29,8 @@ func entriesRepo(t *testing.T) string {
 		}
 	}
 	run("init", "-q", "-b", "main")
+	run("config", "user.name", "Memctl Test")
+	run("config", "user.email", "memctl-test@example.invalid")
 	if err := os.WriteFile(filepath.Join(dir, "MEMORY.md"),
 		[]byte("# Memory\n\n## Index\n- [[notes/prefs]]\n"), 0o644); err != nil {
 		t.Fatalf("write MEMORY.md: %v", err)

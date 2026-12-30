@@ -50,12 +50,17 @@ func Add(ctx context.Context, dir string, paths ...string) error {
 	return err
 }
 
-// MoveForce stages a rename and updates the index, including a case-only rename
-// that a plain `git add` cannot express on a case-insensitive index. The caller
-// has already moved the working-tree file; `git mv -f` reconciles the index with
-// the new spelling and the already-moved content.
-func MoveForce(ctx context.Context, dir, from, to string) error {
-	_, err := runWithEnv(ctx, dir, []string{"GIT_LITERAL_PATHSPECS=1"}, "mv", "-f", "--", from, to)
+// RemoveCached removes exactly the given repository-relative paths from the
+// Git index without touching the working tree, using literal pathspec
+// semantics. Staging an already-renamed working-tree file with RemoveCached
+// followed by Add works identically on case-sensitive and case-insensitive
+// filesystems, including case-only renames.
+func RemoveCached(ctx context.Context, dir string, paths ...string) error {
+	if len(paths) == 0 {
+		return memerr.New(memerr.InvalidArgument, "git rm --cached requires at least one path")
+	}
+	args := append([]string{"rm", "-q", "--cached", "--"}, paths...)
+	_, err := runWithEnv(ctx, dir, []string{"GIT_LITERAL_PATHSPECS=1"}, args...)
 	return err
 }
 

@@ -327,6 +327,11 @@ func TestSyncAgyEdgePathsEmitStopDecision(t *testing.T) {
 	t.Setenv("AGENT_MEMORY_DIR", repo)
 	t.Setenv("AGENT_MEMORY_BACKGROUND", "0")
 	t.Setenv("AGENT_MEMORY_CORPUS", "0")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_AUTHOR_NAME", "Memctl Test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "memctl-test@example.invalid")
+	t.Setenv("GIT_COMMITTER_NAME", "Memctl Test")
+	t.Setenv("GIT_COMMITTER_EMAIL", "memctl-test@example.invalid")
 
 	var stdout, stderr bytes.Buffer
 	code := cli.Run([]string{"init"}, strings.NewReader(""), &stdout, &stderr, "v-test")
