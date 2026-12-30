@@ -201,43 +201,164 @@ func TestM15MCPToolAnnotations(t *testing.T) {
 	}
 }
 
-// TestM03MCPReadMatchesCLI proves memory_read returns the same content and
-// revision as `read --json`.
+// TestM03MCPReadMatchesCLI proves default memory_read matches `read --json`
+// (metadata-filtered content, omitting fileRevision) and `includeRaw: true`
+// matches `read --raw --json` (lossless rawContent + fileRevision).
 func TestM03MCPReadMatchesCLI(t *testing.T) {
 	bin := buildMemctlBinary(t)
 	root := t.TempDir()
 	home, _, env := a5LocalRepo(t, bin, root, "home")
 
-	cliRead := runMemctl(t, bin, home, env, "read", "MEMORY.md", "--json")
-	if cliRead.code != 0 {
-		t.Fatalf("read --json: code=%d stderr=%s", cliRead.code, cliRead.stderr)
+	// 1. Default filtered read matches between CLI and MCP and omits fileRevision.
+	cliDefault := runMemctl(t, bin, home, env, "read", "MEMORY.md", "--json")
+	if cliDefault.code != 0 {
+		t.Fatalf("read --json: code=%d stderr=%s", cliDefault.code, cliDefault.stderr)
+	}
+	var cliDefaultMap map[string]any
+	if err := json.Unmarshal([]byte(cliDefault.stdout), &cliDefaultMap); err != nil {
+		t.Fatalf("cli default read payload: %v", err)
+	}
+	if _, hasRev := cliDefaultMap["fileRevision"]; hasRev {
+		t.Fatalf("default cli read --json must omit fileRevision: %s", cliDefault.stdout)
+	}
+
+	responses, _ := runMCPSession(t, bin, home, env,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"memory_read","arguments":{"path":"MEMORY.md"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_read","arguments":{"path":"MEMORY.md","includeRaw":true}}}`,
+	)
+	defaultResult := decodeCallResult(t, responses[0])
+	if defaultResult.IsError {
+		t.Fatalf("unexpected default memory_read error: %s", defaultResult.Content[0].Text)
+	}
+	var mcpDefaultMap map[string]any
+	if err := json.Unmarshal([]byte(defaultResult.Content[0].Text), &mcpDefaultMap); err != nil {
+		t.Fatalf("mcp default read payload: %v", err)
+	}
+	if _, hasRev := mcpDefaultMap["fileRevision"]; hasRev {
+		t.Fatalf("default memory_read must omit fileRevision: %s", defaultResult.Content[0].Text)
+	}
+	if mcpDefaultMap["content"] != cliDefaultMap["content"] || mcpDefaultMap["metadataFiltered"] != true || cliDefaultMap["metadataFiltered"] != true {
+		t.Fatalf("default MCP and CLI reads differ:\nMCP=%+v\nCLI=%+v", mcpDefaultMap, cliDefaultMap)
+	}
+
+	// 2. Explicit raw read matches lossless fileRevision + rawContent.
+	cliRaw := runMemctl(t, bin, home, env, "read", "MEMORY.md", "--raw", "--json")
+	if cliRaw.code != 0 {
+		t.Fatalf("read --raw --json: code=%d stderr=%s", cliRaw.code, cliRaw.stderr)
 	}
 	var cliPayload struct {
 		FileRevision string `json:"fileRevision"`
 		RawContent   string `json:"rawContent"`
 	}
-	if err := json.Unmarshal([]byte(cliRead.stdout), &cliPayload); err != nil {
-		t.Fatalf("cli read payload: %v", err)
+	if err := json.Unmarshal([]byte(cliRaw.stdout), &cliPayload); err != nil {
+		t.Fatalf("cli raw read payload: %v", err)
 	}
 
-	responses, _ := runMCPSession(t, bin, home, env,
-		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"memory_read","arguments":{"path":"MEMORY.md"}}}`,
-	)
-	result := decodeCallResult(t, responses[0])
-	if result.IsError {
-		t.Fatalf("unexpected tool error: %s", result.Content[0].Text)
+	rawResult := decodeCallResult(t, responses[1])
+	if rawResult.IsError {
+		t.Fatalf("unexpected raw tool error: %s", rawResult.Content[0].Text)
 	}
 	var payload struct {
 		FilePath     string `json:"filePath"`
 		FileRevision string `json:"fileRevision"`
 		RawContent   string `json:"rawContent"`
 	}
-	if err := json.Unmarshal([]byte(result.Content[0].Text), &payload); err != nil {
-		t.Fatalf("tool payload: %v", err)
+	if err := json.Unmarshal([]byte(rawResult.Content[0].Text), &payload); err != nil {
+		t.Fatalf("raw tool payload: %v", err)
 	}
-	if payload.FileRevision != cliPayload.FileRevision || payload.RawContent != cliPayload.RawContent {
-		t.Fatalf("MCP and CLI reads differ:\n%+v\n%+v", payload, cliPayload)
+	if payload.FileRevision == "" || payload.FileRevision != cliPayload.FileRevision || payload.RawContent != cliPayload.RawContent {
+		t.Fatalf("raw MCP and CLI reads differ:\n%+v\n%+v", payload, cliPayload)
 	}
+
+	// 3. Fenced code block preservation & read --raw -> write / memory_read(includeRaw: true) -> memory_write round-trips.
+	t.Run("fenced_code_and_raw_write_roundtrip", func(t *testing.T) {
+		uuid := "fb9061ef-4f60-4e5b-ac5c-cec50c25365f"
+		initial := "# Fenced\n\n" +
+			"- Active rule [source: agent://dev/test/" + uuid + "; added: 2026-12-20; kind: state; status: verified]\n" +
+			"```markdown\n" +
+			"- Fenced example [source: agent://dev/test/" + uuid + "; added: 2026-12-20]\n" +
+			"```\n"
+		create := runMemctlStdin(t, bin, home, env, initial, "write", "notes/fenced.md", "--base", "absent", "--stdin", "--agent", "test-agent", "--sid", "s0")
+		if create.code != 0 {
+			t.Fatalf("create notes/fenced.md: code=%d stderr=%s", create.code, create.stderr)
+		}
+
+		// Default CLI and MCP reads strip outside fence, preserve inside fence, and omit fileRevision.
+		cliF := runMemctl(t, bin, home, env, "read", "notes/fenced.md", "--json")
+		if cliF.code != 0 {
+			t.Fatalf("cli default fenced read: code=%d stderr=%s", cliF.code, cliF.stderr)
+		}
+		var cliFPayload struct {
+			FileRevision     string `json:"fileRevision"`
+			Content          string `json:"content"`
+			MetadataFiltered bool   `json:"metadataFiltered"`
+		}
+		if err := json.Unmarshal([]byte(cliF.stdout), &cliFPayload); err != nil {
+			t.Fatalf("decode cliF: %v", err)
+		}
+		wantFiltered := "# Fenced\n\n- Active rule\n```markdown\n- Fenced example [source: agent://dev/test/" + uuid + "; added: 2026-12-20]\n```\n"
+		if cliFPayload.FileRevision != "" || !cliFPayload.MetadataFiltered || cliFPayload.Content != wantFiltered {
+			t.Fatalf("cli default fenced read mismatch: %+v", cliFPayload)
+		}
+
+		// CLI read --raw --json -> write round-trip.
+		cliR := runMemctl(t, bin, home, env, "read", "notes/fenced.md", "--raw", "--json")
+		if cliR.code != 0 {
+			t.Fatalf("cli raw fenced read: code=%d stderr=%s", cliR.code, cliR.stderr)
+		}
+		var cliRPayload struct {
+			FileRevision string `json:"fileRevision"`
+			RawContent   string `json:"rawContent"`
+		}
+		if err := json.Unmarshal([]byte(cliR.stdout), &cliRPayload); err != nil {
+			t.Fatalf("decode cliR: %v", err)
+		}
+		if cliRPayload.RawContent != initial || cliRPayload.FileRevision == "" {
+			t.Fatalf("cli raw fenced read mismatch: %+v", cliRPayload)
+		}
+		step1Content := cliRPayload.RawContent + "- CLI raw follow-up [source: agent://dev/test/s1; added: 2026-12-21]\n"
+		cliW := runMemctlStdin(t, bin, home, env, step1Content, "write", "notes/fenced.md", "--base", cliRPayload.FileRevision, "--stdin", "--agent", "test-agent", "--sid", "s1")
+		if cliW.code != 0 {
+			t.Fatalf("cli write after read --raw: code=%d stderr=%s", cliW.code, cliW.stderr)
+		}
+
+		// MCP memory_read(default) vs memory_read(includeRaw: true) -> memory_write round-trip.
+		mcpReads, _ := runMCPSession(t, bin, home, env,
+			`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"memory_read","arguments":{"path":"notes/fenced.md"}}}`,
+			`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_read","arguments":{"path":"notes/fenced.md","includeRaw":true}}}`,
+		)
+		mcpDef := decodeCallResult(t, mcpReads[0])
+		if mcpDef.IsError || strings.Contains(mcpDef.Content[0].Text, `"fileRevision"`) || !strings.Contains(mcpDef.Content[0].Text, "- Fenced example [source: agent://dev/test/"+uuid) {
+			t.Fatalf("mcp default fenced read mismatch: %+v", mcpDef)
+		}
+		mcpRaw := decodeCallResult(t, mcpReads[1])
+		if mcpRaw.IsError {
+			t.Fatalf("mcp raw fenced read failed: %+v", mcpRaw)
+		}
+		var mcpRPayload struct {
+			FileRevision string `json:"fileRevision"`
+			RawContent   string `json:"rawContent"`
+		}
+		if err := json.Unmarshal([]byte(mcpRaw.Content[0].Text), &mcpRPayload); err != nil {
+			t.Fatalf("decode mcpRaw: %v", err)
+		}
+		if mcpRPayload.RawContent != step1Content || mcpRPayload.FileRevision == "" {
+			t.Fatalf("mcp raw fenced read mismatch: %+v", mcpRPayload)
+		}
+		step2Content := mcpRPayload.RawContent + "- MCP raw follow-up [source: agent://dev/test/s2; added: 2026-12-22]\n"
+		writeArgs, _ := json.Marshal(map[string]any{
+			"path":    "notes/fenced.md",
+			"base":    mcpRPayload.FileRevision,
+			"content": step2Content,
+		})
+		mcpWrites, _ := runMCPSession(t, bin, home, env,
+			`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_write","arguments":`+string(writeArgs)+`}}`,
+		)
+		mcpW := decodeCallResult(t, mcpWrites[0])
+		if mcpW.IsError {
+			t.Fatalf("mcp memory_write after includeRaw read failed: %+v", mcpW)
+		}
+	})
 }
 
 // TestM05MCPWriteCommits proves memory_write produces one local commit through
@@ -258,9 +379,10 @@ func TestM05MCPWriteCommits(t *testing.T) {
 		t.Fatalf("want NOT_FOUND for a missing parent, got %q", result.Content[0].Text)
 	}
 
-	// The entry file must commit and return the same fields as the CLI write.
+	// The entry file must commit and return the same fields as the CLI write
+	// using fileRevision obtained from memory_read(includeRaw: true).
 	readResponses, _ := runMCPSession(t, bin, home, env,
-		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"memory_read","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"memory_read","arguments":{"includeRaw":true}}}`,
 	)
 	var readPayload struct {
 		FileRevision string `json:"fileRevision"`
@@ -421,9 +543,10 @@ func TestM13MCPEntriesFindsFactThenReads(t *testing.T) {
 		t.Fatalf("memory_entries failed: %+v", entries)
 	}
 	var page struct {
-		Revision string `json:"revision"`
-		Total    int    `json:"total"`
-		Items    []struct {
+		Revision         string `json:"revision"`
+		Total            int    `json:"total"`
+		MetadataFiltered bool   `json:"metadataFiltered"`
+		Items            []struct {
 			FilePath string `json:"filePath"`
 			FactText string `json:"factText"`
 		} `json:"items"`
@@ -431,28 +554,35 @@ func TestM13MCPEntriesFindsFactThenReads(t *testing.T) {
 	if err := json.Unmarshal([]byte(entries.Content[0].Text), &page); err != nil {
 		t.Fatalf("decode entry page: %v\n%s", err, entries.Content[0].Text)
 	}
-	if page.Total != 1 || len(page.Items) != 1 {
-		t.Fatalf("entry page = %+v, want the single Vim entry", page)
+	if !page.MetadataFiltered || page.Total != 1 || len(page.Items) != 1 {
+		t.Fatalf("entry page = %+v, want the single compact Vim entry", page)
+	}
+	if strings.Contains(entries.Content[0].Text, `"sources"`) || strings.Contains(entries.Content[0].Text, `"rawLine"`) {
+		t.Fatalf("default memory_entries leaked raw metadata: %s", entries.Content[0].Text)
 	}
 	if page.Items[0].FilePath != "notes/prefs.md" || !strings.Contains(page.Items[0].FactText, "Vim") {
 		t.Fatalf("entry page returned %+v", page.Items[0])
 	}
 
-	// The path the query returned is directly readable.
+	// The path the query returned is directly readable; default memory_read strips trailing provenance and omits fileRevision.
 	read := decodeCallResult(t, responses[2])
 	if read.IsError {
 		t.Fatalf("memory_read failed: %+v", read)
 	}
 	var file struct {
-		FilePath     string `json:"filePath"`
-		FileRevision string `json:"fileRevision"`
-		RawContent   string `json:"rawContent"`
+		FilePath         string `json:"filePath"`
+		FileRevision     string `json:"fileRevision"`
+		Content          string `json:"content"`
+		MetadataFiltered bool   `json:"metadataFiltered"`
 	}
 	if err := json.Unmarshal([]byte(read.Content[0].Text), &file); err != nil {
 		t.Fatalf("decode file: %v", err)
 	}
-	if file.FilePath != page.Items[0].FilePath || !strings.Contains(file.RawContent, "Ghostty") {
+	if file.FilePath != page.Items[0].FilePath || !file.MetadataFiltered || file.FileRevision != "" || !strings.Contains(file.Content, "Ghostty") {
 		t.Fatalf("read returned %+v", file)
+	}
+	if strings.Contains(file.Content, "[source:") {
+		t.Fatalf("default memory_read leaked source metadata:\n%s", file.Content)
 	}
 
 	// Read-only: neither the query nor the read changed the repository.

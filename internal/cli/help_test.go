@@ -589,3 +589,20 @@ func TestDoctorTelemetryHelpAndCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestReadAndEntriesHelpDocumentRawFlag(t *testing.T) {
+	for _, lang := range []string{"en", "zh"} {
+		t.Setenv("MEMCTL_LANG", lang)
+		for _, cmd := range []string{"read", "entries"} {
+			var stdout, stderr bytes.Buffer
+			if code := Run([]string{"help", cmd}, strings.NewReader(""), &stdout, &stderr, "v-test"); code != ExitOK {
+				t.Fatalf("%s help %s exit code = %d (stderr=%q)", lang, cmd, code, stderr.String())
+			}
+			for _, want := range []string{"--raw", "--include-raw", "metadataFiltered"} {
+				if !strings.Contains(stdout.String(), want) {
+					t.Fatalf("%s help %s missing %q:\n%s", lang, cmd, want, stdout.String())
+				}
+			}
+		}
+	}
+}

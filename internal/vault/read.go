@@ -290,6 +290,13 @@ func ClassifyKind(rel string) Kind {
 	return KindOther
 }
 
+// IsMarkdownPath reports whether rel classifies as a Markdown memory file
+// (MEMORY.md or a .md/.markdown file).
+func IsMarkdownPath(rel string) bool {
+	kind := ClassifyKind(rel)
+	return kind == KindEntryPoint || kind == KindMarkdown
+}
+
 // lstatNoSymlinks rejects a path when any component is a symbolic link. The
 // os.Root handle already prevents escapes; this check additionally refuses
 // in-repository links, which are not part of the editable memory.

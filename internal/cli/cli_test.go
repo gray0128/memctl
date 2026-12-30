@@ -125,8 +125,8 @@ func TestRunUsageErrors(t *testing.T) {
 		},
 		{
 			name:       "read with unknown flag",
-			args:       []string{"read", "--raw"},
-			wantStderr: `unknown flag "--raw"`,
+			args:       []string{"read", "--unknown"},
+			wantStderr: `unknown flag "--unknown"`,
 		},
 		{
 			name:       "write without path",

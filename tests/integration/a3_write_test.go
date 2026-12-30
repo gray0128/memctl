@@ -47,13 +47,13 @@ type writeReadPayload struct {
 
 func readRevision(t *testing.T, bin, home, repo string, env []string, path string) writeReadPayload {
 	t.Helper()
-	result := runMemctl(t, bin, home, env, "read", path, "--json")
+	result := runMemctl(t, bin, home, env, "read", path, "--raw", "--json")
 	if result.code != 0 {
-		t.Fatalf("read %s --json exit = %d (stderr=%q)", path, result.code, result.stderr)
+		t.Fatalf("read %s --raw --json exit = %d (stderr=%q)", path, result.code, result.stderr)
 	}
 	var payload writeReadPayload
 	if err := json.Unmarshal([]byte(result.stdout), &payload); err != nil {
-		t.Fatalf("read %s --json is not valid JSON: %v\n%s", path, err, result.stdout)
+		t.Fatalf("read %s --raw --json is not valid JSON: %v\n%s", path, err, result.stdout)
 	}
 	return payload
 }

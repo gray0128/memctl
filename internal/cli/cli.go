@@ -205,14 +205,17 @@ func printInitResult(stdout io.Writer, result app.InitResult) {
 	}
 }
 
-// runRead implements `read <path> [--json]`.
+// runRead implements `read <path> [--json] [--raw | --include-raw]`.
 func runRead(args []string, stdout, stderr io.Writer) int {
 	relPath := ""
 	asJSON := false
+	includeRaw := false
 	for _, arg := range args {
 		switch {
 		case arg == "--json":
 			asJSON = true
+		case arg == "--raw" || arg == "--include-raw":
+			includeRaw = true
 		case strings.HasPrefix(arg, "-"):
 			return usageError(stderr, "read", fmt.Sprintf("unknown flag %q", arg))
 		case relPath == "":
@@ -233,6 +236,37 @@ func runRead(args []string, stdout, stderr io.Writer) int {
 	file, err := app.New(cfg).ReadFile(ctx, relPath)
 	if err != nil {
 		return fail(stderr, "read", err)
+	}
+
+	if !includeRaw {
+		isMarkdown := vault.IsMarkdownPath(file.RelPath)
+		content := file.RawContent
+		if isMarkdown {
+			content = vault.StripFileInjectionMetadata(content, false)
+		}
+		if !asJSON {
+			fmt.Fprint(stdout, content)
+			return ExitOK
+		}
+		encoder := json.NewEncoder(stdout)
+		encoder.SetEscapeHTML(false)
+		payload := struct {
+			FilePath         string              `json:"filePath"`
+			Content          string              `json:"content"`
+			MetadataFiltered bool                `json:"metadataFiltered"`
+			HiddenExpired    int                 `json:"hiddenExpired,omitempty"`
+			RelatedFiles     []vault.RelatedFile `json:"relatedFiles,omitempty"`
+		}{
+			FilePath:         file.RelPath,
+			Content:          content,
+			MetadataFiltered: isMarkdown,
+			HiddenExpired:    file.HiddenExpired,
+			RelatedFiles:     file.RelatedFiles,
+		}
+		if err := encoder.Encode(payload); err != nil {
+			return fail(stderr, "read", memerr.Wrap(memerr.IOFailed, err, "cannot write JSON output"))
+		}
+		return ExitOK
 	}
 
 	if !asJSON {

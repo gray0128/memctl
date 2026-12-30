@@ -177,7 +177,7 @@ func TestW3ReplaceEntryVerifiedRefreshesRecencyAndBoost(t *testing.T) {
 	}, "\n"))
 
 	// Initially midAdded (-10d) ranks ahead of oldAdded (-90d).
-	before := runMemctl(t, bin, repo, env, "entries", "--q", "sentinel_proxy_rule", "--json")
+	before := runMemctl(t, bin, repo, env, "entries", "--q", "sentinel_proxy_rule", "--raw", "--json")
 	if before.code != 0 {
 		t.Fatalf("entries before failed: code=%d stderr=%q", before.code, before.stderr)
 	}
@@ -244,9 +244,9 @@ func TestW3ReplaceEntryVerifiedRefreshesRecencyAndBoost(t *testing.T) {
 		t.Fatalf("dream --apply failed: code=%d stderr=%q", applied.code, applied.stderr)
 	}
 
-	cacheRead := runMemctl(t, bin, repo, env, "read", "notes/cache.md")
+	cacheRead := runMemctl(t, bin, repo, env, "read", "notes/cache.md", "--raw")
 	if cacheRead.code != 0 {
-		t.Fatalf("read notes/cache.md failed: %s", cacheRead.stderr)
+		t.Fatalf("read notes/cache.md --raw failed: %s", cacheRead.stderr)
 	}
 	wantMeta := "added: " + oldAdded + "; status: verified; verified: " + today + "; anchors: pkg/svc.go#KeepSym]"
 	if !strings.Contains(cacheRead.stdout, wantMeta) {
@@ -254,7 +254,7 @@ func TestW3ReplaceEntryVerifiedRefreshesRecencyAndBoost(t *testing.T) {
 	}
 
 	// Re-verified entry must now rank FIRST ahead of midAdded (-10d).
-	after := runMemctl(t, bin, repo, env, "entries", "--q", "sentinel_proxy_rule", "--json")
+	after := runMemctl(t, bin, repo, env, "entries", "--q", "sentinel_proxy_rule", "--raw", "--json")
 	if after.code != 0 {
 		t.Fatalf("entries after failed: code=%d stderr=%q", after.code, after.stderr)
 	}

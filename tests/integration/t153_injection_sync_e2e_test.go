@@ -33,8 +33,9 @@ var (
 //     / `kind: procedural` / `status: verified` from `start` / `context` stdout
 //     while preserving `until:`, `status: hypothesis`, `kind: event`, custom
 //     keys, `[STALE_ANCHOR: ...]`, and compact `(+K details, L<line>)`.
-//  2. On-disk Markdown, `memctl read --json`, and `memctl entries --json` stay
-//     100% lossless.
+//  2. On-disk Markdown, explicit `--raw` / `includeRaw: true` queries stay
+//     100% lossless, while default CLI/MCP `read` and `entries` filter
+//     provenance/audit metadata and default `read` omits `fileRevision`.
 //  3. `CURRENT PROJECT MEMORY` enforces both the 15-item cap and the 6 KiB byte
 //     cap with an explicit omission notice.
 //  4. Instructions modes (`full`, `minimal`, `none`) follow precedence
@@ -163,30 +164,145 @@ func TestT153InjectionMetadataStrippingAndInstructionsModes(t *testing.T) {
 		}
 	}
 
-	// Verify disk Markdown, `memctl read --json`, and `memctl entries --json` stay 100% lossless.
+	// Verify disk Markdown stays 100% lossless, default CLI & MCP read/entries filter
+	// provenance/audit metadata (omitting fileRevision on default read), and explicit
+	// `--raw` / `includeRaw: true` remain 100% lossless and support read->write round-trips.
 	if got := mustReadFile(t, filepath.Join(repo, "MEMORY.md")); got != rawMemory {
 		t.Fatalf("disk MEMORY.md was modified:\ngot:\n%s\nwant:\n%s", got, rawMemory)
 	}
 	if got := mustReadFile(t, filepath.Join(repo, "notes", "dds.md")); got != rawPhaseANote {
 		t.Fatalf("disk notes/dds.md was modified:\ngot:\n%s\nwant:\n%s", got, rawPhaseANote)
 	}
-	readRes := runMemctl(t, bin, home, env, "read", "notes/dds.md", "--json")
-	if readRes.code != 0 {
-		t.Fatalf("read notes/dds.md --json failed: code=%d stderr=%q", readRes.code, readRes.stderr)
+
+	// Default CLI `read` & `read --json` strip UUIDs / `[source:` and omit `fileRevision`,
+	// while keeping `until:`, `status: hypothesis`, `kind: event`, custom keys, and `[project:]` in MEMORY.md.
+	defaultReadPlain := runMemctl(t, bin, home, env, "read", "notes/dds.md")
+	if defaultReadPlain.code != 0 {
+		t.Fatalf("default read notes/dds.md failed: code=%d stderr=%q", defaultReadPlain.code, defaultReadPlain.stderr)
 	}
-	var readPayload struct {
-		RawContent string `json:"rawContent"`
+	if strings.Contains(defaultReadPlain.stdout, "[source:") || t153UUIDPattern.MatchString(defaultReadPlain.stdout) {
+		t.Fatalf("default read notes/dds.md leaked provenance:\n%s", defaultReadPlain.stdout)
 	}
-	if err := json.Unmarshal([]byte(readRes.stdout), &readPayload); err != nil {
-		t.Fatalf("decode read --json: %v\n%s", err, readRes.stdout)
-	}
-	if readPayload.RawContent != rawPhaseANote {
-		t.Fatalf("read --json lost metadata:\ngot:\n%s\nwant:\n%s", readPayload.RawContent, rawPhaseANote)
+	for _, want := range []string{
+		"- Release freeze rule [until: 2099-06-01; tier: critical]\n",
+		"- Deploy recipe\n",
+		"- Stale DDS rule [until: 2099-07-01; owner: infra]\n",
+		"- DDS hypothesis note [status: hypothesis]\n",
+		"- DDS release event [kind: event]\n",
+	} {
+		if !strings.Contains(defaultReadPlain.stdout, want) {
+			t.Fatalf("default read notes/dds.md missing %q:\n%s", want, defaultReadPlain.stdout)
+		}
 	}
 
-	entriesRes := runMemctl(t, bin, home, env, "entries", "--file", "notes/dds.md", "--json")
+	defaultMemRead := runMemctl(t, bin, home, env, "read", "MEMORY.md")
+	if defaultMemRead.code != 0 {
+		t.Fatalf("default read MEMORY.md failed: code=%d stderr=%q", defaultMemRead.code, defaultMemRead.stderr)
+	}
+	if strings.Contains(defaultMemRead.stdout, "[source:") || t153UUIDPattern.MatchString(defaultMemRead.stdout) {
+		t.Fatalf("default read MEMORY.md leaked provenance:\n%s", defaultMemRead.stdout)
+	}
+	if !strings.Contains(defaultMemRead.stdout, "- [[notes/dds]] — DDS service notes [project: dds]\n") {
+		t.Fatalf("default read MEMORY.md lost [project: dds]:\n%s", defaultMemRead.stdout)
+	}
+
+	defaultReadJSON := runMemctl(t, bin, home, env, "read", "notes/dds.md", "--json")
+	if defaultReadJSON.code != 0 {
+		t.Fatalf("default read notes/dds.md --json failed: code=%d stderr=%q", defaultReadJSON.code, defaultReadJSON.stderr)
+	}
+	if strings.Contains(defaultReadJSON.stdout, "[source:") || t153UUIDPattern.MatchString(defaultReadJSON.stdout) {
+		t.Fatalf("default read --json leaked provenance:\n%s", defaultReadJSON.stdout)
+	}
+	var defaultReadMap map[string]any
+	if err := json.Unmarshal([]byte(defaultReadJSON.stdout), &defaultReadMap); err != nil {
+		t.Fatalf("decode default read --json: %v\n%s", err, defaultReadJSON.stdout)
+	}
+	if _, hasRev := defaultReadMap["fileRevision"]; hasRev {
+		t.Fatalf("default read --json must omit fileRevision: %s", defaultReadJSON.stdout)
+	}
+	if _, hasRaw := defaultReadMap["rawContent"]; hasRaw {
+		t.Fatalf("default read --json must omit rawContent: %s", defaultReadJSON.stdout)
+	}
+	if defaultReadMap["metadataFiltered"] != true || defaultReadMap["content"] != defaultReadPlain.stdout {
+		t.Fatalf("default read --json payload mismatch: %+v", defaultReadMap)
+	}
+
+	// Default CLI `entries --json` emits 0 UUIDs / 0 `[source:` and preserves high-signal non-default fields.
+	defaultEntriesRes := runMemctl(t, bin, home, env, "entries", "--file", "notes/dds.md", "--json")
+	if defaultEntriesRes.code != 0 {
+		t.Fatalf("default entries --json failed: code=%d stderr=%q", defaultEntriesRes.code, defaultEntriesRes.stderr)
+	}
+	if strings.Contains(defaultEntriesRes.stdout, "[source:") || t153UUIDPattern.MatchString(defaultEntriesRes.stdout) {
+		t.Fatalf("default entries --json leaked provenance:\n%s", defaultEntriesRes.stdout)
+	}
+	var compactEntriesPayload struct {
+		Total            int              `json:"total"`
+		MetadataFiltered bool             `json:"metadataFiltered"`
+		Items            []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(defaultEntriesRes.stdout), &compactEntriesPayload); err != nil {
+		t.Fatalf("decode default entries --json: %v\n%s", err, defaultEntriesRes.stdout)
+	}
+	if !compactEntriesPayload.MetadataFiltered || compactEntriesPayload.Total != 5 || len(compactEntriesPayload.Items) != 5 {
+		t.Fatalf("unexpected default entries --json page: %+v", compactEntriesPayload)
+	}
+	for _, forbidden := range []string{"rawLine", "metadata", "sources", "addedDate", "verifiedDate", "anchors", "kind", "status"} {
+		if _, ok := compactEntriesPayload.Items[0][forbidden]; ok {
+			t.Fatalf("default entries --json item[0] leaked %q: %s", forbidden, defaultEntriesRes.stdout)
+		}
+	}
+	if compactEntriesPayload.Items[0]["until"] != "2099-06-01" ||
+		compactEntriesPayload.Items[3]["status"] != "hypothesis" ||
+		compactEntriesPayload.Items[4]["kind"] != "event" {
+		t.Fatalf("default entries --json lost until/hypothesis/event: %+v", compactEntriesPayload.Items)
+	}
+
+	// MCP `memory_read` and `memory_entries` default filtered vs `includeRaw: true` lossless.
+	mcpRes, mcpStderr := runMCPSession(t, bin, home, env,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"memory_read","arguments":{"path":"notes/dds.md"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_read","arguments":{"path":"notes/dds.md","includeRaw":true}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_entries","arguments":{"file":"notes/dds.md"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"memory_entries","arguments":{"file":"notes/dds.md","includeRaw":true}}}`,
+	)
+	if mcpStderr != "" {
+		t.Fatalf("unexpected mcp stderr: %s", mcpStderr)
+	}
+	mcpReadDefault := decodeCallResult(t, mcpRes[0])
+	if mcpReadDefault.IsError || strings.Contains(mcpReadDefault.Content[0].Text, "[source:") || t153UUIDPattern.MatchString(mcpReadDefault.Content[0].Text) || strings.Contains(mcpReadDefault.Content[0].Text, `"fileRevision"`) {
+		t.Fatalf("default memory_read leaked provenance or fileRevision: %+v", mcpReadDefault)
+	}
+	mcpReadRaw := decodeCallResult(t, mcpRes[1])
+	if mcpReadRaw.IsError || !strings.Contains(mcpReadRaw.Content[0].Text, `"fileRevision"`) || !strings.Contains(mcpReadRaw.Content[0].Text, uuidA) {
+		t.Fatalf("includeRaw memory_read lost fileRevision or provenance: %+v", mcpReadRaw)
+	}
+	mcpEntriesDefault := decodeCallResult(t, mcpRes[2])
+	if mcpEntriesDefault.IsError || strings.Contains(mcpEntriesDefault.Content[0].Text, "[source:") || t153UUIDPattern.MatchString(mcpEntriesDefault.Content[0].Text) || !strings.Contains(mcpEntriesDefault.Content[0].Text, `"metadataFiltered":true`) {
+		t.Fatalf("default memory_entries leaked provenance or omitted metadataFiltered: %+v", mcpEntriesDefault)
+	}
+	mcpEntriesRaw := decodeCallResult(t, mcpRes[3])
+	if mcpEntriesRaw.IsError || !strings.Contains(mcpEntriesRaw.Content[0].Text, uuidA) || !strings.Contains(mcpEntriesRaw.Content[0].Text, `"rawLine"`) {
+		t.Fatalf("includeRaw memory_entries lost provenance or rawLine: %+v", mcpEntriesRaw)
+	}
+
+	// Explicit `--raw --json` stays 100% lossless on both `read` and `entries`.
+	readRes := runMemctl(t, bin, home, env, "read", "notes/dds.md", "--raw", "--json")
+	if readRes.code != 0 {
+		t.Fatalf("read notes/dds.md --raw --json failed: code=%d stderr=%q", readRes.code, readRes.stderr)
+	}
+	var readPayload struct {
+		FileRevision string `json:"fileRevision"`
+		RawContent   string `json:"rawContent"`
+	}
+	if err := json.Unmarshal([]byte(readRes.stdout), &readPayload); err != nil {
+		t.Fatalf("decode read --raw --json: %v\n%s", err, readRes.stdout)
+	}
+	if readPayload.FileRevision == "" || readPayload.RawContent != rawPhaseANote {
+		t.Fatalf("read --raw --json lost metadata or fileRevision:\ngot:\n%s\nwant:\n%s", readPayload.RawContent, rawPhaseANote)
+	}
+
+	entriesRes := runMemctl(t, bin, home, env, "entries", "--file", "notes/dds.md", "--raw", "--json")
 	if entriesRes.code != 0 {
-		t.Fatalf("entries --json failed: code=%d stderr=%q", entriesRes.code, entriesRes.stderr)
+		t.Fatalf("entries --raw --json failed: code=%d stderr=%q", entriesRes.code, entriesRes.stderr)
 	}
 	var entriesPayload struct {
 		Total int `json:"total"`
@@ -204,17 +320,17 @@ func TestT153InjectionMetadataStrippingAndInstructionsModes(t *testing.T) {
 		} `json:"items"`
 	}
 	if err := json.Unmarshal([]byte(entriesRes.stdout), &entriesPayload); err != nil {
-		t.Fatalf("decode entries --json: %v\n%s", err, entriesRes.stdout)
+		t.Fatalf("decode entries --raw --json: %v\n%s", err, entriesRes.stdout)
 	}
 	if entriesPayload.Total != 5 {
 		t.Fatalf("entries total = %d, want 5", entriesPayload.Total)
 	}
 	if len(entriesPayload.Items) != 5 || len(entriesPayload.Items[0].Sources) == 0 || entriesPayload.Items[0].Sources[0].SessionID != uuidA {
-		t.Fatalf("entries --json lost structured source sessionId: %+v", entriesPayload.Items)
+		t.Fatalf("entries --raw --json lost structured source sessionId: %+v", entriesPayload.Items)
 	}
 	if !strings.Contains(entriesRes.stdout, uuidA) || !strings.Contains(entriesRes.stdout, uuidB) ||
 		!strings.Contains(entriesRes.stdout, "pkg/ok.go#Alive") || !strings.Contains(entriesRes.stdout, "step 3: make push") {
-		t.Fatalf("entries --json lost lossless provenance/anchors/details:\n%s", entriesRes.stdout)
+		t.Fatalf("entries --raw --json lost lossless provenance/anchors/details:\n%s", entriesRes.stdout)
 	}
 
 	// Phase B: 15-item cap + explicit omission notice (preserving the append-only event line).

@@ -413,6 +413,25 @@ func TestA2ReadCoversF04(t *testing.T) {
 		t.Fatalf("read stdout = %q, want the exact file bytes %q", plain.stdout, initialMemoryContent)
 	}
 
+	// Default `read --json` returns content + metadataFiltered and omits fileRevision & rawContent.
+	defaultJSON := runMemctl(t, bin, home, env, "read", "MEMORY.md", "--json")
+	if defaultJSON.code != 0 {
+		t.Fatalf("read --json exit = %d (stderr=%q)", defaultJSON.code, defaultJSON.stderr)
+	}
+	var defaultMap map[string]any
+	if err := json.Unmarshal([]byte(defaultJSON.stdout), &defaultMap); err != nil {
+		t.Fatalf("read --json output is not valid JSON: %v\n%s", err, defaultJSON.stdout)
+	}
+	if _, ok := defaultMap["fileRevision"]; ok {
+		t.Fatalf("default read --json must omit fileRevision: %s", defaultJSON.stdout)
+	}
+	if _, ok := defaultMap["rawContent"]; ok {
+		t.Fatalf("default read --json must omit rawContent: %s", defaultJSON.stdout)
+	}
+	if defaultMap["filePath"] != "MEMORY.md" || defaultMap["metadataFiltered"] != true || defaultMap["content"] != initialMemoryContent {
+		t.Fatalf("unexpected default read --json payload: %+v", defaultMap)
+	}
+
 	type readPayload struct {
 		FilePath     string `json:"filePath"`
 		FileRevision string `json:"fileRevision"`
@@ -421,16 +440,16 @@ func TestA2ReadCoversF04(t *testing.T) {
 	decode := func(result cliResult) readPayload {
 		t.Helper()
 		if result.code != 0 {
-			t.Fatalf("read --json exit = %d (stderr=%q)", result.code, result.stderr)
+			t.Fatalf("read --raw --json exit = %d (stderr=%q)", result.code, result.stderr)
 		}
 		var payload readPayload
 		if err := json.Unmarshal([]byte(result.stdout), &payload); err != nil {
-			t.Fatalf("read --json output is not valid JSON: %v\n%s", err, result.stdout)
+			t.Fatalf("read --raw --json output is not valid JSON: %v\n%s", err, result.stdout)
 		}
 		return payload
 	}
 
-	payload := decode(runMemctl(t, bin, home, env, "read", "MEMORY.md", "--json"))
+	payload := decode(runMemctl(t, bin, home, env, "read", "MEMORY.md", "--raw", "--json"))
 	if payload.FilePath != "MEMORY.md" {
 		t.Fatalf("filePath = %q, want MEMORY.md", payload.FilePath)
 	}
@@ -440,7 +459,7 @@ func TestA2ReadCoversF04(t *testing.T) {
 	if !strings.HasPrefix(payload.FileRevision, "sha256:") || len(payload.FileRevision) != len("sha256:")+64 {
 		t.Fatalf("fileRevision = %q, want a full sha256 digest", payload.FileRevision)
 	}
-	if repeated := decode(runMemctl(t, bin, home, env, "read", "MEMORY.md", "--json")); repeated.FileRevision != payload.FileRevision {
+	if repeated := decode(runMemctl(t, bin, home, env, "read", "MEMORY.md", "--raw", "--json")); repeated.FileRevision != payload.FileRevision {
 		t.Fatalf("fileRevision is not stable: %q -> %q", payload.FileRevision, repeated.FileRevision)
 	}
 
@@ -448,7 +467,7 @@ func TestA2ReadCoversF04(t *testing.T) {
 	if err := os.Chmod(entryPath, 0o755); err != nil {
 		t.Fatalf("chmod: %v", err)
 	}
-	executable := decode(runMemctl(t, bin, home, env, "read", "MEMORY.md", "--json"))
+	executable := decode(runMemctl(t, bin, home, env, "read", "MEMORY.md", "--raw", "--json"))
 	if executable.FileRevision == payload.FileRevision {
 		t.Fatal("fileRevision must change when the Git file mode changes")
 	}

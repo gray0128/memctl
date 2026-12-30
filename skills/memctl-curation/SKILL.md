@@ -28,7 +28,7 @@ python3 scripts/inspect_curation_radar.py \
   --since YYYY-MM-DD
 ```
 
-机器可读输出追加 `--json`。若当前宿主处于受限工作区沙箱无法在终端读 `~/memory`，改用 MCP 并行调用 `memory_read(path="MEMORY.md")` 与 `memory_dream_prepare(project="<repo-name>")` 获取 `findings`、`sessions`（含 `toolOutcomes`）与 `relatedExistingEntries`。
+机器可读输出追加 `--json`。若当前宿主处于受限工作区沙箱无法在终端读 `~/memory`，改用 MCP 并行调用 `memory_read(path="MEMORY.md", includeRaw=true)` 与 `memory_dream_prepare(project="<repo-name>")` 获取 `findings`、`sessions`（含 `toolOutcomes`）与 `relatedExistingEntries`。
 
 完成标准：明确本次整理的作用域（单项目增量 vs 全库巡检）、各受影响文件的领域类型（`D1`–`D5`）、存在的具体告警码及应选用的写入通道（`Mode A` / `Mode B` / `Mode C`）。
 
@@ -119,7 +119,7 @@ python3 scripts/audit_curation_gates.py verify-draft \
   --draft-bundle /tmp/memctl-curation/draft_bundle.json \
   --scope pilot
 
-# 4. 门禁全绿后：以 AGENT_MEMORY_BACKGROUND=0 串行执行受管 memctl write（先立冷归档回读确认，后改热文件）
+# 4. 门禁全绿后：以 AGENT_MEMORY_BACKGROUND=0 串行执行受管 memctl write（已存在文件先用 memctl read <path> --raw --json 取 fileRevision；先立冷归档回读确认，后改热文件）
 
 # 5. Gate 3：生产主库终验、原生诊断与远端同步
 python3 scripts/audit_curation_gates.py verify-live \

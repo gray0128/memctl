@@ -751,14 +751,14 @@ def main() -> int:
     entries = []
     offset = 0
     while True:
-        page = json.loads(run_cmd([memctl_bin, "entries", "--limit", "200", "--offset", str(offset), "--json"]))
+        page = json.loads(run_cmd([memctl_bin, "entries", "--limit", "200", "--offset", str(offset), "--raw", "--json"]))
         batch = page.get("items") or []
         entries.extend(batch)
         if len(entries) >= page.get("total", len(entries)) or not batch:
             break
         offset += len(batch)
 
-    mem_doc = json.loads(run_cmd([memctl_bin, "read", "MEMORY.md", "--json"]))
+    mem_doc = json.loads(run_cmd([memctl_bin, "read", "MEMORY.md", "--raw", "--json"]))
     queue = sorted(
         {"MEMORY.md"}
         | {e["filePath"] for e in entries if e.get("filePath")}
@@ -772,7 +772,7 @@ def main() -> int:
             continue
         seen.add(fp)
         try:
-            fd = json.loads(run_cmd([memctl_bin, "read", fp, "--json"]))
+            fd = json.loads(run_cmd([memctl_bin, "read", fp, "--raw", "--json"]))
         except Exception:
             continue
         files_raw[fp] = fd.get("rawContent", "")

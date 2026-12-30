@@ -350,7 +350,7 @@ func TestH3ProposeApplyConsumesSessionsCoversD07(t *testing.T) {
 	}
 
 	// The applied content is on the main branch.
-	read := runMemctl(t, bin, repo, h3Env(home), "read", "notes/release.md", "--json")
+	read := runMemctl(t, bin, repo, h3Env(home), "read", "notes/release.md", "--raw", "--json")
 	if read.code != 0 {
 		t.Fatalf("read exited %d: %s", read.code, read.stderr)
 	}

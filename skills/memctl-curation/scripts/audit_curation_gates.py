@@ -631,7 +631,7 @@ def cmd_freeze(memctl_bin: str, out_dir: Path, project_map_path: str, golden_que
     offset = 0
     entries = []
     while True:
-        page = json.loads(run_memctl(memctl_bin, ["entries", "--limit", "200", "--offset", str(offset), "--json"]))
+        page = json.loads(run_memctl(memctl_bin, ["entries", "--limit", "200", "--offset", str(offset), "--raw", "--json"]))
         batch = page.get("items") or []
         entries.extend(batch)
         if len(entries) >= page.get("total", len(entries)) or not batch:
@@ -639,7 +639,7 @@ def cmd_freeze(memctl_bin: str, out_dir: Path, project_map_path: str, golden_que
         offset += len(batch)
     (base_dir / "before_entries.json").write_text(json.dumps(entries, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    mem_read = json.loads(run_memctl(memctl_bin, ["read", "MEMORY.md", "--json"]))
+    mem_read = json.loads(run_memctl(memctl_bin, ["read", "MEMORY.md", "--raw", "--json"]))
     queue = sorted(
         {"MEMORY.md"}
         | {e["filePath"] for e in entries if e.get("filePath")}
@@ -653,7 +653,7 @@ def cmd_freeze(memctl_bin: str, out_dir: Path, project_map_path: str, golden_que
             continue
         seen.add(fp)
         try:
-            fd = json.loads(run_memctl(memctl_bin, ["read", fp, "--json"]))
+            fd = json.loads(run_memctl(memctl_bin, ["read", fp, "--raw", "--json"]))
         except Exception:
             continue
         files_map[fp] = fd
@@ -682,7 +682,7 @@ def cmd_freeze(memctl_bin: str, out_dir: Path, project_map_path: str, golden_que
                 continue
             (sb_repo / fp).parent.mkdir(parents=True, exist_ok=True)
             run_memctl(memctl_bin, ["write", fp, "--base", "absent", "--stdin", "--agent", "freeze", "--sid", "freeze"], env=sb_env, stdin_text=fd["rawContent"])
-        mem_sb = json.loads(run_memctl(memctl_bin, ["read", "MEMORY.md", "--json"], env=sb_env))
+        mem_sb = json.loads(run_memctl(memctl_bin, ["read", "MEMORY.md", "--raw", "--json"], env=sb_env))
         run_memctl(memctl_bin, ["write", "MEMORY.md", "--base", mem_sb["fileRevision"], "--stdin", "--agent", "freeze", "--sid", "freeze"], env=sb_env, stdin_text=files_map["MEMORY.md"]["rawContent"])
 
         injections = {}
@@ -747,7 +747,7 @@ def evaluate_repo(memctl_bin: str, env_override: dict | None, baseline_dir: Path
     offset = 0
     after_entries = []
     while True:
-        page = json.loads(run_memctl(memctl_bin, ["entries", "--limit", "200", "--offset", str(offset), "--json"], env=env_override))
+        page = json.loads(run_memctl(memctl_bin, ["entries", "--limit", "200", "--offset", str(offset), "--raw", "--json"], env=env_override))
         batch = page.get("items") or []
         after_entries.extend(batch)
         if len(after_entries) >= page.get("total", len(after_entries)) or not batch:
@@ -761,7 +761,7 @@ def evaluate_repo(memctl_bin: str, env_override: dict | None, baseline_dir: Path
     after_files_text = {}
     for fp in sorted(paths_to_read):
         try:
-            fd = json.loads(run_memctl(memctl_bin, ["read", fp, "--json"], env=env_override))
+            fd = json.loads(run_memctl(memctl_bin, ["read", fp, "--raw", "--json"], env=env_override))
             after_files_text[fp] = fd.get("rawContent", "")
         except Exception:
             pass
@@ -807,7 +807,7 @@ def evaluate_repo(memctl_bin: str, env_override: dict | None, baseline_dir: Path
                 continue
             (sb_repo / fp).parent.mkdir(parents=True, exist_ok=True)
             run_memctl(memctl_bin, ["write", fp, "--base", "absent", "--stdin", "--agent", "verify", "--sid", "verify"], env=sb_env, stdin_text=txt)
-        mem_sb = json.loads(run_memctl(memctl_bin, ["read", "MEMORY.md", "--json"], env=sb_env))
+        mem_sb = json.loads(run_memctl(memctl_bin, ["read", "MEMORY.md", "--raw", "--json"], env=sb_env))
         run_memctl(memctl_bin, ["write", "MEMORY.md", "--base", mem_sb["fileRevision"], "--stdin", "--agent", "verify", "--sid", "verify"], env=sb_env, stdin_text=after_files_text["MEMORY.md"])
 
         all_probed_projects = dict(before_injections)
@@ -952,7 +952,7 @@ def cmd_verify_draft(memctl_bin: str, baseline_dir: Path, draft_bundle_path: Pat
                 continue
             (sb_repo / fp).parent.mkdir(parents=True, exist_ok=True)
             run_memctl(memctl_bin, ["write", fp, "--base", "absent", "--stdin", "--agent", "draft", "--sid", "draft"], env=sb_env, stdin_text=txt)
-        mem_sb = json.loads(run_memctl(memctl_bin, ["read", "MEMORY.md", "--json"], env=sb_env))
+        mem_sb = json.loads(run_memctl(memctl_bin, ["read", "MEMORY.md", "--raw", "--json"], env=sb_env))
         run_memctl(memctl_bin, ["write", "MEMORY.md", "--base", mem_sb["fileRevision"], "--stdin", "--agent", "draft", "--sid", "draft"], env=sb_env, stdin_text=merged["MEMORY.md"])
 
         return evaluate_repo(memctl_bin, sb_env, baseline_dir, curation_map_path, scope)

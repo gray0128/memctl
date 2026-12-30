@@ -109,10 +109,10 @@ var helpRootData = helpRoot{
 			),
 		},
 		{
-			Command: `memctl read MEMORY.md --json`,
+			Command: `memctl read MEMORY.md --raw --json`,
 			Note: loc(
-				"Read a file and keep fileRevision as the write baseline.",
-				"读取文件，并保留返回的 fileRevision 作为写入基线。",
+				"Read the lossless file and keep fileRevision as the write baseline (default `read` filters metadata and omits fileRevision).",
+				"读取无损文件原文，并保留返回的 fileRevision 作为写入基线（默认 `read` 过滤元数据且不返回 fileRevision）。",
 			),
 		},
 		{
@@ -139,8 +139,8 @@ var helpRootData = helpRoot{
 	},
 	Rules: []localizedText{
 		loc(
-			"Read before write. Use fileRevision from `memctl read <path> --json` as `--base`; do not edit repository files directly.",
-			"先读后写。把 `memctl read <path> --json` 返回的 fileRevision 作为 `--base`；不要直接编辑仓库文件。",
+			"Read before write. Use fileRevision from `memctl read <path> --raw --json` as `--base`; do not edit repository files directly.",
+			"先读后写。把 `memctl read <path> --raw --json` 返回的 fileRevision 作为 `--base`；不要直接编辑仓库文件。",
 		),
 		loc(
 			"`memctl write` reads raw file text from stdin. It does not parse Hook JSON.",
@@ -452,13 +452,13 @@ var helpCommandData = []helpCommand{
 	{
 		Name: "read",
 		Usage: []string{
-			"memctl read <path>",
-			"memctl read <path> --json",
+			"memctl read <path> [--raw | --include-raw]",
+			"memctl read <path> --json [--raw | --include-raw]",
 		},
-		Summary: loc("Read a memory file or its revision metadata.", "读取记忆文件或其修订元数据。"),
+		Summary: loc("Read a memory file or its lossless revision baseline.", "读取记忆文件或其无损修订基线。"),
 		Description: loc(
-			"Reads a text file relative to the repository root. The path must stay inside the repository; symlinks or paths that escape it, and Git internal paths, are rejected. Text files are limited to 2 MiB. Text output is the raw file content. JSON output returns filePath, fileRevision and rawContent; use fileRevision as the next write baseline.",
-			"读取相对于仓库根目录的文本文件。路径必须位于仓库内；越出仓库的路径、符号链接和 Git 内部路径都会被拒绝。文本文件上限为 2 MiB。文本模式输出文件原文；JSON 模式返回 filePath、fileRevision 和 rawContent，其中 fileRevision 可用作下一次写入的基线。",
+			"Reads a text file relative to the repository root. The path must stay inside the repository; symlinks or paths that escape it, and Git internal paths, are rejected. Text files are limited to 2 MiB. By default, Markdown files filter trailing provenance/audit metadata (`source`, `added`, `verified`, `anchors`, and default `kind`/`status`) while preserving `until`, `kind: event`, `status: hypothesis`, `project` tags, custom keys and fenced code blocks; default JSON output returns `{filePath, content, metadataFiltered, hiddenExpired?, relatedFiles?}` and omits `fileRevision` so filtered text cannot accidentally clobber disk metadata. Pass `--raw` (or `--include-raw`) for lossless `rawContent` and the `fileRevision` baseline required by `memctl write`.",
+			"读取相对于仓库根目录的文本文件。路径必须位于仓库内；越出仓库的路径、符号链接和 Git 内部路径都会被拒绝。文本文件上限为 2 MiB。默认对 Markdown 文件过滤行尾溯源与审计元数据（`source`、`added`、`verified`、`anchors` 及默认 `kind`/`status`），保留 `until`、`kind: event`、`status: hypothesis`、`project` 标签、自定义键与代码围栏；默认 JSON 返回 `{filePath, content, metadataFiltered, hiddenExpired?, relatedFiles?}` 且省略 `fileRevision`，避免误将过滤正文写回覆盖磁盘元数据。整文件写入前需传 `--raw`（别名 `--include-raw`）获取无损 `rawContent` 与 `fileRevision` 基线。",
 		),
 		Arguments: []helpItem{
 			{Name: "<path>", Required: true, Description: loc(
@@ -468,13 +468,21 @@ var helpCommandData = []helpCommand{
 		},
 		Flags: []helpItem{
 			{Name: "--json", Description: loc(
-				"Return {filePath, fileRevision, rawContent, relatedFiles?} instead of raw text.",
-				"返回 {filePath, fileRevision, rawContent, relatedFiles?}，而不是原文。",
+				"Return JSON (`{filePath, content, metadataFiltered, hiddenExpired?, relatedFiles?}` by default; `{filePath, fileRevision, rawContent, hiddenExpired?, relatedFiles?}` with `--raw`).",
+				"返回 JSON（默认 `{filePath, content, metadataFiltered, hiddenExpired?, relatedFiles?}`；带 `--raw` 时返回 `{filePath, fileRevision, rawContent, hiddenExpired?, relatedFiles?}`）。",
+			)},
+			{Name: "--raw", Description: loc(
+				"Return lossless file bytes (`rawContent`) and `fileRevision` baseline without metadata filtering (alias: `--include-raw`). Required before `memctl write`.",
+				"跳过元数据过滤，返回无损文件原文（`rawContent`）与 `fileRevision` 基线（别名 `--include-raw`）；执行 `memctl write` 前必须使用。",
+			)},
+			{Name: "--include-raw", Description: loc(
+				"Alias for `--raw`.",
+				"`--raw` 的别名。",
 			)},
 		},
 		Output: []localizedText{
-			loc("Text: raw file content on stdout.", "文本：stdout 输出文件原文。"),
-			loc("JSON: {filePath, fileRevision, rawContent, hiddenExpired?, relatedFiles?}.", "JSON：{filePath, fileRevision, rawContent, hiddenExpired?, relatedFiles?}。"),
+			loc("Text: metadata-filtered Markdown (or untouched non-Markdown) by default; exact stored bytes with `--raw`.", "文本：默认输出过滤元数据后的 Markdown（非 Markdown 原样输出）；带 `--raw` 输出磁盘原文。"),
+			loc("JSON: `{filePath, content, metadataFiltered, hiddenExpired?, relatedFiles?}` by default; `{filePath, fileRevision, rawContent, hiddenExpired?, relatedFiles?}` with `--raw`.", "JSON：默认 `{filePath, content, metadataFiltered, hiddenExpired?, relatedFiles?}`；带 `--raw` 时 `{filePath, fileRevision, rawContent, hiddenExpired?, relatedFiles?}`。"),
 		},
 		ExitCodes: []helpExit{
 			{Code: 0, Meaning: loc("File read successfully.", "文件读取成功。")},
@@ -482,10 +490,12 @@ var helpCommandData = []helpCommand{
 			{Code: 2, Meaning: loc("Missing path, extra argument or unknown flag.", "缺少路径、存在多余参数或未知选项。")},
 		},
 		Examples: []helpExample{
-			{Command: "memctl read MEMORY.md", Note: loc("Print the file exactly as stored.", "按存储内容原样输出。")},
-			{Command: "memctl read MEMORY.md --json", Note: loc("Get the fileRevision baseline.", "获取 fileRevision 基线。")},
+			{Command: "memctl read MEMORY.md", Note: loc("Print the metadata-filtered file for reading.", "输出过滤冗余元数据后的正文供阅读。")},
+			{Command: "memctl read MEMORY.md --json", Note: loc("Read filtered content and 1-hop relatedFiles as JSON.", "以 JSON 读取过滤后的正文与一跳关联文件。")},
+			{Command: "memctl read MEMORY.md --raw --json", Note: loc("Get lossless rawContent and the fileRevision baseline for `write`.", "获取无损 `rawContent` 与供 `write` 使用的 `fileRevision` 基线。")},
 		},
 		Notes: []localizedText{
+			loc("Always use `--raw --json` before whole-file `memctl write`; default `read --json` intentionally omits `fileRevision`.", "整文件执行 `memctl write` 前必须使用 `--raw --json`；默认 `read --json` 刻意省略 `fileRevision`。"),
 			loc("Use `absent` as --base when creating a new file.", "创建新文件时使用 `absent` 作为 `--base`。"),
 			loc("Binary or oversized files are not editable text and fail instead of being truncated.", "二进制或超限文件不属于可编辑文本，会明确失败而不是截断。"),
 		},
@@ -495,12 +505,12 @@ var helpCommandData = []helpCommand{
 		Name: "entries",
 		Usage: []string{
 			"memctl entries",
-			"memctl entries --q TEXT [--file PATH] [--project NAME] [--scope all|active|archive] [--include-transcripts] [--limit N] [--json]",
+			"memctl entries --q TEXT [--file PATH] [--project NAME] [--scope all|active|archive] [--include-transcripts] [--limit N] [--json] [--raw | --include-raw]",
 		},
 		Summary: loc("List or search memory entries with BM25 ranking and graph hints.", "列出或按多字段 BM25 与图谱提示检索记忆条目。"),
 		Description: loc(
-			"Reads and searches parsed memory entries across the repository without loading whole files. When `--q` is set, memctl tokenizes English/ASCII compound words and CJK characters/bigrams in memory and ranks entries by multi-field weighted BM25 (`FilePath` 2.0, `Heading` 1.8, `FactText` 1.5, `DetailLines` 1.0) plus phrase and recency boosts scaled by retrieval-strength tier multipliers (`active` 1.00, `event` 0.85, `hypothesis` 0.75, `archive` 0.45), prioritizing 100% AND coverage before >= 50% OR fallback. `--file`, `--project`, `--scope`, `--agent`, `--device`, `--from` and `--to` narrow the result, `--include-transcripts` also searches recent (<= 14d) local SessionDigests, and JSON output includes 1-hop `relatedFiles` graph hints. It is the same query behind GET /api/v1/entries and the `memory_entries` MCP tool. Read-only: it never writes the repository.",
-			"在不整份读取文件的情况下检索仓库中已解析的记忆条目。指定 `--q` 时，memctl 在内存中对中英文与复合标识符分词，按多字段加权 BM25（`FilePath` 2.0、`Heading` 1.8、`FactText` 1.5、`DetailLines` 1.0）叠加短语与新鲜度加分并乘以分层检索强度系数（活跃已确认 `1.00`、活跃事件 `0.85`、未确认假设 `0.75`、冷归档 `0.45`）排序（优先返回 100% 词项全命中，不足时补充 `>= 50%` 覆盖率结果）。`--file`、`--project`、`--scope`、`--agent`、`--device`、`--from` 与 `--to` 收窄范围，`--include-transcripts` 同步检索最近 14 天内的本地会话摘要（SessionDigest），JSON 模式额外返回一跳图谱导航提示 `relatedFiles`。它与 `GET /api/v1/entries` 和 `memory_entries` MCP 工具共用同一实现。只读，不写仓库。",
+			"Reads and searches parsed memory entries across the repository without loading whole files. When `--q` is set, memctl tokenizes English/ASCII compound words and CJK characters/bigrams in memory and ranks entries by multi-field weighted BM25 (`FilePath` 2.0, `Heading` 1.8, `FactText` 1.5, `DetailLines` 1.0) plus phrase and recency boosts scaled by retrieval-strength tier multipliers (`active` 1.00, `event` 0.85, `hypothesis` 0.75, `archive` 0.45), prioritizing 100% AND coverage before >= 50% OR fallback. `--file`, `--project`, `--scope`, `--agent`, `--device`, `--from` and `--to` narrow the result, `--include-transcripts` also searches recent (<= 14d) local SessionDigests, and JSON output includes 1-hop `relatedFiles` graph hints. By default, `--json` returns a compact metadata-filtered projection (`metadataFiltered: true`) omitting `rawLine`, `metadata`, `sources`, `addedDate`, `verifiedDate`, `anchors` and default `kind`/`status` while keeping `until`, `kind: event` and `status: hypothesis`; pass `--raw` (or `--include-raw`) for the full lossless `EntryPage` shared with GET /api/v1/entries. Read-only: it never writes the repository.",
+			"在不整份读取文件的情况下检索仓库中已解析的记忆条目。指定 `--q` 时，memctl 在内存中对中英文与复合标识符分词，按多字段加权 BM25（`FilePath` 2.0、`Heading` 1.8、`FactText` 1.5、`DetailLines` 1.0）叠加短语与新鲜度加分并乘以分层检索强度系数（活跃已确认 `1.00`、活跃事件 `0.85`、未确认假设 `0.75`、冷归档 `0.45`）排序（优先返回 100% 词项全命中，不足时补充 `>= 50%` 覆盖率结果）。`--file`、`--project`、`--scope`、`--agent`、`--device`、`--from` 与 `--to` 收窄范围，`--include-transcripts` 同步检索最近 14 天内的本地会话摘要（SessionDigest），JSON 模式额外返回一跳图谱导航提示 `relatedFiles`。默认 `--json` 输出紧凑的元数据过滤投影（`metadataFiltered: true`），省略 `rawLine`、`metadata`、`sources`、`addedDate`、`verifiedDate`、`anchors` 及默认 `kind`/`status`，保留 `until`、`kind: event` 与 `status: hypothesis`；传入 `--raw`（别名 `--include-raw`）时返回与 `GET /api/v1/entries` 一致的完整无损 `EntryPage`。只读，不写仓库。",
 		),
 		Flags: []helpItem{
 			{Name: "--q", Value: "TEXT", Description: loc("Search query ranked by multi-field tokenized BM25 and recency.", "按多字段分词 BM25 与新鲜度排序的检索词。")},
@@ -514,11 +524,13 @@ var helpCommandData = []helpCommand{
 			{Name: "--to", Value: "YYYY-MM-DD", Description: loc("Latest added date, inclusive.", "最晚的 added 日期，含当天。")},
 			{Name: "--limit", Value: "N", Description: loc("Page size, 1-200. Defaults to 50.", "每页条数，1–200，默认 50。")},
 			{Name: "--offset", Value: "N", Description: loc("Number of matching entries to skip.", "跳过的匹配条目数。")},
-			{Name: "--json", Description: loc("Return {revision, items, total, relatedFiles?, transcriptHits?} instead of text lines.", "返回 {revision, items, total, relatedFiles?, transcriptHits?}，而不是文本行。")},
+			{Name: "--json", Description: loc("Return compact `{revision, items, total, metadataFiltered: true, relatedFiles?, transcriptHits?}` by default (or lossless `EntryPage` with `--raw`).", "默认返回紧凑过滤的 `{revision, items, total, metadataFiltered: true, relatedFiles?, transcriptHits?}`（配合 `--raw` 返回完整无损 `EntryPage`）。")},
+			{Name: "--raw", Description: loc("With `--json`, return full lossless entries including `rawLine`, `metadata`, `sources`, `addedDate`, `verifiedDate`, `anchors` and default `kind`/`status` (alias: `--include-raw`).", "配合 `--json` 返回包含 `rawLine`、`metadata`、`sources`、`addedDate`、`verifiedDate`、`anchors` 与默认 `kind`/`status` 的完整无损条目（别名 `--include-raw`）。")},
+			{Name: "--include-raw", Description: loc("Alias for `--raw`.", "`--raw` 的别名。")},
 		},
 		Output: []localizedText{
 			loc("Text: one `<path>:<line> <fact>` per entry plus a `--- N of M entries` trailer (and transcript hit lines when `--include-transcripts` matches).", "文本：每个条目一行 `<path>:<line> <fact>`，末尾输出 `--- N of M entries`（启用 `--include-transcripts` 命中时追加会话轨迹摘要行）。"),
-			loc("JSON: {revision, items, total, relatedFiles?, transcriptHits?}. Each item carries id, filePath, lineNumber, factText, sources and metadata.", "JSON：{revision, items, total, relatedFiles?, transcriptHits?}；每项包含 id、filePath、lineNumber、factText、sources 与 metadata。"),
+			loc("JSON (default): `{revision, items, total, metadataFiltered: true, relatedFiles?, transcriptHits?}` where each item carries `id`, `filePath`, `fileRevision`, `lineNumber`, `heading?`, `factText`, `detailLines?`, `inlineLinks?`, `until?`, and non-default `kind?`/`status?`. With `--raw`: full lossless `EntryPage` with `rawLine`, `sources`, `metadata`, `addedDate`, `verifiedDate` and `anchors`.", "JSON（默认）：`{revision, items, total, metadataFiltered: true, relatedFiles?, transcriptHits?}`，每项包含 `id`、`filePath`、`fileRevision`、`lineNumber`、`heading?`、`factText`、`detailLines?`、`inlineLinks?`、`until?` 及非默认 `kind?`/`status?`；加 `--raw` 时返回含 `rawLine`、`sources`、`metadata`、`addedDate`、`verifiedDate` 与 `anchors` 的完整无损 `EntryPage`。"),
 		},
 		ExitCodes: []helpExit{
 			{Code: 0, Meaning: loc("Entries listed, including an empty result.", "已列出条目，包括空结果。")},
@@ -731,8 +743,8 @@ var helpCommandData = []helpCommand{
 		},
 		Flags: []helpItem{
 			{Name: "--base", Value: "REV", Required: true, Description: loc(
-				"fileRevision from `read --json`, or `absent` when creating a new file.",
-				"`read --json` 返回的 fileRevision；创建新文件时使用 `absent`。",
+				"fileRevision from `read --raw --json`, or `absent` when creating a new file.",
+				"`read --raw --json` 返回的 fileRevision；创建新文件时使用 `absent`。",
 			)},
 			{Name: "--stdin", Required: true, Description: loc(
 				"Read the new file text from stdin. The flag is required even for empty files.",
@@ -764,8 +776,8 @@ var helpCommandData = []helpCommand{
 		},
 		Examples: []helpExample{
 			{
-				Command: `memctl read MEMORY.md --json`,
-				Note:    loc("Read the current file and take fileRevision from the JSON output.", "读取当前文件，并从 JSON 输出中取 fileRevision。"),
+				Command: `memctl read MEMORY.md --raw --json`,
+				Note:    loc("Read the current lossless file and take fileRevision from the JSON output.", "读取当前无损文件原文，并从 JSON 输出中取 fileRevision。"),
 			},
 			{
 				Command: `printf '# Topic\n\n- new entry\n' | memctl write notes/topic.md --base absent --stdin --agent my-agent --sid "$SESSION_ID"`,
@@ -1397,8 +1409,8 @@ var helpCommandData = []helpCommand{
 		Usage:   []string{"memctl mcp [--agent NAME] [--sid ID]"},
 		Summary: loc("Serve the memory tools over the Model Context Protocol.", "以 Model Context Protocol 提供记忆工具。"),
 		Description: loc(
-			"Serves eight tools over newline-delimited JSON-RPC 2.0 on stdin and stdout: memory_entries searches stored entries by keyword (with tier `scope`), memory_read returns one file with its fileRevision baseline, memory_append appends one single-line entry inside the repository lock and idempotently maintains MEMORY.md ## Index for active non-MEMORY.md files without requiring a fileRevision baseline, memory_replace edits one entry in place by entryId or targetRawLine, memory_delete removes one entry and its detailLines (without exposing forceDeleteEvent), memory_write applies one whole-file managed write, and memory_dream_prepare and memory_dream_propose drive local interactive Dreaming. The two read-only tools declare annotations, so a host that trusts them stops confirming every read. A host starts this process as an MCP server child, so the tools run with the host's file permissions instead of the agent's bash sandbox. Storage, locking, Git commits and background synchronization still go through the same application transaction as `read`, `add`, `replace`, `rm` and `write`.",
-			"在标准输入输出上以单行 JSON-RPC 2.0 提供八个工具：memory_entries 按关键词检索已存条目（支持 `scope` 层级过滤），memory_read 返回一个文件及其 fileRevision 基线，memory_append 在仓库锁内无基线追加单条记忆并为活跃的非 MEMORY.md 文件同事务幂等维护 ## Index，memory_replace 按 entryId 或 targetRawLine 原位替换单条记忆，memory_delete 删除单条记忆及其 detailLines（不开放 forceDeleteEvent），memory_write 执行整文件受管写入，memory_dream_prepare 与 memory_dream_propose 驱动本地交互式整理。两个只读工具声明注解，信任注解的宿主不再逐次确认读取。宿主以 MCP server 子进程方式启动该命令，因此工具使用宿主的文件权限，而不是 Agent 的 bash 沙箱。存储、锁、Git 提交与后台同步仍走与 `read`、`add`、`replace`、`rm`、`write` 相同的应用事务。",
+			"Serves eight tools over newline-delimited JSON-RPC 2.0 on stdin and stdout: memory_entries searches stored entries by keyword (with tier `scope` and default compact metadata filtering; pass `includeRaw: true` for lossless entries), memory_read returns one file (default metadata-filtered without `fileRevision`; pass `includeRaw: true` for lossless `rawContent` and `fileRevision`), memory_append appends one single-line entry inside the repository lock and idempotently maintains MEMORY.md ## Index for active non-MEMORY.md files without requiring a fileRevision baseline, memory_replace edits one entry in place by entryId or targetRawLine, memory_delete removes one entry and its detailLines (without exposing forceDeleteEvent), memory_write applies one whole-file managed write, and memory_dream_prepare and memory_dream_propose drive local interactive Dreaming. The two read-only tools declare annotations, so a host that trusts them stops confirming every read. A host starts this process as an MCP server child, so the tools run with the host's file permissions instead of the agent's bash sandbox. Storage, locking, Git commits and background synchronization still go through the same application transaction as `read`, `add`, `replace`, `rm` and `write`.",
+			"在标准输入输出上以单行 JSON-RPC 2.0 提供八个工具：memory_entries 按关键词检索已存条目（支持 `scope` 层级过滤与默认紧凑元数据过滤，传 `includeRaw: true` 返回无损条目），memory_read 读取单个文件（默认过滤 Markdown 元数据并省略 `fileRevision`，传 `includeRaw: true` 返回无损 `rawContent` 与 `fileRevision` 基线），memory_append 在仓库锁内无基线追加单条记忆并为活跃的非 MEMORY.md 文件同事务幂等维护 ## Index，memory_replace 按 entryId 或 targetRawLine 原位替换单条记忆，memory_delete 删除单条记忆及其 detailLines（不开放 forceDeleteEvent），memory_write 执行整文件受管写入，memory_dream_prepare 与 memory_dream_propose 驱动本地交互式整理。两个只读工具声明注解，信任注解的宿主不再逐次确认读取。宿主以 MCP server 子进程方式启动该命令，因此工具使用宿主的文件权限，而不是 Agent 的 bash 沙箱。存储、锁、Git 提交与后台同步仍走与 `read`、`add`、`replace`、`rm`、`write` 相同的应用事务。",
 		),
 		Flags: []helpItem{
 			{Name: "--agent", Value: "NAME", Description: loc("Agent name recorded on every write. Falls back to AGENT_MEMORY_AGENT, then unknown.", "每次写入记录的 Agent 名称。依次回退到 AGENT_MEMORY_AGENT 和 unknown。")},

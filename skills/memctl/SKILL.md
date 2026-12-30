@@ -12,15 +12,15 @@ description: 读写共享的 Agent 记忆仓库：用 memctl 查看 MEMORY.md �
 ## 1. 确认环境
 
 1. 定位二进制：优先 `command -v memctl`，否则用 `~/.agent-memory/bin/memctl`。
-2. 读取入口与按需检索：`memctl read MEMORY.md --json`。成功时记下 `fileRevision` 和正文。
-   - 不知道事实在哪个文件时，先用 `memctl entries --q "<多关键词>" [--project <项目名>] [--scope all|active|archive] [--include-transcripts] --json`（或 MCP `memory_entries`，默认 `limit=15` 并省略 `rawLine`/`metadata`，需原文传 `includeRaw: true`）定位：中英文分词 BM25 自动按层级乘数优先现行活跃记忆（`active`）、次选未归档 `event`/`hypothesis`、降权冷归档（`archive`）；`--project <name>` 通过一跳入链同时覆盖该项目冷归档；`--include-transcripts` 同步检索最近 14 天会话摘要 `transcriptHits`。
-   - `memory_read` 支持按 `heading` 或 1 起始的 `startLine`/`endLine` 局部读取（返回 `partial: true`、`startLine`、`endLine`、`totalLines`，并保留整份文件的 `fileRevision`）；调用 `memory_write` 改写文件前必须先做不带切片参数的完整读取。
+2. 读取入口与按需检索：`memctl read MEMORY.md --json`（默认过滤 Markdown 行尾溯源与审计元数据，返回 `content` 与 `metadataFiltered`，并刻意省略 `fileRevision` 防止过滤正文覆盖磁盘元数据）；需要无损原文与 `fileRevision` 基线用于 `write` 时，显式执行 `memctl read <path> --raw --json`（别名 `--include-raw`）。
+   - 不知道事实在哪个文件时，先用 `memctl entries --q "<多关键词>" [--project <项目名>] [--scope all|active|archive] [--include-transcripts] --json`（或 MCP `memory_entries`，默认 `limit=15`）定位：CLI `--json` 与 MCP `memory_entries` 默认均返回紧凑的元数据过滤投影（`metadataFiltered: true`，省略 `rawLine`、`metadata`、`sources`、`addedDate`、`verifiedDate`、`anchors` 及默认 `kind`/`status`，保留 `factText`、`detailLines`、`until`、`kind: event` 与 `status: hypothesis`）；需要完整无损原文与溯源元数据时，CLI 加 `--raw`（别名 `--include-raw`），MCP 传 `includeRaw: true`。中英文分词 BM25 自动按层级乘数优先现行活跃记忆（`active`）、次选未归档 `event`/`hypothesis`、降权冷归档（`archive`）；`--project <name>` 通过一跳入链同时覆盖该项目冷归档；`--include-transcripts` 同步检索最近 14 天会话摘要 `transcriptHits`。
+   - `memory_read` 默认（`includeRaw: false`）同样过滤 Markdown 冗余元数据（保留 `until`、`kind: event`、`status: hypothesis`、`[project: ...]`、自定义键与代码围栏）并省略 `fileRevision`，支持按 `heading` 或 1 起始的 `startLine`/`endLine` 局部读取（返回 `partial: true`、`startLine`、`endLine`、`totalLines`）；调用 `memory_write` 整文件改写前，必须先执行不带切片参数的 `memory_read(includeRaw: true)` 获取无损 `rawContent` 与 `fileRevision`。
    - `entries --json` 与 `read <path> --json`（及 MCP `memory_entries`、`memory_read`）均返回一跳图谱关联邻居 `relatedFiles`（`{path, relation: "outgoing"|"backlink"|"both", summary?}`），可按 `relatedFiles` 顺藤摸瓜读取上下游关联主题文件，不必全库盲目遍历。
 3. 读取失败时按错误处置：`NO_REPO` 表示尚未初始化，请用户运行 `memctl init`；`NOT_FOUND` 表示仓库缺少该文件，不要自行创建。需要排查记忆库健康度、项目代码锚点漂移或本地使用遥测时，可运行只读诊断 `memctl doctor [--workspace <repo> [--all-projects]] [--telemetry] --json`（`--workspace` 默认仅检查归属该工作区项目的条目，加 `--all-projects` 才跨项目扫描）。
 
-会话上下文已经注入 `[agent-memory]` 正文时，先复用它；需要未注入的文件时再读取。若已在全局 `AGENTS.md` 配置 `memctl` 规范，可通过 `start`/`context` 的 `--instructions=full|minimal|none`、环境变量 `AGENT_MEMORY_INSTRUCTIONS` 或本机 `$STATE/config.json`（`{"instructions": "minimal"}`，优先级依次递减）精简启动指引；启动注入视图默认剥离冗余溯源尾注，不改变磁盘原文。
+会话上下文已经注入 `[agent-memory]` 正文时，先复用它；需要未注入的文件时再读取。若已在全局 `AGENTS.md` 配置 `memctl` 规范，可通过 `start`/`context` 的 `--instructions=full|minimal|none`、环境变量 `AGENT_MEMORY_INSTRUCTIONS` 或本机 `$STATE/config.json`（`{"instructions": "minimal"}`，优先级依次递减）精简启动指引；启动注入视图与默认查询视图均剥离冗余溯源尾注，不改变磁盘原文。
 
-完成标准：知道仓库是否存在、`MEMORY.md` 的当前修订，以及本次是否需要写回。
+完成标准：知道仓库是否存在、`MEMORY.md` 的内容，以及本次是否需要写回。
 
 ## 2. 判断读还是写
 
@@ -61,7 +61,7 @@ memctl rm notes/<topic>.md --id <entryId> --reason "<删除原因>" [--agent <ag
 
 仅在跨多段重排标题结构、批量合并多处条目或整文件重构时使用整文件覆盖（日常单条改写、增删缩进子块与单条删除均优先使用 3.1 节的 `replace` / `rm`）：
 
-1. 已存在的文件先读取取基线：`memctl read <path> --json`；新建文件跳过读取，直接用 `--base absent`。
+1. 已存在的文件先读取无损基线：`memctl read <path> --raw --json`（取 `rawContent` 与 `fileRevision`；默认 `read --json` 过滤元数据且省略 `fileRevision`）；新建文件跳过读取，直接用 `--base absent`。
 2. 生成完整文件文本，保留未修改条目的原文、缩进子块、换行和文件末尾状态（勿删改 `kind: event` 条目）。
 3. 写入：
 
@@ -104,7 +104,7 @@ printf '%s' "$NEW_TEXT" | memctl write <path> --base <fileRevision> --stdin --ag
 IO_FAILED: cannot open repository lock
 ```
 
-这表示记忆仓库在沙箱可写范围之外，不表示仓库损坏。宿主提供 MCP 记忆工具时改用它们：查事实用 `memory_entries`（支持 `q`、`project`、`scope: "all"|"active"|"archive"`、`includeTranscripts`、`includeRaw`）；日常单条新增用 `memory_append`（支持 `detailLines`，返回 `warnings`/`conflictCandidates`）；原位改写与删除用 `memory_replace` 与 `memory_delete`（按 `entryId` 或 `targetRawLine` 定位，无 `forceDeleteEvent`）；仅整文件重构时先不带切片调 `memory_read` 取 `fileRevision`，再调 `memory_write`。在 stdio MCP 场景下，把来源标签末段作为 `sid` 传入以保证提交与遥测归因。没有 MCP 工具时向用户说明限制。
+这表示记忆仓库在沙箱可写范围之外，不表示仓库损坏。宿主提供 MCP 记忆工具时改用它们：查事实用 `memory_entries`（支持 `q`、`project`、`scope: "all"|"active"|"archive"`、`includeTranscripts`、`includeRaw`，默认返回紧凑过滤投影）；日常单条新增用 `memory_append`（支持 `detailLines`，返回 `warnings`/`conflictCandidates`）；原位改写与删除用 `memory_replace` 与 `memory_delete`（按 `entryId` 或 `targetRawLine` 定位，无 `forceDeleteEvent`）；仅整文件重构时先不带切片调 `memory_read(includeRaw: true)` 取无损 `rawContent` 与 `fileRevision`（默认 `memory_read` 过滤元数据且省略 `fileRevision`），再调 `memory_write`。在 stdio MCP 场景下，把来源标签末段作为 `sid` 传入以保证提交与遥测归因。没有 MCP 工具时向用户说明限制。
 
 Delta 不做沙箱，也不接受本地 stdio MCP server：不需要、也不能改走 MCP，直接在终端执行 `memctl`；会话身份由 Delta 注入的 `DELTA_CURRENT_THREAD_ID` 提供，`add`、`replace`、`rm` 与 `write` 不必再手动传 `--sid`。
 

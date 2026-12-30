@@ -207,16 +207,24 @@ func TestM02ToolsList(t *testing.T) {
 	}
 }
 
-// TestM03MemoryRead covers M03: default path and explicit path return the same
-// fields as `read --json`.
+// TestM03MemoryRead covers M03: default memory_read strips Markdown metadata
+// and omits fileRevision to prevent write-back clobbering, preserves
+// non-Markdown files untouched with metadataFiltered=false, and returns
+// lossless rawContent + fileRevision when includeRaw=true.
 func TestM03MemoryRead(t *testing.T) {
+	uuid := "fb9061ef-4f60-4e5b-ac5c-cec50c25365f"
+	mdRaw := "# Memory\n\n## Index\n" +
+		"- [[notes/topic]] — Topic [project: demo; source: agent://mac/agy/" + uuid + "; added: 2026-12-20; kind: state; status: verified]\n" +
+		"- Freeze window [source: agent://mac/agy/" + uuid + "; added: 2026-12-20; until: 2099-01-10; owner: ops; kind: event; status: hypothesis]\n" +
+		"```md\n- Fenced sample [source: agent://mac/agy/" + uuid + "; added: 2026-12-20]\n```\n"
 	service := &fakeService{readResult: vault.FileRead{
 		RelPath:      "MEMORY.md",
 		FileRevision: "sha256:abc",
-		RawContent:   "# Memory\n",
+		RawContent:   mdRaw,
 	}}
 	server := newTestServer(service)
 
+	// Default (includeRaw omitted/false) filters metadata and omits fileRevision & rawContent.
 	result, rpcErr := server.CallTool(context.Background(), "memory_read", nil)
 	if rpcErr != nil {
 		t.Fatalf("unexpected protocol error: %v", rpcErr)
@@ -228,24 +236,79 @@ func TestM03MemoryRead(t *testing.T) {
 		t.Fatalf("default path = %q", service.reads[0])
 	}
 
-	var payload struct {
+	var rawMap map[string]any
+	if err := json.Unmarshal([]byte(result.Content[0].Text), &rawMap); err != nil {
+		t.Fatalf("result is not JSON: %v", err)
+	}
+	if _, ok := rawMap["fileRevision"]; ok {
+		t.Fatalf("default memory_read must omit fileRevision: %s", result.Content[0].Text)
+	}
+	if _, ok := rawMap["rawContent"]; ok {
+		t.Fatalf("default memory_read must omit rawContent: %s", result.Content[0].Text)
+	}
+	var filteredPayload struct {
+		FilePath         string `json:"filePath"`
+		Content          string `json:"content"`
+		MetadataFiltered bool   `json:"metadataFiltered"`
+	}
+	if err := json.Unmarshal([]byte(result.Content[0].Text), &filteredPayload); err != nil {
+		t.Fatalf("decode filtered payload: %v", err)
+	}
+	if filteredPayload.FilePath != "MEMORY.md" || !filteredPayload.MetadataFiltered {
+		t.Fatalf("unexpected filtered payload metadata: %+v", filteredPayload)
+	}
+	if !strings.Contains(filteredPayload.Content, "- [[notes/topic]] — Topic [project: demo]\n") {
+		t.Fatalf("default memory_read did not keep [project:] or strip provenance:\n%s", filteredPayload.Content)
+	}
+	if !strings.Contains(filteredPayload.Content, "- Freeze window [until: 2099-01-10; owner: ops; kind: event; status: hypothesis]\n") {
+		t.Fatalf("default memory_read lost high-signal tags:\n%s", filteredPayload.Content)
+	}
+	if !strings.Contains(filteredPayload.Content, "- Fenced sample [source: agent://mac/agy/"+uuid+"; added: 2026-12-20]\n") {
+		t.Fatalf("default memory_read altered fenced code block:\n%s", filteredPayload.Content)
+	}
+
+	// Explicit includeRaw: true returns lossless rawContent + fileRevision.
+	rawResult, rpcErr := server.CallTool(context.Background(), "memory_read",
+		json.RawMessage(`{"path":"notes/topic.md","includeRaw":true}`))
+	if rpcErr != nil || rawResult.IsError {
+		t.Fatalf("includeRaw memory_read failed: rpcErr=%v result=%+v", rpcErr, rawResult)
+	}
+	if service.reads[1] != "notes/topic.md" {
+		t.Fatalf("explicit path = %q", service.reads[1])
+	}
+	var rawPayload struct {
 		FilePath     string `json:"filePath"`
 		FileRevision string `json:"fileRevision"`
 		RawContent   string `json:"rawContent"`
 	}
-	if err := json.Unmarshal([]byte(result.Content[0].Text), &payload); err != nil {
-		t.Fatalf("result is not JSON: %v", err)
+	if err := json.Unmarshal([]byte(rawResult.Content[0].Text), &rawPayload); err != nil {
+		t.Fatalf("decode raw payload: %v", err)
 	}
-	if payload.FilePath != "MEMORY.md" || payload.FileRevision != "sha256:abc" || payload.RawContent != "# Memory\n" {
-		t.Fatalf("unexpected payload %+v", payload)
+	if rawPayload.FileRevision != "sha256:abc" || rawPayload.RawContent != mdRaw {
+		t.Fatalf("includeRaw=true payload mismatch: %+v", rawPayload)
 	}
 
-	if _, rpcErr := server.CallTool(context.Background(), "memory_read",
-		json.RawMessage(`{"path":"notes/topic.md"}`)); rpcErr != nil {
-		t.Fatalf("unexpected protocol error: %v", rpcErr)
+	// Non-Markdown file leaves content untouched, sets metadataFiltered=false, and still omits fileRevision by default.
+	sqlRaw := "-- query\n- keep literal [source: agent://mac/agy/" + uuid + "; added: 2026-12-20]\n"
+	nonMDService := &fakeService{readResult: vault.FileRead{
+		RelPath:      "queries/report.sql",
+		FileRevision: "sha256:sql",
+		RawContent:   sqlRaw,
+	}}
+	nonMDRes, rpcErr := newTestServer(nonMDService).CallTool(context.Background(), "memory_read",
+		json.RawMessage(`{"path":"queries/report.sql"}`))
+	if rpcErr != nil || nonMDRes.IsError {
+		t.Fatalf("non-md memory_read failed: rpcErr=%v result=%+v", rpcErr, nonMDRes)
 	}
-	if service.reads[1] != "notes/topic.md" {
-		t.Fatalf("explicit path = %q", service.reads[1])
+	var nonMDMap map[string]any
+	if err := json.Unmarshal([]byte(nonMDRes.Content[0].Text), &nonMDMap); err != nil {
+		t.Fatalf("decode non-md map: %v", err)
+	}
+	if _, ok := nonMDMap["fileRevision"]; ok {
+		t.Fatalf("default non-md memory_read must omit fileRevision: %s", nonMDRes.Content[0].Text)
+	}
+	if nonMDMap["metadataFiltered"] != false || nonMDMap["content"] != sqlRaw {
+		t.Fatalf("unexpected non-md payload: %+v", nonMDMap)
 	}
 }
 
@@ -522,37 +585,57 @@ func TestM13MemoryEntries(t *testing.T) {
 	}
 }
 
-// TestMemoryReadReportsHiddenExpired covers M03's expiry clause: the tool
-// forwards the read result unchanged, so a projected file carries its
-// hiddenExpired count in the same JSON the CLI prints.
+// TestMemoryReadReportsHiddenExpired covers M03's expiry clause: both default
+// filtered reads and includeRaw=true reads carry hiddenExpired and preserve
+// the expired placeholder and until date.
 func TestMemoryReadReportsHiddenExpired(t *testing.T) {
 	service := &fakeService{readResult: vault.FileRead{
 		RelPath:       "MEMORY.md",
 		FileRevision:  "sha256:rev",
-		RawContent:    "# Memory\n\n- active\n- " + vault.ExpiredFactPlaceholder + " [until: 2000-01-01]\n",
+		RawContent:    "# Memory\n\n- active\n- " + vault.ExpiredFactPlaceholder + " [source: agent://dev/c/s1; added: 2000-01-01; until: 2000-01-01]\n",
 		HiddenExpired: 1,
 	}}
 
 	result, rpcErr := newTestServer(service).CallTool(context.Background(), "memory_read", nil)
-	if rpcErr != nil {
-		t.Fatalf("memory_read: %+v", rpcErr)
+	if rpcErr != nil || result.IsError {
+		t.Fatalf("default memory_read failed: rpcErr=%v result=%+v", rpcErr, result)
 	}
-	if result.IsError {
-		t.Fatalf("memory_read failed: %+v", result)
+	var filtered struct {
+		FileRevision     string `json:"fileRevision"`
+		Content          string `json:"content"`
+		MetadataFiltered bool   `json:"metadataFiltered"`
+		HiddenExpired    int    `json:"hiddenExpired"`
+	}
+	if err := json.Unmarshal([]byte(result.Content[0].Text), &filtered); err != nil {
+		t.Fatalf("decode filtered: %v", err)
+	}
+	if filtered.HiddenExpired != 1 || filtered.FileRevision != "" || !filtered.MetadataFiltered {
+		t.Fatalf("filtered payload = %+v", filtered)
+	}
+	if !strings.Contains(filtered.Content, "- "+vault.ExpiredFactPlaceholder+" [until: 2000-01-01]\n") {
+		t.Fatalf("filtered placeholder mismatch:\n%s", filtered.Content)
+	}
+	if strings.Contains(filtered.Content, "[source:") {
+		t.Fatalf("filtered content leaked source metadata:\n%s", filtered.Content)
+	}
+
+	rawResult, rpcErr := newTestServer(service).CallTool(context.Background(), "memory_read", json.RawMessage(`{"includeRaw":true}`))
+	if rpcErr != nil || rawResult.IsError {
+		t.Fatalf("includeRaw memory_read failed: rpcErr=%v result=%+v", rpcErr, rawResult)
 	}
 	var payload struct {
 		FileRevision  string `json:"fileRevision"`
 		RawContent    string `json:"rawContent"`
 		HiddenExpired int    `json:"hiddenExpired"`
 	}
-	if err := json.Unmarshal([]byte(result.Content[0].Text), &payload); err != nil {
-		t.Fatalf("decode: %v", err)
+	if err := json.Unmarshal([]byte(rawResult.Content[0].Text), &payload); err != nil {
+		t.Fatalf("decode raw: %v", err)
 	}
 	if payload.HiddenExpired != 1 || payload.FileRevision != "sha256:rev" {
-		t.Fatalf("payload = %+v", payload)
+		t.Fatalf("raw payload = %+v", payload)
 	}
-	if !strings.Contains(payload.RawContent, vault.ExpiredFactPlaceholder) {
-		t.Fatalf("placeholder missing:\n%s", payload.RawContent)
+	if !strings.Contains(payload.RawContent, vault.ExpiredFactPlaceholder) || !strings.Contains(payload.RawContent, "[source:") {
+		t.Fatalf("raw placeholder/metadata missing:\n%s", payload.RawContent)
 	}
 }
 
@@ -633,10 +716,26 @@ func TestMemoryAppend(t *testing.T) {
 }
 
 func TestMemoryEntriesCompactProjectionAndBudget(t *testing.T) {
+	uuid := "fb9061ef-4f60-4e5b-ac5c-cec50c25365f"
 	items := make([]app.MemoryEntryDTO, 0, DefaultMCPEntriesLimit)
 	for i := 0; i < DefaultMCPEntriesLimit; i++ {
 		fact := "Use managed write lock before updating repository state and verify commit SHA."
-		rawLine := "- " + fact + " [source: agent://mac/antigravity/session-1234567890; added: 2026-12-24; kind: state; status: verified]"
+		kind := "state"
+		status := "verified"
+		meta := []app.MetadataFieldDTO{
+			{Key: "source", Value: "agent://mac/antigravity/" + uuid, Raw: "source: agent://mac/antigravity/" + uuid},
+			{Key: "added", Value: "2026-12-24", Raw: "added: 2026-12-24"},
+			{Key: "verified", Value: "2026-12-29", Raw: "verified: 2026-12-29"},
+			{Key: "anchors", Value: "internal/app/entries.go#AppendEntry", Raw: "anchors: internal/app/entries.go#AppendEntry"},
+			{Key: "kind", Value: "state", Raw: "kind: state"},
+			{Key: "status", Value: "verified", Raw: "status: verified"},
+		}
+		if i == 1 {
+			kind = "event"
+			status = "hypothesis"
+			meta = append(meta, app.MetadataFieldDTO{Key: "until", Value: "2099-03-01", Raw: "until: 2099-03-01"})
+		}
+		rawLine := "- " + fact + " [source: agent://mac/antigravity/" + uuid + "; added: 2026-12-24; kind: " + kind + "; status: " + status + "]"
 		items = append(items, app.MemoryEntryDTO{
 			ID:           "sha256:0123456789abcdef0123456789abcdef",
 			FilePath:     "notes/memctl.md",
@@ -646,21 +745,18 @@ func TestMemoryEntriesCompactProjectionAndBudget(t *testing.T) {
 			FactText:     fact,
 			Heading:      "Decisions",
 			AddedDate:    "2026-12-24",
-			Kind:         "state",
-			Status:       "verified",
+			VerifiedDate: "2026-12-29",
+			Anchors:      []string{"internal/app/entries.go#AppendEntry"},
+			Kind:         kind,
+			Status:       status,
 			Sources: []app.SourceRefDTO{{
-				Raw:       "agent://mac/antigravity/session-1234567890",
+				Raw:       "agent://mac/antigravity/" + uuid,
 				Scheme:    "agent",
 				Device:    "mac",
 				Agent:     "antigravity",
-				SessionID: "session-1234567890",
+				SessionID: uuid,
 			}},
-			Metadata: []app.MetadataFieldDTO{
-				{Key: "source", Value: "agent://mac/antigravity/session-1234567890", Raw: "source: agent://mac/antigravity/session-1234567890"},
-				{Key: "added", Value: "2026-12-24", Raw: "added: 2026-12-24"},
-				{Key: "kind", Value: "state", Raw: "kind: state"},
-				{Key: "status", Value: "verified", Raw: "status: verified"},
-			},
+			Metadata: meta,
 		})
 	}
 	service := &fakeService{entryPage: app.EntryPage{
@@ -670,7 +766,7 @@ func TestMemoryEntriesCompactProjectionAndBudget(t *testing.T) {
 	}}
 	server := newTestServer(service)
 
-	// Default compact projection omits rawLine and metadata and stays < 16 KiB.
+	// Default compact projection omits provenance/audit/default-enum noise and stays < 16 KiB.
 	compactRes, rpcErr := server.CallTool(context.Background(), "memory_entries", nil)
 	if rpcErr != nil || compactRes.IsError {
 		t.Fatalf("compact memory_entries failed: rpcErr=%v result=%+v", rpcErr, compactRes)
@@ -679,23 +775,32 @@ func TestMemoryEntriesCompactProjectionAndBudget(t *testing.T) {
 	if len(compactText) >= 16*1024 {
 		t.Fatalf("compact 15-entry response = %d bytes, want < 16384", len(compactText))
 	}
+	if strings.Contains(compactText, uuid) || strings.Contains(compactText, "[source:") {
+		t.Fatalf("compact projection leaked source UUID/tag: %s", compactText)
+	}
 	var compactRaw struct {
-		Items []map[string]any `json:"items"`
+		MetadataFiltered bool             `json:"metadataFiltered"`
+		Items            []map[string]any `json:"items"`
 	}
 	if err := json.Unmarshal([]byte(compactText), &compactRaw); err != nil {
 		t.Fatalf("decode compact JSON: %v", err)
 	}
+	if !compactRaw.MetadataFiltered {
+		t.Fatalf("compact projection missing metadataFiltered=true: %s", compactText)
+	}
 	if len(compactRaw.Items) != DefaultMCPEntriesLimit {
 		t.Fatalf("got %d items, want %d", len(compactRaw.Items), DefaultMCPEntriesLimit)
 	}
-	if _, ok := compactRaw.Items[0]["rawLine"]; ok {
-		t.Fatalf("compact projection must omit rawLine: %s", compactText)
+	for _, forbidden := range []string{"rawLine", "metadata", "sources", "addedDate", "verifiedDate", "anchors", "kind", "status"} {
+		if _, ok := compactRaw.Items[0][forbidden]; ok {
+			t.Fatalf("compact projection item[0] must omit %q: %s", forbidden, compactText)
+		}
 	}
-	if _, ok := compactRaw.Items[0]["metadata"]; ok {
-		t.Fatalf("compact projection must omit metadata: %s", compactText)
+	if compactRaw.Items[1]["until"] != "2099-03-01" || compactRaw.Items[1]["kind"] != "event" || compactRaw.Items[1]["status"] != "hypothesis" {
+		t.Fatalf("compact projection item[1] lost high-signal non-default fields: %+v", compactRaw.Items[1])
 	}
 
-	// includeRaw: true preserves rawLine and metadata.
+	// includeRaw: true preserves lossless rawLine, metadata, sources, anchors, dates, and default kind/status.
 	rawRes, rpcErr := server.CallTool(context.Background(), "memory_entries", json.RawMessage(`{"includeRaw":true}`))
 	if rpcErr != nil || rawRes.IsError {
 		t.Fatalf("includeRaw memory_entries failed: rpcErr=%v result=%+v", rpcErr, rawRes)
@@ -706,40 +811,45 @@ func TestMemoryEntriesCompactProjectionAndBudget(t *testing.T) {
 	if err := json.Unmarshal([]byte(rawRes.Content[0].Text), &fullRaw); err != nil {
 		t.Fatalf("decode full JSON: %v", err)
 	}
-	if _, ok := fullRaw.Items[0]["rawLine"]; !ok {
-		t.Fatalf("includeRaw=true must include rawLine")
-	}
-	if _, ok := fullRaw.Items[0]["metadata"]; !ok {
-		t.Fatalf("includeRaw=true must include metadata")
+	for _, required := range []string{"rawLine", "metadata", "sources", "addedDate", "verifiedDate", "anchors", "kind", "status"} {
+		if _, ok := fullRaw.Items[0][required]; !ok {
+			t.Fatalf("includeRaw=true must include %q: %s", required, rawRes.Content[0].Text)
+		}
 	}
 
-	// Limit schema description reflects 15 default.
+	// Limit schema description reflects 15 default and memory_read exposes includeRaw.
 	for _, tool := range server.Tools() {
-		if tool.Name != "memory_entries" {
-			continue
-		}
 		props := tool.InputSchema.(map[string]any)["properties"].(map[string]any)
-		limitDesc := props["limit"].(map[string]any)["description"].(string)
-		if !strings.Contains(limitDesc, "15") {
-			t.Fatalf("limit description = %q, want mention of 15", limitDesc)
+		switch tool.Name {
+		case "memory_entries":
+			limitDesc := props["limit"].(map[string]any)["description"].(string)
+			if !strings.Contains(limitDesc, "15") {
+				t.Fatalf("limit description = %q, want mention of 15", limitDesc)
+			}
+		case "memory_read":
+			if _, ok := props["includeRaw"]; !ok {
+				t.Fatalf("memory_read InputSchema missing includeRaw property")
+			}
 		}
 	}
 }
 
 func TestMemoryReadSliceAndValidation(t *testing.T) {
+	uuid := "01a19787-8f92-77f4-900d-a7ee4d828a1e"
 	content := strings.Join([]string{
 		"# Topic",
 		"",
 		"## Alpha",
-		"- line four",
+		"- line four [source: agent://dev/dsh/" + uuid + "; added: 2026-12-20; kind: state; status: verified]",
 		"```bash",
 		"## Not a heading",
+		"- fenced example [source: agent://dev/dsh/" + uuid + "; added: 2026-12-20]",
 		"```",
 		"### Sub",
-		"- sub item",
+		"- sub item [source: agent://dev/dsh/" + uuid + "; added: 2026-12-21; until: 2099-05-01]",
 		"",
 		"## Beta",
-		"- beta item",
+		"- beta item [source: agent://dev/dsh/" + uuid + "; added: 2026-12-22]",
 		"",
 	}, "\n")
 	related := []vault.RelatedFile{{Path: "notes/other.md", Relation: "outgoing"}}
@@ -751,11 +861,62 @@ func TestMemoryReadSliceAndValidation(t *testing.T) {
 	}}
 	server := NewServer(service, Session{Agent: "dsh", Device: "device-1"})
 
-	// Heading slice includes subsection and ignores heading inside code fence.
+	// Default heading slice: filters non-fenced lines, preserves fenced lines & line numbers, omits fileRevision.
 	res, rpcErr := server.CallTool(context.Background(), "memory_read",
 		json.RawMessage(`{"path":"notes/topic.md","heading":"Alpha","sid":"sid-read-1"}`))
 	if rpcErr != nil || res.IsError {
 		t.Fatalf("heading read failed: rpcErr=%v result=%+v", rpcErr, res)
+	}
+	var filteredSliced struct {
+		FilePath         string              `json:"filePath"`
+		FileRevision     string              `json:"fileRevision"`
+		Content          string              `json:"content"`
+		MetadataFiltered bool                `json:"metadataFiltered"`
+		RelatedFiles     []vault.RelatedFile `json:"relatedFiles"`
+		Partial          bool                `json:"partial"`
+		StartLine        int                 `json:"startLine"`
+		EndLine          int                 `json:"endLine"`
+		TotalLines       int                 `json:"totalLines"`
+	}
+	if err := json.Unmarshal([]byte(res.Content[0].Text), &filteredSliced); err != nil {
+		t.Fatalf("decode filtered sliced JSON: %v", err)
+	}
+	if !filteredSliced.Partial || !filteredSliced.MetadataFiltered || filteredSliced.FileRevision != "" || len(filteredSliced.RelatedFiles) != 1 {
+		t.Fatalf("unexpected filtered slice metadata: %+v", filteredSliced)
+	}
+	if filteredSliced.StartLine != 3 || filteredSliced.EndLine != 11 || filteredSliced.TotalLines != 13 {
+		t.Fatalf("slice range = %d..%d/%d, want 3..11/13", filteredSliced.StartLine, filteredSliced.EndLine, filteredSliced.TotalLines)
+	}
+	if !strings.Contains(filteredSliced.Content, "- line four\n") ||
+		!strings.Contains(filteredSliced.Content, "- fenced example [source: agent://dev/dsh/"+uuid+"; added: 2026-12-20]\n") ||
+		!strings.Contains(filteredSliced.Content, "- sub item [until: 2099-05-01]\n") ||
+		strings.Contains(filteredSliced.Content, "## Beta") {
+		t.Fatalf("unexpected filtered heading slice content:\n%s", filteredSliced.Content)
+	}
+
+	// Mid-fence line range slice keeps fenced metadata intact even when startLine is inside the fence!
+	midFenceRes, rpcErr := server.CallTool(context.Background(), "memory_read",
+		json.RawMessage(`{"path":"notes/topic.md","startLine":6,"endLine":7}`))
+	if rpcErr != nil || midFenceRes.IsError {
+		t.Fatalf("mid-fence range read failed: rpcErr=%v result=%+v", rpcErr, midFenceRes)
+	}
+	var midFence struct {
+		Content   string `json:"content"`
+		StartLine int    `json:"startLine"`
+		EndLine   int    `json:"endLine"`
+	}
+	if err := json.Unmarshal([]byte(midFenceRes.Content[0].Text), &midFence); err != nil {
+		t.Fatalf("decode midFence JSON: %v", err)
+	}
+	if midFence.StartLine != 6 || midFence.EndLine != 7 || !strings.Contains(midFence.Content, "- fenced example [source: agent://dev/dsh/"+uuid+"; added: 2026-12-20]") {
+		t.Fatalf("mid-fence slice stripped code block metadata: %+v", midFence)
+	}
+
+	// Explicit includeRaw: true heading slice preserves rawContent & fileRevision.
+	rawRes, rpcErr := server.CallTool(context.Background(), "memory_read",
+		json.RawMessage(`{"path":"notes/topic.md","heading":"Alpha","includeRaw":true}`))
+	if rpcErr != nil || rawRes.IsError {
+		t.Fatalf("raw heading read failed: rpcErr=%v result=%+v", rpcErr, rawRes)
 	}
 	var sliced struct {
 		FilePath     string              `json:"filePath"`
@@ -767,17 +928,14 @@ func TestMemoryReadSliceAndValidation(t *testing.T) {
 		EndLine      int                 `json:"endLine"`
 		TotalLines   int                 `json:"totalLines"`
 	}
-	if err := json.Unmarshal([]byte(res.Content[0].Text), &sliced); err != nil {
-		t.Fatalf("decode sliced JSON: %v", err)
+	if err := json.Unmarshal([]byte(rawRes.Content[0].Text), &sliced); err != nil {
+		t.Fatalf("decode raw sliced JSON: %v", err)
 	}
 	if !sliced.Partial || sliced.FileRevision != "sha256:full-rev" || len(sliced.RelatedFiles) != 1 {
-		t.Fatalf("unexpected slice metadata: %+v", sliced)
+		t.Fatalf("unexpected raw slice metadata: %+v", sliced)
 	}
-	if sliced.StartLine != 3 || sliced.EndLine != 10 || sliced.TotalLines != 12 {
-		t.Fatalf("slice range = %d..%d/%d, want 3..10/12", sliced.StartLine, sliced.EndLine, sliced.TotalLines)
-	}
-	if !strings.Contains(sliced.RawContent, "### Sub") || strings.Contains(sliced.RawContent, "## Beta") {
-		t.Fatalf("unexpected heading slice content:\n%s", sliced.RawContent)
+	if !strings.Contains(sliced.RawContent, "- line four [source: agent://dev/dsh/"+uuid) || strings.Contains(sliced.RawContent, "## Beta") {
+		t.Fatalf("unexpected raw heading slice content:\n%s", sliced.RawContent)
 	}
 
 	// Missing heading returns NOT_FOUND.
@@ -787,27 +945,29 @@ func TestMemoryReadSliceAndValidation(t *testing.T) {
 		t.Fatalf("missing heading = rpcErr:%v result:%+v, want NOT_FOUND", rpcErr, missing)
 	}
 
-	// Line range slice.
+	// Line range slice (includeRaw: false default).
 	rangeRes, rpcErr := server.CallTool(context.Background(), "memory_read",
-		json.RawMessage(`{"path":"notes/topic.md","startLine":11,"endLine":99}`))
+		json.RawMessage(`{"path":"notes/topic.md","startLine":12,"endLine":99}`))
 	if rpcErr != nil || rangeRes.IsError {
 		t.Fatalf("range read failed: rpcErr=%v result=%+v", rpcErr, rangeRes)
 	}
-	sliced = struct {
-		FilePath     string              `json:"filePath"`
-		FileRevision string              `json:"fileRevision"`
-		RawContent   string              `json:"rawContent"`
-		RelatedFiles []vault.RelatedFile `json:"relatedFiles"`
-		Partial      bool                `json:"partial"`
-		StartLine    int                 `json:"startLine"`
-		EndLine      int                 `json:"endLine"`
-		TotalLines   int                 `json:"totalLines"`
+	filteredSliced = struct {
+		FilePath         string              `json:"filePath"`
+		FileRevision     string              `json:"fileRevision"`
+		Content          string              `json:"content"`
+		MetadataFiltered bool                `json:"metadataFiltered"`
+		RelatedFiles     []vault.RelatedFile `json:"relatedFiles"`
+		Partial          bool                `json:"partial"`
+		StartLine        int                 `json:"startLine"`
+		EndLine          int                 `json:"endLine"`
+		TotalLines       int                 `json:"totalLines"`
 	}{}
-	if err := json.Unmarshal([]byte(rangeRes.Content[0].Text), &sliced); err != nil {
+	if err := json.Unmarshal([]byte(rangeRes.Content[0].Text), &filteredSliced); err != nil {
 		t.Fatalf("decode range JSON: %v", err)
 	}
-	if !sliced.Partial || sliced.StartLine != 11 || sliced.EndLine != 12 || sliced.TotalLines != 12 || !strings.Contains(sliced.RawContent, "## Beta") {
-		t.Fatalf("unexpected range slice: %+v", sliced)
+	if !filteredSliced.Partial || filteredSliced.StartLine != 12 || filteredSliced.EndLine != 13 || filteredSliced.TotalLines != 13 ||
+		!strings.Contains(filteredSliced.Content, "## Beta\n- beta item\n") || strings.Contains(filteredSliced.Content, "[source:") {
+		t.Fatalf("unexpected range slice: %+v", filteredSliced)
 	}
 
 	// Invalid slice combinations.

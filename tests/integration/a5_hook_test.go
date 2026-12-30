@@ -439,7 +439,7 @@ func TestDeltaThreadIDProvidesTheSessionIdentity(t *testing.T) {
 
 	// A managed write without --sid must carry the thread into the commit
 	// trailer, which is what the audit view reads.
-	read := runMemctlStdin(t, bin, home, env, "", "read", "MEMORY.md", "--json")
+	read := runMemctlStdin(t, bin, home, env, "", "read", "MEMORY.md", "--raw", "--json")
 	if read.code != 0 {
 		t.Fatalf("read: code=%d stderr=%q", read.code, read.stderr)
 	}

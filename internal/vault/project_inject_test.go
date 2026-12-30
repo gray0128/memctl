@@ -122,3 +122,106 @@ func TestStripInjectionMetadata(t *testing.T) {
 		})
 	}
 }
+
+func TestStripFileInjectionMetadata(t *testing.T) {
+	cases := []struct {
+		name         string
+		in           string
+		stripProject bool
+		want         string
+	}{
+		{
+			name: "empty file",
+			in:   "",
+			want: "",
+		},
+		{
+			name: "fenced code blocks stay verbatim with backticks and tildes",
+			in: "# Notes\n\n" +
+				"- Real fact [source: agent://MacMini.local/pi/01a19787-8f92-77f4-900d-a7ee4d828a1e; added: 2026-12-01; kind: state; status: verified]\n" +
+				"```markdown\n" +
+				"- Example in backtick fence [source: agent://dev/claude/01a19787-8f92-77f4-900d-a7ee4d828a1e; added: 2026-12-01]\n" +
+				"```not-a-closing-fence\n" +
+				"- Still inside fence [source: agent://dev/claude/s2; added: 2026-12-02]\n" +
+				"```\n" +
+				"  ~~~md\n" +
+				"  - Indented tilde fence item [source: agent://dev/claude/s3; added: 2026-12-03]\n" +
+				"  ~~~\n" +
+				"- After fences [source: agent://dev/claude/s4; added: 2026-12-04; anchors: internal/a.go#Fn; verified: 2026-12-05; kind: procedural; status: verified]\n",
+			want: "# Notes\n\n" +
+				"- Real fact\n" +
+				"```markdown\n" +
+				"- Example in backtick fence [source: agent://dev/claude/01a19787-8f92-77f4-900d-a7ee4d828a1e; added: 2026-12-01]\n" +
+				"```not-a-closing-fence\n" +
+				"- Still inside fence [source: agent://dev/claude/s2; added: 2026-12-02]\n" +
+				"```\n" +
+				"  ~~~md\n" +
+				"  - Indented tilde fence item [source: agent://dev/claude/s3; added: 2026-12-03]\n" +
+				"  ~~~\n" +
+				"- After fences\n",
+		},
+		{
+			name:         "MEMORY.md keeps project tags when stripProject is false",
+			stripProject: false,
+			in: "# Memory\n\n## Index\n" +
+				"- [[notes/agent-hub]] — ahub architecture [project: agent-hub; source: agent://mac/agy/fb9061ef-4f60-4e5b-ac5c-cec50c25365f; added: 2026-12-28; verified: 2026-12-29; anchors: cmd/main.go; kind: state; status: verified]\n" +
+				"- Keep freeze [source: agent://mac/agy/s1; added: 2026-12-20; until: 2027-01-10; owner: ops; kind: event; status: hypothesis]\n" +
+				"- [expired entry hidden] [source: agent://mac/agy/s2; added: 2026-04-01; until: 2026-04-10]\n",
+			want: "# Memory\n\n## Index\n" +
+				"- [[notes/agent-hub]] — ahub architecture [project: agent-hub]\n" +
+				"- Keep freeze [until: 2027-01-10; owner: ops; kind: event; status: hypothesis]\n" +
+				"- [expired entry hidden] [until: 2026-04-10]\n",
+		},
+		{
+			name:         "MEMORY.md strips project tags when stripProject is true",
+			stripProject: true,
+			in:           "- [[notes/agent-hub]] — ahub [project: agent-hub; source: agent://mac/agy/s1; added: 2026-12-28]\n",
+			want:         "- [[notes/agent-hub]] — ahub\n",
+		},
+		{
+			name: "preserves missing trailing newline and CRLF line endings",
+			in:   "# Title\r\n- Fact one [source: agent://d/c/s1; added: 2026-12-01]\r\n- Fact two [source: agent://d/c/s2; until: 2027-02-01]",
+			want: "# Title\r\n- Fact one\r\n- Fact two [until: 2027-02-01]",
+		},
+		{
+			name: "preserves trailing newline when present",
+			in:   "- Only line [source: agent://d/c/s1; added: 2026-12-01]\n",
+			want: "- Only line\n",
+		},
+		{
+			name: "preserves expired placeholder without until",
+			in:   "- [expired entry hidden] [source: agent://d/c/s1; added: 2026-04-01]\n",
+			want: "- [expired entry hidden]\n",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := vault.StripFileInjectionMetadata(tc.in, tc.stripProject)
+			if got != tc.want {
+				t.Fatalf("StripFileInjectionMetadata(..., %v)\n got: %q\nwant: %q", tc.stripProject, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIsMarkdownPath(t *testing.T) {
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{"MEMORY.md", true},
+		{"notes/topic.md", true},
+		{"notes/README.MD", true},
+		{"notes/guide.markdown", true},
+		{"scripts/deploy.sh", false},
+		{"queries/report.sql", false},
+		{"notes/data.json", false},
+		{"notes/plain.txt", false},
+	}
+	for _, tc := range cases {
+		if got := vault.IsMarkdownPath(tc.path); got != tc.want {
+			t.Errorf("IsMarkdownPath(%q) = %v, want %v", tc.path, got, tc.want)
+		}
+	}
+}

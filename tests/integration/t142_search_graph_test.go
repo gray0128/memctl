@@ -362,13 +362,14 @@ func TestT142TokenizedBM25RelatedFilesAndTranscriptsCoversI3a(t *testing.T) {
 		t.Fatalf("lock-busy MCP memory_read failed: %+v", mcpReadRes)
 	}
 	var busyRead struct {
-		RawContent   string              `json:"rawContent"`
-		RelatedFiles []vault.RelatedFile `json:"relatedFiles"`
+		Content          string              `json:"content"`
+		MetadataFiltered bool                `json:"metadataFiltered"`
+		RelatedFiles     []vault.RelatedFile `json:"relatedFiles"`
 	}
 	if err := json.Unmarshal([]byte(mcpReadRes.Content[0].Text), &busyRead); err != nil {
 		t.Fatalf("decode busyRead: %v", err)
 	}
-	if strings.Contains(busyRead.RawContent, "Corrupted") || !reflect.DeepEqual(busyRead.RelatedFiles, wantAtlasRelated) {
+	if !busyRead.MetadataFiltered || strings.Contains(busyRead.Content, "Corrupted") || !strings.Contains(busyRead.Content, "push release via git tag") || !reflect.DeepEqual(busyRead.RelatedFiles, wantAtlasRelated) {
 		t.Fatalf("unexpected lock-busy MCP memory_read: %+v", busyRead)
 	}
 }

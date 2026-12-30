@@ -372,7 +372,7 @@ func TestD06WroteMemoryFlagCoversD06(t *testing.T) {
 		t.Fatalf("init exited %d: %s", result.code, result.stderr)
 	}
 	// One managed write inside a session produces the trailer the scan looks for.
-	read := runMemctl(t, bin, home, env, "read", "MEMORY.md", "--json")
+	read := runMemctl(t, bin, home, env, "read", "MEMORY.md", "--raw", "--json")
 	if read.code != 0 {
 		t.Fatalf("read exited %d: %s", read.code, read.stderr)
 	}

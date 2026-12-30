@@ -79,7 +79,7 @@ func (s *Server) Tools() []Tool {
 	return []Tool{
 		{
 			Name:        "memory_read",
-			Description: "Read one file from the shared memory repository and return its rawContent, fileRevision baseline and 1-hop relatedFiles graph hints. Optionally read a partial slice by heading or 1-based startLine/endLine (returns partial: true, startLine, endLine, totalLines while preserving the full fileRevision). A full read without heading/startLine/endLine is required before memory_write when rewriting or deleting existing entries; daily single-entry additions via memory_append do not need a prior read. The default file is MEMORY.md.",
+			Description: "Read one file from the shared memory repository and return its content and 1-hop relatedFiles graph hints. By default (includeRaw: false), Markdown files filter trailing provenance/audit metadata (source, added, verified, anchors, default kind/status) while preserving until, kind: event, status: hypothesis, project tags, custom keys and fenced code blocks, and the JSON response returns content (with metadataFiltered) while omitting fileRevision so filtered text cannot overwrite disk metadata. Pass includeRaw: true (without heading/startLine/endLine) to obtain lossless rawContent and fileRevision required before whole-file memory_write; daily single-entry additions via memory_append do not need a prior read. Optionally read a partial slice by heading or 1-based startLine/endLine (returns partial: true, startLine, endLine, totalLines). The default file is MEMORY.md.",
 			Annotations: readOnlyAnnotations(),
 			InputSchema: map[string]any{
 				"type": "object",
@@ -100,6 +100,10 @@ func (s *Server) Tools() []Tool {
 						"type":        "integer",
 						"description": "Optional 1-based inclusive end line (cannot be combined with heading). Do not pass this before memory_write.",
 					},
+					"includeRaw": map[string]any{
+						"type":        "boolean",
+						"description": "When true, return lossless rawContent and fileRevision baseline (required without heading/startLine/endLine before whole-file memory_write). Defaults to false (filters trailing provenance/audit metadata on Markdown files and omits fileRevision).",
+					},
 					"sid": map[string]any{
 						"type":        "string",
 						"description": "Session id of the calling agent session, copied from the source tag the host injected. Used for telemetry attribution only when the server started without --sid.",
@@ -110,7 +114,7 @@ func (s *Server) Tools() []Tool {
 		},
 		{
 			Name:        "memory_entries",
-			Description: "List or search memory entries without reading whole files. When q is set, entries are tokenized in memory and ranked by multi-field weighted BM25 (FilePath, Heading, FactText, DetailLines) and recency, returning 1-hop relatedFiles graph hints and optional recent (<= 14d) session transcriptHits. Use this to find where a fact lives before calling memory_read. Read-only; it never writes.",
+			Description: "List or search memory entries without reading whole files. When q is set, entries are tokenized in memory and ranked by multi-field weighted BM25 (FilePath, Heading, FactText, DetailLines) and recency, returning 1-hop relatedFiles graph hints and optional recent (<= 14d) session transcriptHits. By default (includeRaw: false), returns a compact metadata-filtered projection (metadataFiltered: true) omitting rawLine, metadata, sources, addedDate, verifiedDate, anchors and default kind/status while keeping factText, detailLines, until, kind: event and status: hypothesis; pass includeRaw: true for lossless entries. Use this to find where a fact lives before calling memory_read. Read-only; it never writes.",
 			Annotations: readOnlyAnnotations(),
 			InputSchema: map[string]any{
 				"type": "object",
@@ -162,7 +166,7 @@ func (s *Server) Tools() []Tool {
 					},
 					"includeRaw": map[string]any{
 						"type":        "boolean",
-						"description": "When true, include rawLine and metadata for each entry. Defaults to false (compact projection).",
+						"description": "When true, return full lossless entries including rawLine, metadata, sources, addedDate, verifiedDate, anchors and default kind/status. Defaults to false (compact metadata-filtered projection).",
 					},
 					"sid": map[string]any{
 						"type":        "string",
@@ -383,7 +387,7 @@ func (s *Server) Tools() []Tool {
 		},
 		{
 			Name:        "memory_write",
-			Description: "Write one full file to the shared memory repository through the managed transaction. Prefer memory_append for daily single-entry additions so you do not need to read or supply a fileRevision baseline; use memory_write only when rewriting, reordering or deleting existing lines. Always pass a fileRevision from a full memory_read (no heading/startLine/endLine slice); use absent to create a new file. A stale base is rejected instead of overwriting another update. Indented lines directly under a bullet belong to that entry, so keep them with it. Use kind: state for evolving drafts, current architecture or active constraints (rewritten in place); reserve kind: event strictly for sealed releases, merges or incident milestones (recommended <= 600 B). Deleting an entry marked kind: event or changing its fact text or added date is refused with EVENT_PROTECTED; moving it unchanged to another file is allowed.",
+			Description: "Write one full file to the shared memory repository through the managed transaction. Prefer memory_append for daily single-entry additions (and memory_replace/memory_delete for single-entry edits) so you do not need to read or supply a fileRevision baseline; use memory_write only when rewriting, reordering or deleting existing lines. Always pass a fileRevision from a full memory_read with includeRaw: true (no heading/startLine/endLine slice; default memory_read filters metadata and omits fileRevision); use absent to create a new file. A stale base is rejected instead of overwriting another update. Indented lines directly under a bullet belong to that entry, so keep them with it. Use kind: state for evolving drafts, current architecture or active constraints (rewritten in place); reserve kind: event strictly for sealed releases, merges or incident milestones (recommended <= 600 B). Deleting an entry marked kind: event or changing its fact text or added date is refused with EVENT_PROTECTED; moving it unchanged to another file is allowed.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -393,7 +397,7 @@ func (s *Server) Tools() []Tool {
 					},
 					"base": map[string]any{
 						"type":        "string",
-						"description": "fileRevision from memory_read, or absent when creating a new file.",
+						"description": "fileRevision from memory_read with includeRaw: true (full file), or absent when creating a new file.",
 					},
 					"content": map[string]any{
 						"type":        "string",
@@ -570,11 +574,12 @@ func (s *Server) Tools() []Tool {
 
 // readArgs is the memory_read argument object.
 type readArgs struct {
-	Path      string `json:"path"`
-	Heading   string `json:"heading"`
-	StartLine *int   `json:"startLine"`
-	EndLine   *int   `json:"endLine"`
-	SID       string `json:"sid"`
+	Path       string `json:"path"`
+	Heading    string `json:"heading"`
+	StartLine  *int   `json:"startLine"`
+	EndLine    *int   `json:"endLine"`
+	IncludeRaw bool   `json:"includeRaw"`
+	SID        string `json:"sid"`
 }
 
 // entriesArgs is the memory_entries argument object.
@@ -592,64 +597,6 @@ type entriesArgs struct {
 	Offset             int    `json:"offset"`
 	IncludeRaw         bool   `json:"includeRaw"`
 	SID                string `json:"sid"`
-}
-
-// mcpEntryDTO is the compact MCP-only projection of app.MemoryEntryDTO when
-// includeRaw is false. It omits rawLine and metadata to reduce context size
-// without altering the shared app.MemoryEntryDTO contract.
-type mcpEntryDTO struct {
-	ID           string             `json:"id"`
-	FilePath     string             `json:"filePath"`
-	FileRevision string             `json:"fileRevision"`
-	LineNumber   int                `json:"lineNumber"`
-	FactText     string             `json:"factText"`
-	DetailLines  []string           `json:"detailLines,omitempty"`
-	Sources      []app.SourceRefDTO `json:"sources,omitempty"`
-	Heading      string             `json:"heading,omitempty"`
-	AddedDate    string             `json:"addedDate,omitempty"`
-	VerifiedDate string             `json:"verifiedDate,omitempty"`
-	Kind         string             `json:"kind,omitempty"`
-	Status       string             `json:"status,omitempty"`
-	Anchors      []string           `json:"anchors,omitempty"`
-	InlineLinks  []app.WikiLinkDTO  `json:"inlineLinks,omitempty"`
-}
-
-// mcpEntryPage is the compact MCP-only projection of app.EntryPage.
-type mcpEntryPage struct {
-	Revision       string                 `json:"revision"`
-	Items          []mcpEntryDTO          `json:"items"`
-	Total          int                    `json:"total"`
-	RelatedFiles   []app.RelatedFileDTO   `json:"relatedFiles,omitempty"`
-	TranscriptHits []app.TranscriptHitDTO `json:"transcriptHits,omitempty"`
-}
-
-func projectMCPEntryPage(page app.EntryPage) mcpEntryPage {
-	items := make([]mcpEntryDTO, len(page.Items))
-	for i, item := range page.Items {
-		items[i] = mcpEntryDTO{
-			ID:           item.ID,
-			FilePath:     item.FilePath,
-			FileRevision: item.FileRevision,
-			LineNumber:   item.LineNumber,
-			FactText:     item.FactText,
-			DetailLines:  item.DetailLines,
-			Sources:      item.Sources,
-			Heading:      item.Heading,
-			AddedDate:    item.AddedDate,
-			VerifiedDate: item.VerifiedDate,
-			Kind:         item.Kind,
-			Status:       item.Status,
-			Anchors:      item.Anchors,
-			InlineLinks:  item.InlineLinks,
-		}
-	}
-	return mcpEntryPage{
-		Revision:       page.Revision,
-		Items:          items,
-		Total:          page.Total,
-		RelatedFiles:   page.RelatedFiles,
-		TranscriptHits: page.TranscriptHits,
-	}
 }
 
 // writeArgs is the memory_write argument object.
@@ -809,6 +756,31 @@ func (s *Server) memoryRead(ctx context.Context, params json.RawMessage) (CallTo
 		return textResult(errorText(err), true), nil
 	}
 	if heading == "" && !hasLineRange {
+		if !args.IncludeRaw {
+			isMarkdown := vault.IsMarkdownPath(file.RelPath)
+			content := file.RawContent
+			if isMarkdown {
+				content = vault.StripFileInjectionMetadata(content, false)
+			}
+			payload := struct {
+				FilePath         string              `json:"filePath"`
+				Content          string              `json:"content"`
+				MetadataFiltered bool                `json:"metadataFiltered"`
+				HiddenExpired    int                 `json:"hiddenExpired,omitempty"`
+				RelatedFiles     []vault.RelatedFile `json:"relatedFiles,omitempty"`
+			}{
+				FilePath:         file.RelPath,
+				Content:          content,
+				MetadataFiltered: isMarkdown,
+				HiddenExpired:    file.HiddenExpired,
+				RelatedFiles:     file.RelatedFiles,
+			}
+			encoded, err := json.Marshal(payload)
+			if err != nil {
+				return textResult(errorText(err), true), nil
+			}
+			return textResult(string(encoded), false), nil
+		}
 		payload := struct {
 			FilePath      string              `json:"filePath"`
 			FileRevision  string              `json:"fileRevision"`
@@ -832,6 +804,44 @@ func (s *Server) memoryRead(ctx context.Context, params json.RawMessage) (CallTo
 	sliced, startLine, endLine, totalLines, found := sliceFileContent(file.RawContent, heading, args.StartLine, args.EndLine)
 	if heading != "" && !found {
 		return textResult(fmt.Sprintf("NOT_FOUND: heading %q not found in %s", heading, file.RelPath), true), nil
+	}
+	if !args.IncludeRaw {
+		isMarkdown := vault.IsMarkdownPath(file.RelPath)
+		content := sliced
+		if isMarkdown && sliced != "" {
+			if startLine >= 1 && endLine >= startLine && startLine <= totalLines {
+				filteredFull := vault.StripFileInjectionMetadata(file.RawContent, false)
+				content, _, _, _, _ = sliceFileContent(filteredFull, "", &startLine, &endLine)
+			} else {
+				content = vault.StripFileInjectionMetadata(sliced, false)
+			}
+		}
+		payload := struct {
+			FilePath         string              `json:"filePath"`
+			Content          string              `json:"content"`
+			MetadataFiltered bool                `json:"metadataFiltered"`
+			HiddenExpired    int                 `json:"hiddenExpired,omitempty"`
+			RelatedFiles     []vault.RelatedFile `json:"relatedFiles,omitempty"`
+			Partial          bool                `json:"partial"`
+			StartLine        int                 `json:"startLine"`
+			EndLine          int                 `json:"endLine"`
+			TotalLines       int                 `json:"totalLines"`
+		}{
+			FilePath:         file.RelPath,
+			Content:          content,
+			MetadataFiltered: isMarkdown,
+			HiddenExpired:    file.HiddenExpired,
+			RelatedFiles:     file.RelatedFiles,
+			Partial:          true,
+			StartLine:        startLine,
+			EndLine:          endLine,
+			TotalLines:       totalLines,
+		}
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return textResult(errorText(err), true), nil
+		}
+		return textResult(string(encoded), false), nil
 	}
 	payload := struct {
 		FilePath      string              `json:"filePath"`
@@ -989,9 +999,9 @@ func parseFenceMarker(line string) (char byte, count int, ok bool) {
 	return char, count, true
 }
 
-// memoryEntries lists one page of entries. By default it returns a compact
-// MCP-local projection omitting rawLine and metadata; includeRaw=true returns
-// the full app.EntryPage shape shared with the Web UI.
+// memoryEntries lists one page of entries. By default it returns the shared
+// compact metadata-filtered projection (app.CompactEntryPage); includeRaw=true
+// returns the full lossless app.EntryPage shape shared with the Web UI.
 func (s *Server) memoryEntries(ctx context.Context, params json.RawMessage) (CallToolResult, *JSONRPCError) {
 	var args entriesArgs
 	if len(params) > 0 {
@@ -1029,7 +1039,7 @@ func (s *Server) memoryEntries(ctx context.Context, params json.RawMessage) (Cal
 	}
 	var payload any = page
 	if !args.IncludeRaw {
-		payload = projectMCPEntryPage(page)
+		payload = app.ProjectCompactEntryPage(page)
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -1049,7 +1059,7 @@ func (s *Server) memoryWrite(ctx context.Context, params json.RawMessage) (CallT
 		return textResult("INVALID_ARGUMENT: path is required", true), nil
 	}
 	if args.Base == "" {
-		return textResult("INVALID_ARGUMENT: base is required (a fileRevision from memory_read, or absent)", true), nil
+		return textResult("INVALID_ARGUMENT: base is required (a fileRevision from memory_read with includeRaw: true, or absent)", true), nil
 	}
 	sessionID, sessionOrigin, err := s.sessionForWithOrigin(args.SID)
 	if err != nil {

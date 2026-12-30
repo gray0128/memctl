@@ -23,6 +23,7 @@ import (
 func runEntries(args []string, stdout, stderr io.Writer) int {
 	query := app.EntryQuery{}
 	asJSON := false
+	includeRaw := false
 	for index := 0; index < len(args); index++ {
 		arg := args[index]
 		value := func(flag string) (string, bool) {
@@ -36,6 +37,8 @@ func runEntries(args []string, stdout, stderr io.Writer) int {
 		switch {
 		case arg == "--json":
 			asJSON = true
+		case arg == "--raw" || arg == "--include-raw":
+			includeRaw = true
 		case arg == "--q":
 			got, ok := value("--q")
 			if !ok {
@@ -123,7 +126,11 @@ func runEntries(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if asJSON {
-		if err := encodeJSON(stdout, page); err != nil {
+		var payload any = page
+		if !includeRaw {
+			payload = app.ProjectCompactEntryPage(page)
+		}
+		if err := encodeJSON(stdout, payload); err != nil {
 			return fail(stderr, "entries", err)
 		}
 		return ExitOK

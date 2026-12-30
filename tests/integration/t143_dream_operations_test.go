@@ -183,12 +183,12 @@ func TestT143StructuredOperationsDreamLoopCoversI3b(t *testing.T) {
 		t.Fatalf("dream --apply exited %d: %s", applied.code, applied.stderr)
 	}
 	tag := "agent://" + deviceName() + "/claude-code/sess-db"
-	db := runMemctl(t, bin, repo, env, "read", "notes/db-service.md")
+	db := runMemctl(t, bin, repo, env, "read", "notes/db-service.md", "--raw")
 	wantDB := "# DB\n\n- 连接池超时参数应为 statement_timeout [source: " + tag + "; added: " + h3Day(0) + "]\n"
 	if db.code != 0 || !strings.HasPrefix(db.stdout, wantDB) || strings.Contains(db.stdout, "db.internal") {
 		t.Fatalf("notes/db-service.md after apply:\n%s", db.stdout)
 	}
-	release := runMemctl(t, bin, repo, env, "read", "notes/release.md")
+	release := runMemctl(t, bin, repo, env, "read", "notes/release.md", "--raw")
 	if release.code != 0 || !strings.Contains(release.stdout, "- 发布只推标签 [source: "+tag+"; added: "+h3Day(0)+"]") {
 		t.Fatalf("notes/release.md after apply:\n%s", release.stdout)
 	}
@@ -244,7 +244,7 @@ func TestT143StructuredOperationsDreamLoopCoversI3b(t *testing.T) {
 	if applied.code != 0 {
 		t.Fatalf("dream --apply (mcp proposal) exited %d: %s", applied.code, applied.stderr)
 	}
-	db = runMemctl(t, bin, repo, env, "read", "notes/db-service.md")
+	db = runMemctl(t, bin, repo, env, "read", "notes/db-service.md", "--raw")
 	if !strings.Contains(db.stdout, "- statement_timeout 以毫秒为单位 [source: agent://"+deviceName()+"/claude-code/sess-mcp; added: "+h3Day(0)+"]") {
 		t.Fatalf("notes/db-service.md after the MCP apply:\n%s", db.stdout)
 	}

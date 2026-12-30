@@ -80,7 +80,7 @@ func TestEntriesCLIFilters(t *testing.T) {
 		t.Fatalf("--q did not filter: %s", stdout.String())
 	}
 
-	// --file narrows to one file and --json returns the page shape.
+	// --file narrows to one file and --json returns the compact metadata-filtered page by default.
 	stdout.Reset()
 	stderr.Reset()
 	if code := Run([]string{"entries", "--file", "notes/prefs.md", "--limit", "1", "--json"},
@@ -88,22 +88,46 @@ func TestEntriesCLIFilters(t *testing.T) {
 		t.Fatalf("--json: code=%d stderr=%q", code, stderr.String())
 	}
 	var page struct {
-		Revision string `json:"revision"`
-		Total    int    `json:"total"`
-		Items    []struct {
-			FilePath string `json:"filePath"`
-			FactText string `json:"factText"`
-		} `json:"items"`
+		Revision         string           `json:"revision"`
+		Total            int              `json:"total"`
+		MetadataFiltered bool             `json:"metadataFiltered"`
+		Items            []map[string]any `json:"items"`
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &page); err != nil {
 		t.Fatalf("decode JSON: %v\n%s", err, stdout.String())
 	}
 	// Total counts every match, not only the returned page.
-	if page.Total != 2 || len(page.Items) != 1 || page.Items[0].FilePath != "notes/prefs.md" {
-		t.Fatalf("unexpected page %+v", page)
+	if page.Total != 2 || len(page.Items) != 1 || page.Items[0]["filePath"] != "notes/prefs.md" || !page.MetadataFiltered {
+		t.Fatalf("unexpected compact page %+v", page)
 	}
 	if page.Revision == "" {
 		t.Fatal("page has no revision")
+	}
+	for _, forbidden := range []string{"rawLine", "metadata", "sources", "addedDate", "verifiedDate", "anchors"} {
+		if _, ok := page.Items[0][forbidden]; ok {
+			t.Fatalf("default entries --json leaked %q: %s", forbidden, stdout.String())
+		}
+	}
+
+	// --raw and --include-raw restore the full lossless EntryPage.
+	for _, rawFlag := range []string{"--raw", "--include-raw"} {
+		stdout.Reset()
+		stderr.Reset()
+		if code := Run([]string{"entries", "--file", "notes/prefs.md", "--limit", "1", "--json", rawFlag},
+			strings.NewReader(""), &stdout, &stderr, "v-test"); code != ExitOK {
+			t.Fatalf("entries --json %s: code=%d stderr=%q", rawFlag, code, stderr.String())
+		}
+		var rawPage struct {
+			Items []map[string]any `json:"items"`
+		}
+		if err := json.Unmarshal(stdout.Bytes(), &rawPage); err != nil {
+			t.Fatalf("decode raw JSON (%s): %v\n%s", rawFlag, err, stdout.String())
+		}
+		for _, required := range []string{"rawLine", "metadata", "sources", "addedDate"} {
+			if _, ok := rawPage.Items[0][required]; !ok {
+				t.Fatalf("entries --json %s missing %q: %s", rawFlag, required, stdout.String())
+			}
+		}
 	}
 
 	// A filter that matches nothing is a successful empty result.

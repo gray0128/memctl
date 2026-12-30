@@ -129,7 +129,7 @@ func a4WriteFile(t *testing.T, bin, home, repo string, env []string, path, conte
 
 func readBaseline(t *testing.T, bin, home, repo string, env []string, path string) (string, error) {
 	t.Helper()
-	result := runMemctl(t, bin, home, env, "read", path, "--json")
+	result := runMemctl(t, bin, home, env, "read", path, "--raw", "--json")
 	if result.code != 0 {
 		return "", os.ErrNotExist
 	}

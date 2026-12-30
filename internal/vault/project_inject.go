@@ -14,7 +14,7 @@ import "strings"
 // without trailing metadata are returned byte-for-byte unchanged.
 //
 // This projection is pure and never mutates on-disk files, Git history, or
-// lossless read/search APIs.
+// explicit lossless read/search APIs (`--raw` / `includeRaw: true` and Web UI).
 func StripInjectionMetadata(rawLine string, stripProject bool) string {
 	indentLen := 0
 	for indentLen < len(rawLine) && (rawLine[indentLen] == ' ' || rawLine[indentLen] == '\t') {
@@ -51,6 +51,45 @@ func StripInjectionMetadata(rawLine string, stripProject bool) string {
 		return prefix + "[" + strings.Join(kept, "; ") + "]"
 	}
 	return prefix + factClean + " [" + strings.Join(kept, "; ") + "]"
+}
+
+// StripFileInjectionMetadata projects an entire Markdown document line-by-line
+// using StripInjectionMetadata on non-fenced lines while preserving exact line
+// endings and trailing-newline semantics. Lines inside fenced code blocks
+// (tracked with the exact same fence rules as ParseFile) are never modified.
+func StripFileInjectionMetadata(content string, stripProject bool) string {
+	if content == "" {
+		return ""
+	}
+	lines := splitLines(content)
+	var b strings.Builder
+	b.Grow(len(content))
+
+	inFence := false
+	fenceChar := byte(0)
+	fenceLen := 0
+
+	for _, line := range lines {
+		if inFence {
+			if closesFence(line.Text, fenceChar, fenceLen) {
+				inFence = false
+				fenceChar, fenceLen = 0, 0
+			}
+			b.WriteString(line.Text)
+			b.WriteString(line.Ending)
+			continue
+		}
+		if char, length, ok := opensFence(line.Text); ok {
+			inFence = true
+			fenceChar, fenceLen = char, length
+			b.WriteString(line.Text)
+			b.WriteString(line.Ending)
+			continue
+		}
+		b.WriteString(StripInjectionMetadata(line.Text, stripProject))
+		b.WriteString(line.Ending)
+	}
+	return b.String()
 }
 
 func shouldStripInjectionField(field MetadataField, stripProject bool) bool {
